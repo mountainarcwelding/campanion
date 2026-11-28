@@ -212,7 +212,8 @@ random or hinted seams, retraction with optional wipe, optional z-hop, fan by la
 layer time, travel routed inside each island and round other islands, optional bridges (with your
 bridge flow, speed and fan) and internal bridges, optional normal supports (lines or grid, with
 interface layers and Z and XY gaps), gap fill, infill anchors and overhang slowdown from your own
-table. No wave overhangs yet. `campanion send` uploads the G-code to PrusaLink over its
+table, and optional wave overhangs (fronts grown from the supported edge, printed in order with
+your wave flow, speed, fan and temperature; not yet printed). `campanion send` uploads the G-code to PrusaLink over its
 documented local API, upload only unless you add `--start` ([docs/prusalink.md](docs/prusalink.md);
 not yet tried on a real printer). The files in `examples/fff/` hold **example values for
 tests only**. See [docs/fff.md](docs/fff.md).

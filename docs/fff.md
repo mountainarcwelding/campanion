@@ -123,6 +123,40 @@ refused. When the checks fail, no G-code is written.
   distance to the layer below's outline: `clamp(d + w/2, 0, w) / w`), split into pieces no longer
   than one bead width where it is not fully supported. A segment prints at no more than the speed
   of the first row whose `overlap_percent` is at or above its own. There is no built-in table.
+- `wave`: optional wave overhangs; every key required when given (no defaults; a missing key is
+  refused, all missing keys listed at once):
+  - `supported_width` (mm, 0 or more): how far past the layer below a bead may reach and still
+    count as supported
+  - `line_spacing` (mm, more than 0, at most `line_width`): centre-line distance between fronts
+  - `line_width` (mm): wave bead width
+  - `outer_perimeters` (whole number, capped at `perimeters`): walls kept round the overhang;
+    walls further in give way to the waves
+  - `perimeter_overlap` (mm, 0 or more, less than half of `line_width`): fronts stay
+    `line_width/2 − perimeter_overlap` inside the kept walls' material
+  - `min_area` (mm²): overhang pieces smaller than this are left to the normal paths
+  - `min_new_area` (mm²): propagation stops when a front adds less than this
+  - `max_fronts` (1 to 100000): most fronts per overhang
+  - `flow_mm3_per_mm` (mm³ of plastic per mm of front, independent of layer height; times the
+    filament's `flow_multiplier`), `speed`, `travel_speed` (between fronts), `fan_percent`,
+    `nozzle_temp` (°C, set without waiting at the start of each run of fronts and set back after)
+
+  How it works (clean room, from the published method; see [fdm-plan.md](fdm-plan.md)): on every
+  layer above the first, each island's overhang is the area inside the kept walls minus the layer
+  below grown by `supported_width`. Fronts start at the supported edge: the first lies half a
+  spacing past it, and each next one is the previous covered area grown by `line_spacing` and
+  clipped to the overhang (the union of circles of that radius on it, so fronts bend round
+  corners and part round holes and join behind them). Fronts print strictly in order, each piece
+  starting at its best-supported point (the point nearest the front before, or the layer below
+  for the first front); a piece whose best point is in its middle is printed as two halves
+  outward from that point. A piece with no point within one wave width of the front before is
+  dropped (and reported). Skin, infill, gap fill and the walls further in than the kept ones keep
+  out of the area the waves cover; the island prints as clipped inner walls, skin and infill,
+  then the fronts, then the kept walls (innermost first), which lie against the wave's outer edge.
+  An overhang piece with no supported edge gets no waves and is reported as needing support;
+  with `support` on, supports print under it as before (and not under the waves or the walls
+  laid against them). Each run of fronts is wrapped in `; WAVE_OVERHANG_START` /
+  `; WAVE_OVERHANG_END` comments, and each piece follows a `; WAVE_FRONT region=R index=K`
+  comment. The report gives the wave regions, fronts and covered area.
 
 ## Filament file (`campanion-filament/1`)
 
@@ -168,7 +202,12 @@ The bead is a rectangle with semicircular sides: `A = (w − h)·h + π·h²/4`;
 is `A · flow_multiplier / (π·d²/4)`. A width below the layer height is refused.
 
 Checks before writing (`verify_fff`): extrusion matches path length × filament per mm (bridges
-scaled by `flow_percent`; gap fill anywhere between the narrowest gap's bead and the solid bead); travel over the threshold is retracted and shorter travel is not; a
+scaled by `flow_percent`; gap fill anywhere between the narrowest gap's bead and the solid bead;
+wave fronts at `flow_mm3_per_mm`); with waves, every front point stays at least
+`supported_width` from the layer below's extrusions (inside the overhang), each front keeps at
+least the spacing from the one before (and at most the spacing, away from its ends), each front
+starts next to earlier material (the front before, or the layer below for the first front), and
+fronts print in order with a front comment before each; travel over the threshold is retracted and shorter travel is not; a
 retraction while moving is refused unless a wipe distance is set, and then it must stay at one
 height and within that distance; E never goes below the retracted state and
 every retraction is recovered; the volumetric rate stays under `max_volumetric_speed` when given;
@@ -190,6 +229,11 @@ Start and end G-code placeholders: `{nozzle_temp}`, `{nozzle_temp_first_layer}`,
 `{first_layer_height}`, `{max_layer_z}`. `{{` and `}}` write literal braces. An unknown name is
 refused.
 
+`examples/fff/example_wave.fff.json` slices `wave_ledge.stl`, a test part for a physical wave
+check: a post (x 0..20, y 6..30, z 0..5 mm) under a 2 mm slab (x 0..32, y 0..30) whose overhang
+runs along a straight edge, wraps the post's corner, has a notch (two inside corners) and a 5 mm
+hole (example values for tests only).
+
 `examples/fff/example_gyroid.fff.json` is the same example job with gyroid infill, monotonic
 tops and the nearest seam. `examples/fff/example_support.fff.json` slices a post under an
 overhanging slab and a thin fin, with supports and interface, gap fill, infill anchors and an
@@ -203,8 +247,9 @@ overhang speed table (example values for tests only).
 ## Not yet
 
 Tree or organic supports, support blockers and enforcers, bridged perimeters (walls over a gap
-print as ordinary walls), variable-width walls, ironing, arcs, multi-material, 3MF, thumbnails, and
-wave overhangs (F3). See [fdm-plan.md](fdm-plan.md).
+print as ordinary walls), variable-width walls, ironing, arcs, multi-material, 3MF, thumbnails. Wave overhangs: no neck
+splitting, no floor layers over a wave region, no corner tightening (F3b), no arc mode, no wave
+on the first layer, and no per-front dwell or end-of-line retract. See [fdm-plan.md](fdm-plan.md).
 
 ## Safety notes
 
@@ -228,3 +273,11 @@ wave overhangs (F3). See [fdm-plan.md](fdm-plan.md).
 - Wipe moves retract while moving. Check that your printer's firmware accepts `G1 X Y E-`
   moves (Marlin and Prusa firmware do); the read-back check compares them with the program.
 - The time estimate uses programmed feeds only, with no acceleration, so the real print is longer.
+- Wave overhangs have not been printed. Fronts print slowly by design (the published method used
+  about 2 mm/s), so a wave layer can take many minutes; the nozzle temperature is changed without
+  waiting, so the first fronts may print before it has settled. The kept walls are laid after the
+  fronts, against the wave's outer edge, and are themselves over air there. A front piece that
+  would not touch the one before is left out, which can leave a gap; an overhang without a
+  supported edge gets no waves (it is reported). Strict front order means the nozzle travels
+  between pieces of one front on either side of a hole before moving on, so such layers have
+  many retracted travels.
