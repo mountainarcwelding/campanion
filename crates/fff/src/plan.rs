@@ -207,6 +207,13 @@ pub fn slice(mesh: &Mesh, settings: &SliceSettings, shift_xy: [f64; 2]) -> Resul
             }
         }
         order_parts(parts, index, &mut cursor, &mut last_seam, settings.seam, &mut paths);
+        if settings.measure_overhangs
+            && let Some(below) = index.checked_sub(1).and_then(|i| raw.get(i))
+        {
+            for path in paths.iter_mut().filter(|p| matches!(p.kind, PathKind::ExternalPerimeter | PathKind::Perimeter)) {
+                measure_support(path, below);
+            }
+        }
         let w_ext = crate::program::width_of(PathKind::ExternalPerimeter, index, settings);
         let mut regions = Vec::new();
         for island in islands {
@@ -393,6 +400,64 @@ fn fill_paths(
         warnings.push(SliceWarning::OverAir { layer, area: over_air });
     }
     Ok((fills, ordered))
+}
+
+/// Signed distance from `p` to the outline of `islands`: positive inside.
+fn signed_distance(p: P2, islands: &[Island]) -> f64 {
+    let mut d = f64::INFINITY;
+    for island in islands {
+        for l in loops_of(island) {
+            let n = l.len();
+            for i in 0..n {
+                if let (Some(a), Some(b)) = (l.get(i), l.get((i + 1) % n)) {
+                    d = d.min(poly::point_segment_distance(p, *a, *b));
+                }
+            }
+        }
+    }
+    if islands.iter().any(|i| i.contains(p)) { d } else { -d }
+}
+
+/// Fill `path.support` with the fraction of the bead resting on `below` for every segment.
+/// The bead is taken as `width` wide across the segment: with signed distance `d` of a point to
+/// the outline below, `clamp(d + width/2, 0, width) / width` of it is supported. A segment
+/// whose samples (at most one width apart) are not all fully supported is split into pieces no
+/// longer than one width, each with its own value.
+fn measure_support(path: &mut PrintPath, below: &[Island]) {
+    let w = path.width;
+    if !(w > 0.0) || path.points.len() < 2 {
+        return;
+    }
+    let fraction = |p: P2| (signed_distance(p, below) + w / 2.0).clamp(0.0, w) / w;
+    let n = path.points.len();
+    let segs = if path.closed { n } else { n - 1 };
+    let mut points = Vec::with_capacity(n);
+    let mut support = Vec::with_capacity(segs);
+    for i in 0..segs {
+        let (Some(a), Some(b)) = (path.points.get(i).copied(), path.points.get((i + 1) % n).copied()) else { break };
+        points.push(a);
+        let len = poly::dist(a, b);
+        let pieces = ((len / w).ceil() as usize).max(1);
+        let at = |t: f64| [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+        let values: Vec<f64> = (0..pieces).map(|k| fraction(at((k as f64 + 0.5) / pieces as f64))).collect();
+        if values.iter().all(|v| *v >= 1.0) {
+            support.push(1.0);
+            continue;
+        }
+        for (k, v) in values.into_iter().enumerate() {
+            if k > 0 {
+                points.push(at(k as f64 / pieces as f64));
+            }
+            support.push(v);
+        }
+    }
+    if !path.closed
+        && let Some(last) = path.points.last()
+    {
+        points.push(*last);
+    }
+    path.points = points;
+    path.support = support;
 }
 
 /// A loop walked by arc length.
