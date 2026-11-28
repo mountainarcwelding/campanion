@@ -72,10 +72,10 @@ fn overhanging_segments_print_at_the_table_speed_and_verify() {
         match b {
             ClBlock::Event(Event::Feature { feature: f }) => feature = Some(*f),
             ClBlock::Event(Event::Layer { index, .. }) => layer = *index,
-            ClBlock::Motion(ClMotion::Linear { feed, extrude_mm: Some(e), role: MoveRole::Cut, .. }) if *e > 0.0 && layer == 10 => {
-                if feature == Some(PrintFeature::ExternalPerimeter) {
-                    slab_ext_feeds.push(*feed / 60.0);
-                }
+            ClBlock::Motion(ClMotion::Linear { feed, extrude_mm: Some(e), role: MoveRole::Cut, .. })
+                if *e > 0.0 && layer == 10 && feature == Some(PrintFeature::ExternalPerimeter) =>
+            {
+                slab_ext_feeds.push(*feed / 60.0);
             }
             _ => {}
         }
