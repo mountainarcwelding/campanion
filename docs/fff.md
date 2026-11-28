@@ -126,6 +126,9 @@ Start and end G-code placeholders: `{nozzle_temp}`, `{nozzle_temp_first_layer}`,
 `{first_layer_height}`, `{max_layer_z}`. `{{` and `}}` write literal braces. An unknown name is
 refused.
 
+`examples/fff/example_gyroid.fff.json` is the same example job with gyroid infill, monotonic
+tops and the nearest seam (example values for tests only).
+
 ## Sending to a printer
 
 `campanion send FILE.gcode --link NAME` uploads to PrusaLink (upload only unless `--start`). See

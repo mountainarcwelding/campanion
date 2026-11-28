@@ -948,6 +948,9 @@ impl App {
                 (Workspace::Fdm, ModeTab::Slice, "fdm-slice-top-skin.png".to_string()),
                 (Workspace::Fdm, ModeTab::Export, "fdm-export-gcode.png".to_string()),
                 (Workspace::Fdm, ModeTab::Export, "fdm-export-prusalink-settings.png".to_string()),
+                // examples/fff/example_gyroid.fff.json: gyroid infill, monotonic tops, nearest seam.
+                (Workspace::Fdm, ModeTab::Slice, "fdm-slice-gyroid-layer-25-infill.png".to_string()),
+                (Workspace::Fdm, ModeTab::Slice, "fdm-slice-gyroid-monotonic-top-skin.png".to_string()),
             ]
         } else if l2_set {
             // The opened FILE as posted: Export (generic-output warning on a job without a
@@ -4152,11 +4155,12 @@ impl App {
     }
 
     fn prepare_fdm_screenshot(&mut self, name: &str) {
-        if !self.fdm.sliced() {
-            let Some(path) = screenshot_part_path("fff/example.fff.json") else {
-                self.state.status = "examples/fff/example.fff.json not found".to_string();
-                return;
-            };
+        let wanted = if name.contains("gyroid") { "fff/example_gyroid.fff.json" } else { "fff/example.fff.json" };
+        let Some(path) = screenshot_part_path(wanted) else {
+            self.state.status = format!("examples/{wanted} not found");
+            return;
+        };
+        if !self.fdm.sliced() || self.fdm.job_path.as_deref() != Some(path.as_path()) {
             self.open_fff_job(&path);
             self.slice_fdm();
         }

@@ -1,0 +1,26 @@
+{
+  "format": "campanion-fff/1",
+  "name": "block_with_hole_gyroid",
+  "note": "Example values for tests only. Every number here is an example, not a recommendation; check each one for your printer and filament.",
+  "model": "block_with_hole.stl",
+  "machine": { "path": "example_printer.machine.json", "head": "e0" },
+  "filament": "example_pla.filament.json",
+  "post": "marlin_fff",
+  "placement": { "bed_center": true },
+  "process": {
+    "layer_height": 0.2,
+    "first_layer_height": 0.2,
+    "line_width": { "external_perimeter": 0.45, "perimeter": 0.45, "infill": 0.45, "solid": 0.45, "top": 0.4, "first_layer": 0.5 },
+    "perimeters": 2,
+    "top_layers": 4,
+    "bottom_layers": 3,
+    "infill": { "density_percent": 20, "angle_deg": 45, "pattern": "gyroid" },
+    "speeds": { "perimeter": 45, "external_perimeter": 25, "infill": 80, "solid": 60, "top": 40, "first_layer": 20, "travel": 150, "z": 10 },
+    "retract_min_travel": 1.0,
+    "seam": "nearest",
+    "top_fill": "monotonic",
+    "skirt": { "loops": 1, "distance": 3 },
+    "zhop": 0.2,
+    "approach_height": 5
+  }
+}
