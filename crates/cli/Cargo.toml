@@ -28,6 +28,7 @@ campanion-fff.workspace = true
 campanion-path.workspace = true
 campanion-post.workspace = true
 campanion-turn.workspace = true
+campanion-link.workspace = true
 campanion-stream = { path = "../stream", features = ["serial"] }
 serde_json.workspace = true
 
