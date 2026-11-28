@@ -264,8 +264,8 @@ fn validation_names_the_field() {
 fn linuxcnc_preamble_and_modal_lines() {
     let blocks = vec![
         ClBlock::Motion(ClMotion::Rapid { to: pose(0.0, 0.0, 5.0), feed: None }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 5.0), feed: 250.0, role: MoveRole::Cut, power: None }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(12.0, 0.0, 5.0), feed: 250.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 5.0), feed: 250.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(12.0, 0.0, 5.0), feed: 250.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ClBlock::Event(Event::Dwell { seconds: 0.5 }),
         ClBlock::Event(Event::ProcessOn { process: ProcessKind::Spindle, params: ProcessParams::new() }),
         ClBlock::Event(Event::ProcessOff { process: ProcessKind::Spindle }),
@@ -570,7 +570,7 @@ fn fanuc_and_haas_keep_a_decimal_point_on_dimensional_words() {
     let blocks = vec![
         ClBlock::Motion(ClMotion::Rapid { to: pose(52.0, 0.0, 5.0), feed: None }),
         ClBlock::Event(Event::Dwell { seconds: 0.5 }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(52.0, 0.0, 0.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(52.0, 0.0, 0.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ClBlock::Motion(ClMotion::Arc {
             to: pose(47.0, 5.0, 0.0),
             plane: Plane::Xy,
@@ -772,10 +772,10 @@ fn held_spindle() -> Program {
         ClBlock::Motion(ClMotion::Rapid { to: pose(0.0, 0.0, 5.0), feed: None }),
         ClBlock::Event(Event::ProcessOn { process: ProcessKind::Spindle, params: spindle_speed(12_000.0) }),
         ClBlock::Event(Event::Dwell { seconds: 0.5 }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 0.0), feed: 1000.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 0.0), feed: 1000.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ClBlock::Motion(ClMotion::Rapid { to: pose(10.0, 0.0, 5.0), feed: None }),
         ClBlock::Motion(ClMotion::Rapid { to: pose(30.0, 0.0, 5.0), feed: None }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(40.0, 0.0, 0.0), feed: 1000.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(40.0, 0.0, 0.0), feed: 1000.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ClBlock::Motion(ClMotion::Rapid { to: pose(40.0, 0.0, 5.0), feed: None }),
         ClBlock::Event(Event::ProcessOff { process: ProcessKind::Spindle }),
         ClBlock::Event(Event::Dwell { seconds: 0.25 }),
@@ -907,8 +907,8 @@ fn torch_cut(power: Option<f64>) -> Program {
         ClBlock::Motion(ClMotion::Rapid { to: pose(10.0, 10.0, 3.0), feed: None }),
         ClBlock::Event(Event::ProcessOn { process: ProcessKind::Torch, params: torch_params(power) }),
         ClBlock::Event(Event::Dwell { seconds: 0.5 }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 10.0, 1.2), feed: 300.0, role: MoveRole::Plunge, power: None }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(40.0, 10.0, 1.2), feed: 1200.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 10.0, 1.2), feed: 300.0, role: MoveRole::Plunge, power: None, extrude_mm: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(40.0, 10.0, 1.2), feed: 1200.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ClBlock::Motion(ClMotion::Arc {
             to: pose(50.0, 20.0, 1.2),
             plane: Plane::Xy,
@@ -1058,7 +1058,7 @@ fn grbl_laser_drops_z_and_scales_power() {
     let off = program(vec![
         ClBlock::Motion(ClMotion::Rapid { to: pose(1.0, 2.0, 3.0), feed: None }),
         ClBlock::Event(Event::ProcessOn { process: ProcessKind::Laser, params: zero }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(4.0, 2.0, 0.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(4.0, 2.0, 0.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ClBlock::Event(Event::ProcessOff { process: ProcessKind::Laser }),
     ]);
     let zero_text = post_program(&off, &post, &options()).expect("zero");
@@ -1127,7 +1127,7 @@ fn thc_lines_follow_the_pierce_dwell() {
     let bare = program(vec![
         ClBlock::Motion(ClMotion::Rapid { to: pose(0.0, 0.0, 1.0), feed: None }),
         ClBlock::Event(Event::ProcessOn { process: ProcessKind::Torch, params: ProcessParams::new() }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(5.0, 0.0, 1.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(5.0, 0.0, 1.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ClBlock::Event(Event::ProcessOff { process: ProcessKind::Torch }),
     ]);
     let bare_text = post_program(&bare, &post, &options()).expect("bare");
@@ -1137,7 +1137,7 @@ fn thc_lines_follow_the_pierce_dwell() {
         ClBlock::Motion(ClMotion::Rapid { to: pose(0.0, 0.0, 1.0), feed: None }),
         ClBlock::Event(Event::Dwell { seconds: 0.2 }),
         ClBlock::Event(Event::ProcessOn { process: ProcessKind::Torch, params: ProcessParams::new() }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(5.0, 0.0, 1.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(5.0, 0.0, 1.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ClBlock::Event(Event::ProcessOff { process: ProcessKind::Torch }),
     ]);
     let dwell_first_text = post_program(&dwell_first, &post, &options()).expect("dwell first");
@@ -1147,7 +1147,7 @@ fn thc_lines_follow_the_pierce_dwell() {
         ClBlock::Motion(ClMotion::Rapid { to: pose(0.0, 0.0, 2.0), feed: None }),
         ClBlock::Event(Event::ProcessOn { process: ProcessKind::Torch, params: torch_params(Some(1.0)) }),
         ClBlock::Event(Event::Dwell { seconds: 0.5 }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(3.0, 0.0, 2.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(3.0, 0.0, 2.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
     ]);
     let open_text = post_program(&open, &post, &options()).expect("open");
     let on = open_text.lines().position(|line| line.contains("THC ON")).expect("thc on");
@@ -1203,9 +1203,9 @@ fn hold_skips_a_repeated_spindle_on_and_per_cut_writes_it() {
     let params = spindle_speed(12_000.0);
     let blocks = vec![
         ClBlock::Event(Event::ProcessOn { process: ProcessKind::Spindle, params: params.clone() }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(1.0, 0.0, 0.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(1.0, 0.0, 0.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ClBlock::Event(Event::ProcessOn { process: ProcessKind::Spindle, params }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(2.0, 0.0, 0.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(2.0, 0.0, 0.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ClBlock::Event(Event::ProcessOff { process: ProcessKind::Spindle }),
     ];
     let program = program(blocks);
@@ -1225,8 +1225,8 @@ fn rapid_z_false_drops_only_z_rapids() {
     let blocks = vec![
         ClBlock::Motion(ClMotion::Rapid { to: pose(0.0, 0.0, 5.0), feed: None }),
         ClBlock::Motion(ClMotion::Rapid { to: pose(0.0, 0.0, 1.0), feed: None }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 1.0), feed: 200.0, role: MoveRole::Cut, power: None }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 0.0), feed: 50.0, role: MoveRole::Plunge, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 1.0), feed: 200.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 0.0), feed: 50.0, role: MoveRole::Plunge, power: None, extrude_mm: None }),
     ];
     let posted = program(blocks);
     let text = post_program(&posted, &post, &options()).expect("post");
@@ -1243,8 +1243,20 @@ fn angled_travel() -> Program {
     let setup = a_setup();
     let blocks = vec![
         ClBlock::Motion(ClMotion::Rapid { to: turned(setup, 0.0, 0.0, 5.0, 0.0), feed: None }),
-        ClBlock::Motion(ClMotion::Linear { to: turned(setup, 50.0, 0.0, 5.0, 90.0), feed: 100.0, role: MoveRole::Cut, power: None }),
-        ClBlock::Motion(ClMotion::Linear { to: turned(setup, 60.0, 0.0, 5.0, 90.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear {
+            to: turned(setup, 50.0, 0.0, 5.0, 90.0),
+            feed: 100.0,
+            role: MoveRole::Cut,
+            power: None,
+            extrude_mm: None,
+        }),
+        ClBlock::Motion(ClMotion::Linear {
+            to: turned(setup, 60.0, 0.0, 5.0, 90.0),
+            feed: 100.0,
+            role: MoveRole::Cut,
+            power: None,
+            extrude_mm: None,
+        }),
     ];
     with_rotary(setup, blocks)
 }
@@ -1312,7 +1324,7 @@ fn inverse_time_needs_part_frame_travel() {
     let setup = a_setup();
     let blocks = vec![
         ClBlock::Motion(ClMotion::Rapid { to: turned(setup, 1.0, 2.0, 3.0, 0.0), feed: None }),
-        ClBlock::Motion(ClMotion::Linear { to: turned(setup, 1.0, 2.0, 3.0, 15.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: turned(setup, 1.0, 2.0, 3.0, 15.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
     ];
     let err = post_program(&with_rotary(setup, blocks), &linux(), &options()).expect_err("zero length");
     assert!(err.to_string().contains("positive distance"), "{err}");
@@ -1323,9 +1335,21 @@ fn rapids_keep_inverse_time_until_the_next_plain_feed() {
     let setup = a_setup();
     let blocks = vec![
         ClBlock::Motion(ClMotion::Rapid { to: turned(setup, 0.0, 0.0, 5.0, 0.0), feed: None }),
-        ClBlock::Motion(ClMotion::Linear { to: turned(setup, 10.0, 0.0, 5.0, 10.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear {
+            to: turned(setup, 10.0, 0.0, 5.0, 10.0),
+            feed: 100.0,
+            role: MoveRole::Cut,
+            power: None,
+            extrude_mm: None,
+        }),
         ClBlock::Motion(ClMotion::Rapid { to: turned(setup, 10.0, 0.0, 5.0, 20.0), feed: None }),
-        ClBlock::Motion(ClMotion::Linear { to: turned(setup, 20.0, 0.0, 5.0, 20.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear {
+            to: turned(setup, 20.0, 0.0, 5.0, 20.0),
+            feed: 100.0,
+            role: MoveRole::Cut,
+            power: None,
+            extrude_mm: None,
+        }),
     ];
     let program = with_rotary(setup, blocks);
     let text = post_program(&program, &linux(), &options()).expect("post");
@@ -1424,7 +1448,7 @@ fn b_axis_uses_the_b_word_and_reads_back() {
         setup,
         vec![
             ClBlock::Motion(ClMotion::Rapid { to: turned(setup, 0.0, 0.0, 5.0, 0.0), feed: None }),
-            ClBlock::Motion(ClMotion::Linear { to: end_pose, feed: 100.0, role: MoveRole::Cut, power: None }),
+            ClBlock::Motion(ClMotion::Linear { to: end_pose, feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ],
     );
     let text = post_program(&program, &post, &options()).expect("post");
@@ -1616,11 +1640,11 @@ fn haas_thread_run_writes_g99_before_g32_and_g98_before_the_next_g1() {
     let program = lathe_program(vec![named_lathe_path(
         "pass",
         vec![
-            ClBlock::Motion(ClMotion::Linear { to: xz_pose(11.0, 1.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+            ClBlock::Motion(ClMotion::Linear { to: xz_pose(11.0, 1.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
             thread_block(9.0, -12.0, 2.5),
             ClBlock::Motion(ClMotion::Rapid { to: xz_pose(11.0, -12.0), feed: None }),
             thread_block(9.0, -20.0, 2.5),
-            ClBlock::Motion(ClMotion::Linear { to: xz_pose(8.0, -21.0), feed: 80.0, role: MoveRole::Cut, power: None }),
+            ClBlock::Motion(ClMotion::Linear { to: xz_pose(8.0, -21.0), feed: 80.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ],
     )]);
     let post = haas_lathe();
@@ -1651,7 +1675,7 @@ fn haas_thread_feed_is_restored_before_the_next_toolpath() {
             named_lathe_path("pass", blocks),
             named_lathe_path(
                 "next",
-                vec![ClBlock::Motion(ClMotion::Linear { to: xz_pose(8.0, -13.0), feed: 80.0, role: MoveRole::Cut, power: None })],
+                vec![ClBlock::Motion(ClMotion::Linear { to: xz_pose(8.0, -13.0), feed: 80.0, role: MoveRole::Cut, power: None, extrude_mm: None })],
             ),
         ]);
         let text = post_program(&program, &post, &options()).expect("post");
@@ -1687,7 +1711,7 @@ fn reader_rejects_a_feed_move_in_haas_thread_feed_mode() {
 fn a_positive_feed_that_rounds_to_zero_is_rejected() {
     let blocks = vec![
         ClBlock::Motion(ClMotion::Rapid { to: pose(0.0, 0.0, 1.0), feed: None }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(1.0, 0.0, 1.0), feed: 0.00004, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(1.0, 0.0, 1.0), feed: 0.00004, role: MoveRole::Cut, power: None, extrude_mm: None }),
     ];
     let program = program(blocks);
     for id in ["linuxcnc", "linuxcnc_router", "grbl", "mach3", "mach4", "fanuc", "haas", "plasma", "grbl_laser"] {
@@ -1713,7 +1737,7 @@ fn probe_cut() -> Program {
         ClBlock::Event(Event::Probe { toward: Some(toward), feed: Some(80.0) }),
         ClBlock::Motion(ClMotion::Rapid { to: pose(0.0, 0.0, 5.0), feed: None }),
         ClBlock::Event(Event::ProcessOn { process: ProcessKind::Spindle, params: spindle }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 5.0), feed: 80.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 5.0), feed: 80.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ClBlock::Event(Event::ProcessOff { process: ProcessKind::Spindle }),
         ClBlock::Event(Event::ProcessOff { process: ProcessKind::Other("vacuum".into()) }),
     ])
@@ -1835,11 +1859,11 @@ fn abrasive_cut(held_through_rapid: bool) -> Program {
         ClBlock::Event(Event::ProcessOn { process: ProcessKind::Torch, params: torch_params(None) }),
         ClBlock::Event(Event::Dwell { seconds: 0.5 }),
         ClBlock::Event(Event::ProcessOn { process: ProcessKind::Other("abrasive".into()), params: ProcessParams::new() }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 0.0), feed: 1000.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 0.0), feed: 1000.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
     ];
     if held_through_rapid {
         blocks.push(ClBlock::Motion(ClMotion::Rapid { to: pose(20.0, 0.0, 5.0), feed: None }));
-        blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose(30.0, 0.0, 0.0), feed: 1000.0, role: MoveRole::Cut, power: None }));
+        blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose(30.0, 0.0, 0.0), feed: 1000.0, role: MoveRole::Cut, power: None, extrude_mm: None }));
     } else {
         blocks.push(ClBlock::Event(Event::ProcessOff { process: ProcessKind::Other("abrasive".into()) }));
         blocks.push(ClBlock::Event(Event::ProcessOff { process: ProcessKind::Torch }));
@@ -1847,7 +1871,7 @@ fn abrasive_cut(held_through_rapid: bool) -> Program {
         blocks.push(ClBlock::Event(Event::ProcessOn { process: ProcessKind::Torch, params: torch_params(None) }));
         blocks.push(ClBlock::Event(Event::Dwell { seconds: 0.5 }));
         blocks.push(ClBlock::Event(Event::ProcessOn { process: ProcessKind::Other("abrasive".into()), params: ProcessParams::new() }));
-        blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose(30.0, 0.0, 0.0), feed: 1000.0, role: MoveRole::Cut, power: None }));
+        blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose(30.0, 0.0, 0.0), feed: 1000.0, role: MoveRole::Cut, power: None, extrude_mm: None }));
     }
     blocks.push(ClBlock::Event(Event::ProcessOff { process: ProcessKind::Other("abrasive".into()) }));
     blocks.push(ClBlock::Event(Event::ProcessOff { process: ProcessKind::Torch }));
@@ -2063,11 +2087,11 @@ fn oxyfuel_cut(held_through_rapid: bool) -> Program {
         ClBlock::Event(Event::ProcessOn { process: ProcessKind::Other("preheat".into()), params: ProcessParams::new() }),
         ClBlock::Event(Event::Dwell { seconds: 8.0 }),
         ClBlock::Event(Event::ProcessOn { process: ProcessKind::Other("cutting_oxygen".into()), params: ProcessParams::new() }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 0.0), feed: 400.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 0.0), feed: 400.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
     ];
     if held_through_rapid {
         blocks.push(ClBlock::Motion(ClMotion::Rapid { to: pose(20.0, 0.0, 5.0), feed: None }));
-        blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose(30.0, 0.0, 0.0), feed: 400.0, role: MoveRole::Cut, power: None }));
+        blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose(30.0, 0.0, 0.0), feed: 400.0, role: MoveRole::Cut, power: None, extrude_mm: None }));
     } else {
         blocks.push(ClBlock::Event(Event::ProcessOff { process: ProcessKind::Other("cutting_oxygen".into()) }));
         blocks.push(ClBlock::Event(Event::ProcessOff { process: ProcessKind::Other("preheat".into()) }));
@@ -2077,7 +2101,7 @@ fn oxyfuel_cut(held_through_rapid: bool) -> Program {
         blocks.push(ClBlock::Event(Event::ProcessOn { process: ProcessKind::Other("preheat".into()), params: ProcessParams::new() }));
         blocks.push(ClBlock::Event(Event::Dwell { seconds: 8.0 }));
         blocks.push(ClBlock::Event(Event::ProcessOn { process: ProcessKind::Other("cutting_oxygen".into()), params: ProcessParams::new() }));
-        blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose(30.0, 0.0, 0.0), feed: 400.0, role: MoveRole::Cut, power: None }));
+        blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose(30.0, 0.0, 0.0), feed: 400.0, role: MoveRole::Cut, power: None, extrude_mm: None }));
     }
     blocks.push(ClBlock::Event(Event::ProcessOff { process: ProcessKind::Other("cutting_oxygen".into()) }));
     blocks.push(ClBlock::Event(Event::ProcessOff { process: ProcessKind::Other("preheat".into()) }));
@@ -2282,17 +2306,17 @@ fn wire_cut(held_through_rapid: bool) -> Program {
         ClBlock::Motion(ClMotion::Rapid { to: pose(0.0, 0.0, 0.0), feed: None }),
         ClBlock::Event(Event::Coolant { mode: CoolantMode::Flood }),
         ClBlock::Event(Event::ProcessOn { process: process.clone(), params: wire_params(Some(0.6)) }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 0.0), feed: 200.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 0.0), feed: 200.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
     ];
     if held_through_rapid {
         blocks.push(ClBlock::Motion(ClMotion::Rapid { to: pose(20.0, 0.0, 0.0), feed: None }));
-        blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose(30.0, 0.0, 0.0), feed: 200.0, role: MoveRole::Cut, power: None }));
+        blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose(30.0, 0.0, 0.0), feed: 200.0, role: MoveRole::Cut, power: None, extrude_mm: None }));
     } else {
         blocks.push(ClBlock::Event(Event::ProcessOff { process: process.clone() }));
         blocks.push(ClBlock::Event(Event::ProgramStop { name: "wire_stop".into() }));
         blocks.push(ClBlock::Motion(ClMotion::Rapid { to: pose(20.0, 0.0, 0.0), feed: None }));
         blocks.push(ClBlock::Event(Event::ProcessOn { process: process.clone(), params: wire_params(Some(0.4)) }));
-        blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose(30.0, 0.0, 0.0), feed: 120.0, role: MoveRole::Cut, power: None }));
+        blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose(30.0, 0.0, 0.0), feed: 120.0, role: MoveRole::Cut, power: None, extrude_mm: None }));
     }
     blocks.push(ClBlock::Event(Event::ProcessOff { process }));
     blocks.push(ClBlock::Event(Event::Coolant { mode: CoolantMode::Off }));

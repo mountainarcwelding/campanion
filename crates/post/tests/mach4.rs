@@ -57,7 +57,7 @@ fn startup_tool_change_process_and_shutdown() {
         ClBlock::Event(Event::Coolant { mode: CoolantMode::Mist }),
         // The first move after a change is a rapid: X Y at the retract height, then Z.
         rapid([0.0, 0.0, 5.0]),
-        ClBlock::Motion(ClMotion::Linear { to: pose([10.0, 0.0, 5.0]), feed: 100.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose([10.0, 0.0, 5.0]), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         // Intentionally leave the spindle and coolant on: program shutdown must stop both.
     ]);
     let text = roundtrip(&p);

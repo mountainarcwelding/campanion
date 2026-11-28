@@ -1,0 +1,23 @@
+{
+  "id": "marlin_fff",
+  "name": "Marlin (FFF)",
+  "description": "Extruder G-code for Marlin printers: G0/G1 with X Y Z E F, M82/M83 extrusion mode, G92 E0, M104/M109 nozzle and M140/M190 bed temperatures, M106/M107 part fan. Arcs are not written: a program with an arc is refused. Heating is written before the user's start G-code; that start G-code must home the printer.",
+  "references": [
+    "https://marlinfw.org/docs/gcode/G000-G001.html",
+    "https://marlinfw.org/docs/gcode/M082.html",
+    "https://marlinfw.org/docs/gcode/M083.html",
+    "https://marlinfw.org/docs/gcode/G092.html",
+    "https://marlinfw.org/docs/gcode/M104.html",
+    "https://marlinfw.org/docs/gcode/M109.html",
+    "https://marlinfw.org/docs/gcode/M140.html",
+    "https://marlinfw.org/docs/gcode/M190.html",
+    "https://marlinfw.org/docs/gcode/M106.html",
+    "https://marlinfw.org/docs/gcode/M107.html",
+    "https://marlinfw.org/docs/gcode/G021.html",
+    "https://marlinfw.org/docs/gcode/G090.html"
+  ],
+  "dialect": "marlin",
+  "decimals": { "xyz": 3, "e": 5, "feed": 0 },
+  "progress": false,
+  "printer_check": false
+}

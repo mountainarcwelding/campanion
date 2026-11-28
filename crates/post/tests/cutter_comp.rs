@@ -34,9 +34,9 @@ fn torch_cut(compensation: CompensationMode, tool_id: Option<u32>) -> Program {
     let blocks = vec![
         ClBlock::Motion(ClMotion::Rapid { to: pose(0.0, 0.0, 5.0), feed: None }),
         ClBlock::Event(Event::ProcessOn { process: ProcessKind::Torch, params: ProcessParams::new() }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(2.0, 0.0, 0.0), feed: 1000.0, role: MoveRole::LeadIn, power: None }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(20.0, 0.0, 0.0), feed: 1000.0, role: MoveRole::Cut, power: None }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(22.0, 0.0, 0.0), feed: 1000.0, role: MoveRole::LeadOut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(2.0, 0.0, 0.0), feed: 1000.0, role: MoveRole::LeadIn, power: None, extrude_mm: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(20.0, 0.0, 0.0), feed: 1000.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(22.0, 0.0, 0.0), feed: 1000.0, role: MoveRole::LeadOut, power: None, extrude_mm: None }),
         ClBlock::Event(Event::ProcessOff { process: ProcessKind::Torch }),
         ClBlock::Motion(ClMotion::Rapid { to: pose(22.0, 0.0, 5.0), feed: None }),
     ];
@@ -164,7 +164,7 @@ proptest! {
         let blocks = vec![
             ClBlock::Motion(ClMotion::Rapid { to: pose(0.0, 0.0, 5.0), feed: None }),
             ClBlock::Event(Event::ProcessOn { process: ProcessKind::Torch, params: ProcessParams::new() }),
-            ClBlock::Motion(ClMotion::Linear { to: pose(x, y, 0.0), feed: 800.0, role: MoveRole::Cut, power: None }),
+            ClBlock::Motion(ClMotion::Linear { to: pose(x, y, 0.0), feed: 800.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
             ClBlock::Event(Event::ProcessOff { process: ProcessKind::Torch }),
             ClBlock::Motion(ClMotion::Rapid { to: pose(x, y, 5.0), feed: None }),
         ];

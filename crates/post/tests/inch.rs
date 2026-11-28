@@ -26,7 +26,7 @@ fn rapid(p: [f64; 3]) -> ClBlock {
     ClBlock::Motion(ClMotion::Rapid { to: pose(p), feed: None })
 }
 fn line(p: [f64; 3], feed: f64) -> ClBlock {
-    ClBlock::Motion(ClMotion::Linear { to: pose(p), feed, role: MoveRole::Cut, power: None })
+    ClBlock::Motion(ClMotion::Linear { to: pose(p), feed, role: MoveRole::Cut, power: None, extrude_mm: None })
 }
 fn program(blocks: Vec<ClBlock>) -> Program {
     let feeds = Feeds::try_new(254.0, None, None, None, None).expect("valid synthetic fixture");

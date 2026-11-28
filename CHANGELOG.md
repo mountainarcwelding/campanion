@@ -2,6 +2,44 @@
 
 ## [Unreleased]
 
+## 0.33.0 — 2026-11-27
+
+**NOT yet printed.** Planar FFF (FDM) slicing, milestone F1 of `docs/fdm-plan.md`. The G-code has
+been checked by the deposited-strand verify rules, read-back, golden files and a comparison with
+PrusaSlicer output on one part; nothing has been printed on a real printer. Read the G-code
+before the first print and watch the first layer. CAMpanion is still primarily command-line
+driven; the GUI is in development.
+
+### Added
+
+- `campanion fff JOB.fff.json [-o OUT.gcode] [--ir OUT.json]`, and `campanion run` on a
+  `campanion-fff/1` job. A job names an STL or STEP model (STEP through SolidCraft's
+  `solidcraft-cli` `file.export_stl`), a machine profile, a `campanion-filament/1` file, an
+  extruder post, the placement and the process values. Every missing value is listed at once and
+  the job is refused; no value has a default. See `docs/fff.md`.
+- New crate `campanion-fff`: mid-plane layer slicing with topological stitching, perimeters (inner
+  to outer), top/bottom/solid skins and rectilinear sparse infill by scanline with short-connector
+  zigzag linking, skirt and brim, aligned or rear seam, nearest-island order, retraction over a
+  threshold, optional z-hop, fan by layer, minimum layer time slowdown and an optional volumetric
+  cap. Warnings for open meshes, areas too thin for one bead and skin over air.
+- IR `campanion-ir/3`: `extrude_mm` on linear moves; heater, fan, layer and feature events;
+  `verify_fff` checks extrusion against path length, retraction rules, E state, volumetric rate,
+  bed and build height, and heater waits before the first extrusion. `/1` and `/2` files still read.
+- Extruder posts `marlin_fff` and `prusa_fff` (M73 progress, M862.3/M862.1 checks when the head
+  names them), absolute or relative E, start and end G-code placeholders, and read-back with E.
+- Machine profile: optional `fff` block on a head (`nozzle_diameter`, `filament_diameter`,
+  `e_mode`, `start_gcode`, `end_gcode`, optional `max_volumetric_speed` and `printer_model`).
+- GUI FDM workspace: open a job, slice, layer-by-layer preview with feature colours, single-layer
+  and travel toggles, arrow-key stepping, report, and G-code export. `--screenshot DIR
+  --screenshot-set fdm` photographs it.
+- `examples/fff/`: a block-with-hole STL, an example printer, filament and job (example values for
+  tests only). `docs/fff-benchmark.md`: comparison with PrusaSlicer 2.8.1 on that part.
+
+### Not yet
+
+Supports, bridges, overhang slowdown, travel routing around perimeters, wipe, gap fill, other
+infill patterns, arcs, multi-material, 3MF, and wave overhangs (F2 and F3).
+
 ## 0.32.0 — 2026-11-27
 
 **NOT hardware-tested.** Multi-head Layer 2: head-change G-code for plasma and laser peers, and a

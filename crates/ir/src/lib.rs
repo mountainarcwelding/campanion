@@ -86,6 +86,7 @@
 
 mod check;
 mod convert;
+mod fff_verify;
 mod geom;
 mod kinematics;
 mod machine;
@@ -102,6 +103,7 @@ mod verify;
 mod wrap;
 
 pub use convert::Import;
+pub use fff_verify::{FffIssue, FffReport, FffVerifyOptions, verify_fff};
 pub use geom::{ArcSense, Plane, Pose, Vec3};
 pub use kinematics::{
     Carrier, Choice, DEFAULT_SINGULAR_CONE_DEG, FiveAxisSetup, Joints, Kinematics, LinkSolid, MAX_MODEL_LINKS, MachineLink, MachineModel, Rigid,
@@ -110,7 +112,9 @@ pub use kinematics::{
 pub use machine::{Axis, AxisIndex, AxisKind, AxisLetter, AxisLimits, AxisName, Channel, KinematicNode, Machine};
 pub use motion::{AxisBlock, AxisMotion, AxisTarget, ChannelProgram, ClBlock, ClMotion, ClPath, CompensationMode, Feeds, MoveRole, ProfileTab};
 pub use ngc::{NgcOptions, ProgramEnd, write_ngc, write_ngc_with};
-pub use process::{AssemblySegment, CoolantMode, CutterSense, Event, LiveDirection, ParamValue, ProcessKind, ProcessParams, Tool, ToolAssembly};
+pub use process::{
+    AssemblySegment, CoolantMode, CutterSense, Event, Heater, LiveDirection, ParamValue, PrintFeature, ProcessKind, ProcessParams, Tool, ToolAssembly,
+};
 pub use program::{DEFAULT_MAX_AXIS_STEP_DEG, Document, Fixture, FixtureBox, Program, SyncPoint};
 pub use rotary::{
     RotaryAxisKind, RotaryDirection, RotaryLimits, RotarySetup, index_angle_for_axis, machine_to_part, part_to_machine, rotate_point, rotate_vector,
@@ -136,8 +140,12 @@ pub const FORMAT_TAG: &str = "campanion-ir/2";
 /// Tag of the first IR format. This build still reads it.
 pub const FORMAT_TAG_V1: &str = "campanion-ir/1";
 
+/// Tag of an extruder (FFF) program: a feed with `extrude_mm`, or a heater, fan, layer or
+/// feature event. A program without those keeps the `/2` or `/1` tag.
+pub const FORMAT_TAG_V3: &str = "campanion-ir/3";
+
 /// Newest major version this build reads and writes.
-pub const FORMAT_MAJOR: u32 = 2;
+pub const FORMAT_MAJOR: u32 = 3;
 
 /// Oldest major version this build reads.
 pub const MIN_FORMAT_MAJOR: u32 = 1;

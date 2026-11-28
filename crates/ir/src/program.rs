@@ -12,7 +12,7 @@ use crate::motion::{AxisBlock, ChannelProgram, ClBlock, ClMotion, ClPath};
 use crate::process::{Event, Tool};
 use crate::rotary::{RotarySetup, machine_to_part};
 use crate::turning::{HeadAxis, TurningSetup};
-use crate::{FORMAT_TAG, FORMAT_TAG_V1, Result, check_format, format_major};
+use crate::{FORMAT_TAG, FORMAT_TAG_V1, FORMAT_TAG_V3, Result, check_format, format_major};
 
 /// How close a pose tool axis must be to the part-frame image of machine +Z at that rotary angle.
 const ROTARY_AXIS_TOL: f64 = 1e-6;
@@ -385,6 +385,20 @@ impl Program {
             path.blocks()
                 .iter()
                 .any(|block| matches!(block, crate::ClBlock::Event(crate::Event::HeadChange { .. } | crate::Event::ToolChange { head: Some(_), .. })))
+        })
+    }
+
+    /// Whether this program needs `campanion-ir/3`: a feed with `extrude_mm`, or a heater, fan,
+    /// layer or feature event.
+    pub fn uses_v3(&self) -> bool {
+        self.toolpaths.iter().any(|path| {
+            path.blocks().iter().any(|block| match block {
+                crate::ClBlock::Motion(motion) => motion.extrude_mm().is_some(),
+                crate::ClBlock::Event(event) => matches!(
+                    event,
+                    crate::Event::Heater { .. } | crate::Event::Fan { .. } | crate::Event::Layer { .. } | crate::Event::Feature { .. }
+                ),
+            })
         })
     }
 
@@ -812,7 +826,13 @@ impl Document {
     /// Wrap `program` with the lowest tag that holds it: [`FORMAT_TAG`] when it uses a `/2`
     /// feature, else [`FORMAT_TAG_V1`].
     pub fn new(program: Program) -> Result<Self> {
-        let tag = if program.uses_v2() { FORMAT_TAG } else { FORMAT_TAG_V1 };
+        let tag = if program.uses_v3() {
+            FORMAT_TAG_V3
+        } else if program.uses_v2() {
+            FORMAT_TAG
+        } else {
+            FORMAT_TAG_V1
+        };
         let doc = Self { format: tag.to_string(), program };
         doc.check()?;
         Ok(doc)
@@ -903,6 +923,9 @@ impl Document {
         check_format(&self.format)?;
         if format_major(&self.format) == Some(1) && self.program.uses_v2() {
             return Err(check::invalid("a head change or a head on a tool change needs campanion-ir/2"));
+        }
+        if format_major(&self.format).is_some_and(|major| major < 3) && self.program.uses_v3() {
+            return Err(check::invalid("extrusion, heater, fan, layer and feature data need campanion-ir/3"));
         }
         self.program.check()
     }

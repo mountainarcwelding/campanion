@@ -190,6 +190,27 @@ placeholders, so the same program and post always produce the same bytes. Start 
 Check the posted program on the machine before cutting: dry run, then a single block. Read-back
 only checks that the motion matches the toolpath.
 
+## FDM (FFF) output
+
+**NOT yet printed.** Planar FFF slicing (F1 in [docs/fdm-plan.md](docs/fdm-plan.md)) has been
+checked by verify rules, G-code read-back, golden files and a side-by-side comparison with
+PrusaSlicer output on one part ([docs/fff-benchmark.md](docs/fff-benchmark.md)), but nothing has
+been printed. Read the G-code and watch the first layer. CAMpanion is primarily command-line
+driven; the GUI FDM workspace is a work-in-progress front end to the same code.
+
+```sh
+campanion fff examples/fff/example.fff.json -o part.gcode    # or: campanion run …
+```
+
+A `campanion-fff/1` job names an STL (or a STEP part, converted through SolidCraft's
+`solidcraft-cli`), a machine profile whose extruder head has an `fff` block (nozzle and filament
+diameters, E mode, your start and end G-code), a `campanion-filament/1` file, an extruder post
+(`marlin_fff` or `prusa_fff`) and the process values. Nothing has a default: every missing value
+is listed and the job is refused. F1 prints perimeters, top and bottom skins, rectilinear sparse
+infill, skirt and brim, with retraction, optional z-hop, fan by layer and minimum layer time. No
+supports, bridges or wave overhangs yet. The files in `examples/fff/` hold **example values for
+tests only**. See [docs/fff.md](docs/fff.md).
+
 ## Resin output (Anycubic Photon Mono M7 Max)
 
 **Not printer-tested.** The resin output and the supports it can add have been checked against one
@@ -250,7 +271,7 @@ of the workspace that can already run a 2D cutting job through the existing back
 finished CAM interface. The Run tab can stream posted G-code to a Grbl-class controller over
 USB serial. **That path is NOT hardware-tested. First run: low power, hand on the power
 switch.** On Linux, membership in the `dialout` group is typically required to open a USB
-serial device. FDM remains a placeholder; the Resin tabs are a work in progress. The machine selector sits at the
+serial device. The FDM workspace opens a `campanion-fff/1` job, slices it with the CLI's code, previews it layer by layer with feature colours, and exports the same G-code (not yet printed); the Resin tabs are a work in progress. The machine selector sits at the
 top-left of the ribbon (machine name and type, a profile dropdown, and Manage…), the CAM stage
 tabs are beside it, and tool and operation actions are grouped under the selected tab. The
 process comes from the selected machine head. You can define machine profiles (`campanion-machine/3`; older files are migrated) in the

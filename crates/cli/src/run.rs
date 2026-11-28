@@ -294,6 +294,13 @@ pub fn plan_loaded_job_with(job: &JobFile, up_axis: step::UpAxis, cancel: Option
 }
 
 pub fn run(args: &[OsString]) -> Result<ExitCode, CliError> {
+    if let Some(job) = args.iter().filter_map(|a| a.to_str()).find(|a| !a.starts_with('-'))
+        && Path::new(job).is_file()
+        && let Ok(text) = crate::job::read_text(Path::new(job))
+        && crate::fff::is_fff_job(&text)
+    {
+        return crate::fff::fff_command(args);
+    }
     let args = parse_run(args)?;
     let post = match &args.post {
         Some(spec) => Some(crate::post::load_spec(spec)?),
@@ -1302,7 +1309,7 @@ fn with_cut_feed(doc: Document, cut: f64) -> Result<Document, CliError> {
         for block in path.blocks() {
             let block = match block {
                 ClBlock::Motion(ClMotion::Linear { to, role, power, .. }) => {
-                    ClBlock::Motion(ClMotion::Linear { to: *to, feed: cut, role: *role, power: *power })
+                    ClBlock::Motion(ClMotion::Linear { to: *to, feed: cut, role: *role, power: *power, extrude_mm: None })
                 }
                 ClBlock::Motion(ClMotion::Arc { to, plane, center, sense, role, power, .. }) => {
                     ClBlock::Motion(ClMotion::Arc { to: *to, plane: *plane, center: *center, sense: *sense, feed: cut, role: *role, power: *power })

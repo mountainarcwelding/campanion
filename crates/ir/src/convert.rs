@@ -176,6 +176,7 @@ fn convert_moves(path: &Toolpath, import: &Import) -> Result<Vec<ClBlock>> {
                     feed: import.feeds.resolve(role),
                     role,
                     power: None,
+                    extrude_mm: None,
                 }));
                 cursor = Some(to);
             }

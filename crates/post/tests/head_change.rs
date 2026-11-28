@@ -23,7 +23,7 @@ fn rapid(x: f64, y: f64, z: f64) -> ClBlock {
 }
 
 fn cut(x: f64, y: f64, z: f64) -> ClBlock {
-    ClBlock::Motion(ClMotion::Linear { to: pose(x, y, z), feed: 900.0, role: MoveRole::Cut, power: None })
+    ClBlock::Motion(ClMotion::Linear { to: pose(x, y, z), feed: 900.0, role: MoveRole::Cut, power: None, extrude_mm: None })
 }
 
 fn torch_on() -> ClBlock {

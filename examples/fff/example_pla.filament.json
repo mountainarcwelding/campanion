@@ -1,0 +1,16 @@
+{
+  "format": "campanion-filament/1",
+  "name": "Example PLA (example values for tests only)",
+  "note": "Example values for tests only. They are not a recommendation for any printer or filament; use your filament maker's values.",
+  "diameter": 1.75,
+  "temp_unit": "C",
+  "nozzle_temp": 210,
+  "nozzle_temp_first_layer": 215,
+  "bed_temp": 60,
+  "bed_temp_first_layer": 60,
+  "flow_multiplier": 1.0,
+  "retract": { "length": 0.8, "speed": 35 },
+  "fan": { "first_layer_percent": 0, "from_layer": 2, "normal_percent": 100 },
+  "cooling": { "min_layer_time": 8, "min_speed": 10 },
+  "density": 1.24
+}

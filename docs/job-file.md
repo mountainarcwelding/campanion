@@ -1,5 +1,7 @@
 # Job file (`campanion-job/1` and `campanion-job/2`)
 
+Planar FFF (FDM) printing uses its own job format, `campanion-fff/1`; see [fff.md](fff.md).
+
 A job file names one or more source parts, a tool table, and the operations to run on those parts.
 It does not contain geometry and it does not contain a toolpath. A later step imports the part
 and builds paths from the operations recorded here.

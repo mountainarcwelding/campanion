@@ -782,6 +782,85 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         min_clamp: Option<f64>,
     },
+    /// Set a heater target in degrees Celsius. `wait` holds motion until the target is reached.
+    /// Extruder programs only; the value comes from the user's filament data.
+    Heater {
+        /// Which heater.
+        heater: Heater,
+        /// Target, degrees Celsius. Zero turns the heater off.
+        celsius: f64,
+        /// Wait for the target before the next move.
+        wait: bool,
+    },
+    /// Part-cooling fan level as a fraction of full, `0..=1`. Zero turns the fan off.
+    Fan {
+        /// Fraction of full speed.
+        fraction: f64,
+    },
+    /// Start of a printed layer. `index` counts from 0; `z` is the layer top, millimetres.
+    Layer {
+        /// Zero-based layer number.
+        index: u32,
+        /// Layer top Z, millimetres.
+        z: f64,
+    },
+    /// What the deposited moves that follow are, until the next feature event.
+    Feature {
+        /// Printed feature.
+        feature: PrintFeature,
+    },
+}
+
+/// A heater on an extruder machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Heater {
+    /// The active nozzle (hot end).
+    Nozzle,
+    /// The heated bed.
+    Bed,
+}
+
+/// A printed feature, for the preview, the report and per-feature checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PrintFeature {
+    /// Outermost wall.
+    ExternalPerimeter,
+    /// Inner wall.
+    Perimeter,
+    /// Sparse infill.
+    Infill,
+    /// Solid infill between top and bottom skins.
+    Solid,
+    /// Top skin.
+    Top,
+    /// Bottom skin.
+    Bottom,
+    /// Skirt around the part.
+    Skirt,
+    /// Brim attached to the part.
+    Brim,
+}
+
+impl PrintFeature {
+    /// Every feature, in a stable order.
+    pub const ALL: [PrintFeature; 8] =
+        [Self::ExternalPerimeter, Self::Perimeter, Self::Infill, Self::Solid, Self::Top, Self::Bottom, Self::Skirt, Self::Brim];
+
+    /// File and report name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ExternalPerimeter => "external_perimeter",
+            Self::Perimeter => "perimeter",
+            Self::Infill => "infill",
+            Self::Solid => "solid",
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+            Self::Skirt => "skirt",
+            Self::Brim => "brim",
+        }
+    }
 }
 
 impl Event {
@@ -795,6 +874,24 @@ impl Event {
             Self::Dwell { seconds } => {
                 non_negative(*seconds, "dwell")?;
             }
+            Self::Heater { celsius, .. } => {
+                non_negative(*celsius, "heater target")?;
+                if *celsius > 1000.0 {
+                    return Err(check::invalid("heater target must be <= 1000 C"));
+                }
+            }
+            Self::Fan { fraction } => {
+                non_negative(*fraction, "fan level")?;
+                if *fraction > 1.0 {
+                    return Err(check::invalid("fan level must be <= 1"));
+                }
+            }
+            Self::Layer { z, .. } => {
+                if !z.is_finite() {
+                    return Err(check::invalid("layer Z must be finite"));
+                }
+            }
+            Self::Feature { .. } => {}
             Self::ToolChange { head, .. } => {
                 if let Some(head) = head {
                     required_name(head, "tool change head")?;

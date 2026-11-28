@@ -31,6 +31,7 @@ mod balance;
 mod compare;
 mod def;
 mod error;
+mod fff;
 mod fmt;
 mod geom;
 mod headchange;
@@ -55,6 +56,10 @@ pub use write::{GENERIC_OUTPUT_NOTICE, PostOptions, PostSetup, post_program, pos
 
 pub use def::{ChannelsOutput, PostDef, load_post};
 pub use error::{PostError, Result};
+pub use fff::{
+    EMode, FffDecimals, FffDialect, FffMove, FffPost, FffSetup, builtin_fff, builtin_fff_ids, compare_fff, fill_placeholders, load_fff_post,
+    post_fff, read_back_fff,
+};
 
 const LINUXCNC_JSON: &str = include_str!("../posts/linuxcnc.json");
 const LINUXCNC_ROUTER_JSON: &str = include_str!("../posts/linuxcnc_router.json");
