@@ -925,7 +925,14 @@ impl App {
         let fix281_set = set == Some("fix281") || dir_name == Some("gui-shots-fix281");
         let fix282_set = set == Some("fix282") || dir_name == Some("gui-shots-fix282");
         let p1_set = set == Some("p1") || dir_name == Some("gui-shots-p1");
-        let plan = if p1_set {
+        let heads_set = set == Some("heads") || dir_name == Some("gui-shots-heads");
+        let plan = if heads_set {
+            vec![
+                (Workspace::ThermalJet, ModeTab::Setup, "heads-plasma-laser-plasma.png".to_string()),
+                (Workspace::ThermalJet, ModeTab::Setup, "heads-plasma-laser-laser.png".to_string()),
+                (Workspace::ThermalJet, ModeTab::Setup, "heads-refused-crib-on-plasma.png".to_string()),
+            ]
+        } else if p1_set {
             vec![
                 (Workspace::Resin, ModeTab::Supports, "resin-p1-paint.png".to_string()),
                 (Workspace::Resin, ModeTab::Supports, "resin-p1-bracing.png".to_string()),
@@ -1002,6 +1009,10 @@ impl App {
             self.prepare_g3_screenshot(name);
             return;
         }
+        if name.is_some_and(|name| name.starts_with("heads-")) {
+            self.prepare_heads_screenshot(name.unwrap_or(""));
+            return;
+        }
         if name.is_some_and(|name| name.starts_with("resin-p1-")) {
             self.prepare_p1_screenshot(name.unwrap_or(""));
             return;
@@ -1044,6 +1055,40 @@ impl App {
         if name.is_some_and(|name| name.starts_with("g2-")) {
             self.prepare_g2_screenshot(name);
         }
+    }
+
+    /// Machines manager on a plasma + laser machine with the heads as peers. The profile has no
+    /// numbers in it; the refused shot adds an untyped changer to the plasma head as an unsaved draft.
+    fn prepare_heads_screenshot(&mut self, name: &str) {
+        let Some(job) = self.screenshot.as_ref() else {
+            return;
+        };
+        let store = campanion_cli::ProfileStore::from_dir(job.dir.join("config"));
+        let example = machines::screenshot_example_plasma_laser("Plasma and laser (example)");
+        let _ = store.save("example-plasma-laser", &example);
+        self.profile_store = store.clone();
+        let mut manager = MachinesUi::open(store);
+        if name == "heads-refused-crib-on-plasma.png" {
+            let mut refused = example.clone();
+            if let Some(head) = refused.heads.first_mut() {
+                head.changer = Some(campanion_cli::HeadChanger {
+                    crib: None,
+                    tools: vec![campanion_cli::ChangerTool {
+                        id: "consumable-1".to_string(),
+                        name: String::new(),
+                        offset: None,
+                        sequence: None,
+                        t: None,
+                        attrs: None,
+                    }],
+                });
+            }
+            manager.open_unsaved("example-plasma-laser", &refused, 0);
+        } else {
+            manager.select_profile("example-plasma-laser");
+            manager.select_head(if name == "heads-plasma-laser-laser.png" { 1 } else { 0 });
+        }
+        self.machines = Some(manager);
     }
 
     fn prepare_resin_screenshot(&mut self, name: Option<&str>) {

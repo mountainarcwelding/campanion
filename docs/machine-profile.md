@@ -1,8 +1,10 @@
 # User machine profiles
 
-A machine profile is a `campanion-machine/2` JSON file that describes a machine the user owns.
-`campanion-machine/1` files are still loaded and are migrated in memory (and rewritten as v2
-when saved).
+A machine profile is a `campanion-machine/3` JSON file that describes a machine the user owns.
+`campanion-machine/1` and `campanion-machine/2` files are still loaded and are migrated in
+memory (and rewritten as v3 when saved). A v2 file loads as the same machine: v3 only adds
+optional keys (typed cribs, T numbers, a reference head and shared axes), so posted G-code from
+a v2 profile is unchanged.
 
 Every numeric value is entered by the user. CAMpanion does not ship machine limits, posts, or
 material feeds, kerfs, or power values.
@@ -38,7 +40,7 @@ enters them. `bed.z` is the vat/build height when entered.
 
 ```json
 {
-  "format": "campanion-machine/2",
+  "format": "campanion-machine/3",
   "name": "Shop laser",
   "units": "mm",
   "type": "gantry",
@@ -75,7 +77,7 @@ A resin example:
 
 ```json
 {
-  "format": "campanion-machine/2",
+  "format": "campanion-machine/3",
   "name": "Mars Pro",
   "units": "mm",
   "type": "resin",
@@ -112,12 +114,14 @@ derived from `process` when omitted (`laser`, `plasma`, `spindle` for milling/ro
 machine-level post. `offset` is all three of `x`, `y`, and `z` together; there is no implied
 zero for a missing axis. `safe_z` and `max_power` are stored only when entered.
 
-`changer` is a nested tool changer on a gantry head: `{ "tools": [ { "id", "name", "offset"?,
-"sequence"? }, ... ] }`. Each child tool needs a unique `id`. `name` may be empty. `offset` is
-all three of `x`, `y`, and `z` together when present. `sequence` is an optional change-sequence
-id from the user's machine definition; CAMpanion does not invent change codes. An empty tool
-list is refused. The changer is stored and round-tripped; tool changes from it are not posted
-yet.
+`changer` is a head's tool crib: `{ "crib"?, "tools": [ { "id", "name"?, "offset"?,
+"sequence"?, "t"?, "cutter"? | "nozzle"? }, ... ] }`. See [Heads and typed cribs](#heads-and-typed-cribs-v3).
+Each child tool needs an `id` that is unique on the machine. `offset` is all three of `x`, `y`,
+and `z` together when present. `sequence` is an optional change-sequence id from the user's
+machine definition; CAMpanion does not invent change codes. A changer with no `crib` (every v2
+changer) is a legacy untyped changer: it loads and round-trips, but no job can link to its
+tools until its crib type is set. An empty untyped tool list is refused. Tool changes from a
+crib are not posted yet; the job's own tool numbers are still what the post writes.
 
 ### Tool change (`tool_change`)
 
@@ -194,13 +198,94 @@ not filled with defaults.
 
 Unknown keys are rejected.
 
+## Heads and typed cribs (v3)
+
+A gantry's heads are peers on one machine, for example a plasma torch and a laser, or a spindle
+and an extruder. Each head has a `kind` (read from the profile; unknown kinds are kept as
+written). Only two kinds take a crib, and each crib takes one kind of tool:
+
+| Head kind | `changer.crib` | Tool block |
+| --- | --- | --- |
+| `spindle` | `spindle` | `cutter`: `diameter`?, `length`?, `h`? |
+| `extruder` | `extruder` | `nozzle`: `nozzle_diameter`?, `hotend`?, `material`?, `temp`?, `standby`? |
+| `plasma`, `laser`, every other kind | none | none |
+
+`t` is the tool number for a crib tool and `h` its length-offset register. Both are whole
+numbers of at least 1. A machine has one tool-number space and one offset table, so a `t` (or
+`h`) may appear only once on the whole machine. Lengths use the profile units. A temperature is
+`{ "unit": "C" | "F", "value": ... }`; it is never converted. Every number is entered by the
+user; a crib tool may be saved part-filled, and a job refuses a tool that is missing what it
+needs (rule J6).
+
+```json
+"changer": {
+  "crib": "spindle",
+  "tools": [ { "id": "em6", "name": "6 mm end mill", "t": 1, "cutter": { "diameter": 6, "length": 40, "h": 1 } } ]
+}
+```
+
+`reference_head` (machine level) names the head the other heads' `offset`s are measured from.
+That head has no `offset`. `shared_axes` (per head) flags the axes a head shares with another
+head, for example `["x", "y"]` on both heads of a gantry that carries a torch and a laser. Each
+flagged axis must be flagged on at least one other head. Neither is required on a single-head
+machine.
+
+A plasma and laser machine with the two heads as peers. It needs no crib, and no number is
+assumed: the bed, offsets and power are left for you to enter.
+
+```json
+{
+  "format": "campanion-machine/3",
+  "name": "Plasma and laser",
+  "units": "mm",
+  "type": "gantry",
+  "reference_head": "plasma",
+  "heads": [
+    { "id": "plasma", "kind": "plasma", "process": "plasma", "shared_axes": ["x", "y"] },
+    { "id": "laser", "kind": "laser", "process": "laser", "shared_axes": ["x", "y"] }
+  ]
+}
+```
+
+### Setup rules (checked on load)
+
+A profile that breaks a rule is refused when it loads, and the GUI will not save it. Every
+problem is listed, one per line, with the rule id at the end. `campanion machine FILE` prints
+the heads and cribs and runs the same check.
+
+| Rule | Refused when | Example message |
+| --- | --- | --- |
+| P1 | A head with no crib type (plasma, laser, …) has a `changer`, typed or untyped | Head `plasma` is a plasma head and can't have a tool crib. Remove the crib or change the head kind. |
+| P2 | `changer.crib` doesn't match the head kind | Head `indx` is an extruder head. Its crib must be `extruder`, not `spindle`. |
+| P3 | A tool block doesn't match the crib, or a block sits in an untyped changer | Head `spindle`, tool `n1`: a nozzle can't go in a spindle crib. |
+| P4 | Two tools on one head share a `t` | Head `spindle`: T5 is used by both `em6` and `drill3`. |
+| P5 | Two heads share a `t` | T5 is used on heads `spindle` and `indx`. This machine uses one tool-number space. |
+| P6 | Two tools share an `h` (anywhere on the machine) | Head `spindle`: H5 is used by both `em6` and `drill3`. |
+| P7 | A tool id repeats in a crib or on the machine | Head `spindle`: tool id `em6` appears twice. |
+| P8 | A diameter, length or nozzle diameter is not a positive number | Head `spindle`, tool `em6`: diameter must be a positive number. |
+| P9 | A temperature has no unit | Head `indx`, tool `n1`: temp needs a unit, C or F. |
+| P10 | A typed crib has no tools | Head `spindle`: the crib is empty. Add a tool or remove the crib. |
+| P11 | `reference_head` names no head | Reference head `torch` isn't on this machine. Pick one of: plasma, laser. |
+| P12 | The reference head has an `offset` | Head `laser` is the reference head, so it can't have an offset. Other heads' offsets are measured from it. |
+| P13 | A shared axis is not an axis, repeats, or no other head shares it | Head `laser` shares axis `z`, but no other head does. Mark it on every head that rides that axis, or remove it. |
+
+The job-side rules (J1 to J11: each operation's head, crib links, cut-order blocks) are in
+[job-file.md](job-file.md#heads-and-crib-links).
+
+### Migrating `campanion-machine/2`
+
+A v2 file loads with no crib types, no `t` numbers, no reference head and no shared axes. An
+untyped changer on a spindle or extruder head is kept as a legacy changer. An untyped changer on
+a plasma, laser or other crib-less head is refused (P1). Saving writes `campanion-machine/3`.
+The v3-only keys are refused inside a v2 file.
+
 ### Migrating `campanion-machine/1`
 
 On load, a v1 file becomes a gantry. If the work area names both X and Y extents, `bed` is
 `x_max - x_min` by `y_max - y_min` (and `z` the same way when both Z ends are present). An
 incomplete work area does not invent a bed. Head `kind` is inferred from `process`. A v1
 material `power` in 0..=1 is stored as percent (`0.8` becomes `{ "unit": "percent", "value": 80 }`).
-Offsets, `safe_z`, and `max_power` stay unset. Saving writes `campanion-machine/2`.
+Offsets, `safe_z`, and `max_power` stay unset. Saving writes `campanion-machine/3`.
 
 ## Jobs
 
@@ -216,8 +301,9 @@ or an explicit file:
 "machine": { "path": "/path/to/shop-laser.json", "head": "laser" }
 ```
 
-`profile` is the file stem in the machines directory. `head` may be omitted; the first head is
-then used. `profile` and `path` cannot both be set. `machine.model` is not valid here; it belongs
+`profile` is the file stem in the machines directory. `head` may be omitted; the head every
+pinned operation names is then used (see `operations[].head` in job-file.md), or the first head
+when no operation names one. `profile` and `path` cannot both be set. `machine.model` is not valid here; it belongs
 to a lathe job.
 
 When a job names a profile that has a work area, `campanion run` (and the GUI generate/export

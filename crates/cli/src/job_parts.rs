@@ -62,6 +62,8 @@ pub struct OperationExtras {
     pub overrides: FieldOverrides,
     /// Plasma small-hole rule, when the user entered both a diameter and an action.
     pub small_hole: Option<SmallHoleRule>,
+    /// Head id this operation runs on (`operations[].head`), when the file set one.
+    pub head: Option<String>,
 }
 
 /// User-entered plasma small-hole intent. Posts do not invent THC codes for this.
@@ -244,22 +246,38 @@ fn string_list(map: &Map<String, Value>, array_key: &str, single_key: &str, what
 }
 
 /// Parse `cut_order` as a list of unique operation names.
-pub fn parse_cut_order(value: &Value, operations: &[String]) -> Result<Vec<String>, JobFileError> {
+pub fn parse_cut_order(value: &Value, operations: &[String]) -> Result<(Vec<String>, Vec<Vec<String>>), JobFileError> {
     let Some(items) = value.as_array() else {
         return Err(JobFileError::invalid("cut_order must be an array"));
     };
     let mut order = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        let name = as_str(item, &format!("cut_order[{index}]")).map_err(from_cli)?.to_string();
+    let mut blocks = Vec::new();
+    let take = |item: &Value, what: String, order: &mut Vec<String>| -> Result<String, JobFileError> {
+        let name = as_str(item, &what).map_err(from_cli)?.to_string();
         if !operations.iter().any(|op| op == &name) {
             return Err(JobFileError::invalid(format!("cut_order names unknown operation `{name}`")));
         }
         if order.iter().any(|seen: &String| seen == &name) {
             return Err(JobFileError::invalid(format!("cut_order repeats operation `{name}`")));
         }
-        order.push(name);
+        order.push(name.clone());
+        Ok(name)
+    };
+    for (index, item) in items.iter().enumerate() {
+        if let Some(block) = item.as_array() {
+            if block.is_empty() {
+                return Err(JobFileError::invalid(format!("cut_order[{index}] is an empty block")));
+            }
+            let mut names = Vec::new();
+            for (inner, op) in block.iter().enumerate() {
+                names.push(take(op, format!("cut_order[{index}][{inner}]"), &mut order)?);
+            }
+            blocks.push(names);
+        } else {
+            take(item, format!("cut_order[{index}]"), &mut order)?;
+        }
     }
-    Ok(order)
+    Ok((order, blocks))
 }
 
 /// Parse the optional `contour_overrides` array.

@@ -1,7 +1,7 @@
 //! User machine profiles stored in the config directory.
 //!
-//! A profile is a `campanion-machine/2` JSON file. `campanion-machine/1` files are migrated
-//! on load. Every numeric value is entered by the user. This module does not ship machine
+//! A profile is a `campanion-machine/3` JSON file. `campanion-machine/1` and `/2` files are
+//! migrated on load. Every numeric value is entered by the user. This module does not ship machine
 //! limits, posts, or material defaults.
 
 use std::cell::RefCell;
@@ -11,10 +11,15 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use crate::error::CliError;
+use crate::heads::{CribType, CutterAttrs, NozzleAttrs, TempUnit, Temperature, ToolAttrs};
 use crate::job::{as_f64, as_str, check_keys, object, optional};
 
 /// Format tag written in every new profile file.
-pub const FORMAT_TAG: &str = "campanion-machine/2";
+pub const FORMAT_TAG: &str = "campanion-machine/3";
+
+/// Previous profile format, still accepted and migrated on load. A v2 file has no typed cribs,
+/// T numbers, shared axes or reference head; it loads as the same machine.
+pub const FORMAT_TAG_V2: &str = "campanion-machine/2";
 
 /// Previous profile format, still accepted and migrated on load.
 pub const FORMAT_TAG_V1: &str = "campanion-machine/1";
@@ -61,6 +66,8 @@ pub struct MachineFile {
     /// character-counting streaming; omitted means unset (send-response safe mode still works).
     /// Never defaulted.
     pub rx_buffer: Option<usize>,
+    /// Head the other heads' `offset`s are measured from (v3), when entered.
+    pub reference_head: Option<String>,
 }
 
 /// Machine family stored in `type`.
@@ -167,6 +174,9 @@ pub struct MachineHead {
     /// Safe tool-change values for this head, when entered. Omitted: the controller measures
     /// length and the retract is machine Z0.
     pub tool_change: Option<HeadToolChange>,
+    /// Axes (`x`, `y`, `z`, `a`, `b`, `c`) this head shares with another head, as flagged by the
+    /// user (v3). Empty when none is flagged.
+    pub shared_axes: Vec<String>,
 }
 
 /// How a head changes tools. Every number is user-entered; nothing is defaulted.
@@ -204,6 +214,8 @@ pub struct ToolSetter {
 /// A nested tool changer on a gantry head.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct HeadChanger {
+    /// Crib type (v3). `None` is a legacy untyped changer: it loads but no job can use it.
+    pub crib: Option<CribType>,
     /// Child tools in the changer, in file order.
     pub tools: Vec<ChangerTool>,
 }
@@ -219,6 +231,10 @@ pub struct ChangerTool {
     pub offset: Option<HeadOffset>,
     /// Optional change-sequence id from the user's machine definition. Never invented.
     pub sequence: Option<String>,
+    /// Posted T number (v3), user-entered. One T space per machine.
+    pub t: Option<u32>,
+    /// Typed attributes (v3 `cutter` or `nozzle` block). Must match the crib type.
+    pub attrs: Option<ToolAttrs>,
 }
 
 /// Per-head XYZ offset, millimetres. All three axes are user-entered together.
@@ -476,10 +492,26 @@ pub fn load_path(path: &Path) -> Result<MachineFile, CliError> {
     parse_profile(&text).map_err(|err| CliError::run(format!("{}: {err}", path.display())))
 }
 
-/// Parse a `campanion-machine/1` document. Lengths in the result are millimetres.
+/// Parse a machine profile document and run the profile setup rules (P1..P13). Lengths in the
+/// result are millimetres. Every setup problem is reported together, one per line.
 pub fn parse_profile(text: &str) -> Result<MachineFile, String> {
+    let profile = parse_profile_unchecked(text)?;
+    let issues = crate::heads::check_profile(&profile);
+    if issues.is_empty() { Ok(profile) } else { Err(crate::heads::issues_text(&format!("machine profile `{}` setup", profile.name), &issues)) }
+}
+
+/// Parse a machine profile document without the setup rules, so a caller can list them.
+pub fn parse_profile_unchecked(text: &str) -> Result<MachineFile, String> {
     let value: Value = serde_json::from_str(text).map_err(|err| err.to_string())?;
     parse_profile_value(&value)
+}
+
+/// Which file version is being read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Version {
+    V1,
+    V2,
+    V3,
 }
 
 fn parse_profile_value(value: &Value) -> Result<MachineFile, String> {
@@ -487,15 +519,16 @@ fn parse_profile_value(value: &Value) -> Result<MachineFile, String> {
     let tag = as_str(require(map, "format")?, "format").map_err(|err| err.to_string())?;
     match tag {
         FORMAT_TAG_V1 => parse_profile_v1(map),
-        FORMAT_TAG => parse_profile_v2(map),
-        other => Err(format!("unsupported machine profile format `{other}`; expected {FORMAT_TAG} or {FORMAT_TAG_V1}")),
+        FORMAT_TAG_V2 => parse_profile_v2(map, Version::V2),
+        FORMAT_TAG => parse_profile_v2(map, Version::V3),
+        other => Err(format!("unsupported machine profile format `{other}`; expected {FORMAT_TAG}, {FORMAT_TAG_V2} or {FORMAT_TAG_V1}")),
     }
 }
 
 fn parse_profile_v1(map: &Map<String, Value>) -> Result<MachineFile, String> {
     check_keys(map, &["format", "name", "units", "work_area", "controller", "post", "heads"], "machine profile").map_err(|err| err.to_string())?;
     let (name, units, scale, work_area, controller, post) = parse_profile_common(map)?;
-    let heads = parse_heads(require(map, "heads")?, scale, true)?;
+    let heads = parse_heads(require(map, "heads")?, scale, Version::V1)?;
     if heads.is_empty() {
         return Err("a machine profile needs at least one head".to_string());
     }
@@ -511,16 +544,16 @@ fn parse_profile_v1(map: &Map<String, Value>) -> Result<MachineFile, String> {
         heads: migrate_v1_heads(heads),
         kinematics: None,
         rx_buffer: None,
+        reference_head: None,
     })
 }
 
-fn parse_profile_v2(map: &Map<String, Value>) -> Result<MachineFile, String> {
-    check_keys(
-        map,
-        &["format", "name", "units", "type", "bed", "screen", "work_area", "controller", "post", "heads", "kinematics", "rx_buffer"],
-        "machine profile",
-    )
-    .map_err(|err| err.to_string())?;
+fn parse_profile_v2(map: &Map<String, Value>, version: Version) -> Result<MachineFile, String> {
+    let mut keys = vec!["format", "name", "units", "type", "bed", "screen", "work_area", "controller", "post", "heads", "kinematics", "rx_buffer"];
+    if version == Version::V3 {
+        keys.push("reference_head");
+    }
+    check_keys(map, &keys, "machine profile").map_err(|err| err.to_string())?;
     let (name, units, scale, work_area, controller, post) = parse_profile_common(map)?;
     let kind = MachineKind::parse(as_str(require(map, "type")?, "type").map_err(|err| err.to_string())?)?;
     let bed = match optional(map, "bed") {
@@ -532,7 +565,7 @@ fn parse_profile_v2(map: &Map<String, Value>) -> Result<MachineFile, String> {
         None => None,
     };
     let heads = match optional(map, "heads") {
-        Some(value) => parse_heads(value, scale, false)?,
+        Some(value) => parse_heads(value, scale, version)?,
         None => Vec::new(),
     };
     match kind {
@@ -557,7 +590,11 @@ fn parse_profile_v2(map: &Map<String, Value>) -> Result<MachineFile, String> {
         return Err("kinematics path is empty".to_string());
     }
     let rx_buffer = parse_rx_buffer(map)?;
-    Ok(MachineFile { name, units, kind, bed, screen, work_area, controller, post, heads, kinematics, rx_buffer })
+    let reference_head = optional_string(map, "reference_head")?;
+    if kind == MachineKind::Resin && reference_head.is_some() {
+        return Err("reference_head is only valid on a gantry machine".to_string());
+    }
+    Ok(MachineFile { name, units, kind, bed, screen, work_area, controller, post, heads, kinematics, rx_buffer, reference_head })
 }
 
 fn parse_profile_common(map: &Map<String, Value>) -> Result<(String, String, f64, Option<WorkArea>, Option<String>, Option<String>), String> {
@@ -580,14 +617,14 @@ fn parse_profile_common(map: &Map<String, Value>) -> Result<(String, String, f64
     Ok((name, units.to_string(), scale, work_area, controller, post))
 }
 
-fn parse_heads(value: &Value, scale: f64, v1: bool) -> Result<Vec<MachineHead>, String> {
+fn parse_heads(value: &Value, scale: f64, version: Version) -> Result<Vec<MachineHead>, String> {
     let Some(heads_arr) = value.as_array() else {
         return Err("heads must be an array".to_string());
     };
     let mut heads = Vec::new();
     let mut seen = Vec::new();
     for (index, item) in heads_arr.iter().enumerate() {
-        let head = parse_head(item, scale, index, v1)?;
+        let head = parse_head(item, scale, index, version)?;
         if seen.iter().any(|id: &String| id == &head.id) {
             return Err(format!("duplicate head id `{}`", head.id));
         }
@@ -700,6 +737,9 @@ pub fn profile_to_json(profile: &MachineFile) -> Value {
     if let Some(rx_buffer) = profile.rx_buffer {
         map.insert("rx_buffer".to_string(), json!(rx_buffer));
     }
+    if let Some(reference) = &profile.reference_head {
+        map.insert("reference_head".to_string(), json!(reference));
+    }
     if profile.kind == MachineKind::Gantry || !profile.heads.is_empty() {
         let heads: Vec<Value> = profile.heads.iter().map(|head| head_to_json(head, scale)).collect();
         map.insert("heads".to_string(), Value::Array(heads));
@@ -789,6 +829,9 @@ fn head_to_json(head: &MachineHead, scale: f64) -> Value {
     if let Some(change) = &head.tool_change {
         map.insert("tool_change".to_string(), tool_change_to_json(change, scale));
     }
+    if !head.shared_axes.is_empty() {
+        map.insert("shared_axes".to_string(), json!(head.shared_axes));
+    }
     Value::Object(map)
 }
 
@@ -800,7 +843,9 @@ fn changer_to_json(changer: &HeadChanger, scale: f64) -> Value {
         .map(|tool| {
             let mut item = Map::new();
             item.insert("id".to_string(), json!(tool.id));
-            item.insert("name".to_string(), json!(tool.name));
+            if !tool.name.is_empty() {
+                item.insert("name".to_string(), json!(tool.name));
+            }
             if let Some(offset) = tool.offset {
                 let mut off = Map::new();
                 off.insert("x".to_string(), json!(offset.x / scale));
@@ -811,10 +856,68 @@ fn changer_to_json(changer: &HeadChanger, scale: f64) -> Value {
             if let Some(sequence) = &tool.sequence {
                 item.insert("sequence".to_string(), json!(sequence));
             }
+            if let Some(t) = tool.t {
+                item.insert("t".to_string(), json!(t));
+            }
+            match &tool.attrs {
+                Some(ToolAttrs::Cutter(cutter)) => {
+                    item.insert("cutter".to_string(), cutter_to_json(cutter, scale));
+                }
+                Some(ToolAttrs::Nozzle(nozzle)) => {
+                    item.insert("nozzle".to_string(), nozzle_to_json(nozzle, scale));
+                }
+                None => {}
+            }
             Value::Object(item)
         })
         .collect();
+    if let Some(crib) = changer.crib {
+        map.insert("crib".to_string(), json!(crib.as_str()));
+    }
     map.insert("tools".to_string(), Value::Array(tools));
+    Value::Object(map)
+}
+
+fn cutter_to_json(cutter: &CutterAttrs, scale: f64) -> Value {
+    let mut map = Map::new();
+    if let Some(diameter) = cutter.diameter {
+        map.insert("diameter".to_string(), json!(diameter / scale));
+    }
+    if let Some(length) = cutter.length {
+        map.insert("length".to_string(), json!(length / scale));
+    }
+    if let Some(h) = cutter.h {
+        map.insert("h".to_string(), json!(h));
+    }
+    Value::Object(map)
+}
+
+fn temperature_to_json(temp: Temperature) -> Value {
+    let mut map = Map::new();
+    if let Some(unit) = temp.unit {
+        map.insert("unit".to_string(), json!(unit.as_str()));
+    }
+    map.insert("value".to_string(), json!(temp.value));
+    Value::Object(map)
+}
+
+fn nozzle_to_json(nozzle: &NozzleAttrs, scale: f64) -> Value {
+    let mut map = Map::new();
+    if let Some(diameter) = nozzle.nozzle_diameter {
+        map.insert("nozzle_diameter".to_string(), json!(diameter / scale));
+    }
+    if let Some(hotend) = &nozzle.hotend {
+        map.insert("hotend".to_string(), json!(hotend));
+    }
+    if let Some(material) = &nozzle.material {
+        map.insert("material".to_string(), json!(material));
+    }
+    if let Some(temp) = nozzle.temp {
+        map.insert("temp".to_string(), temperature_to_json(temp));
+    }
+    if let Some(standby) = nozzle.standby {
+        map.insert("standby".to_string(), temperature_to_json(standby));
+    }
     Value::Object(map)
 }
 
@@ -885,13 +988,17 @@ fn check_pair(axis: &str, min: Option<f64>, max: Option<f64>) -> Result<(), Stri
     Ok(())
 }
 
-fn parse_head(value: &Value, scale: f64, index: usize, v1: bool) -> Result<MachineHead, String> {
+fn parse_head(value: &Value, scale: f64, index: usize, version: Version) -> Result<MachineHead, String> {
     let map = object(value, &format!("heads[{index}]")).map_err(|err| err.to_string())?;
     let what = format!("heads[{index}]");
-    let allowed = if v1 {
-        ["id", "name", "process", "post", "materials"].as_slice()
-    } else {
-        ["id", "name", "kind", "process", "post", "offset", "safe_z", "max_power", "materials", "changer", "tool_change"].as_slice()
+    let v1 = version == Version::V1;
+    let allowed = match version {
+        Version::V1 => ["id", "name", "process", "post", "materials"].as_slice(),
+        Version::V2 => ["id", "name", "kind", "process", "post", "offset", "safe_z", "max_power", "materials", "changer", "tool_change"].as_slice(),
+        Version::V3 => {
+            ["id", "name", "kind", "process", "post", "offset", "safe_z", "max_power", "materials", "changer", "tool_change", "shared_axes"]
+                .as_slice()
+        }
     };
     check_keys(map, allowed, &what).map_err(|err| err.to_string())?;
     let id = as_str(require(map, "id")?, &format!("{what}.id")).map_err(|err| err.to_string())?.to_string();
@@ -936,14 +1043,25 @@ fn parse_head(value: &Value, scale: f64, index: usize, v1: bool) -> Result<Machi
         None => Vec::new(),
     };
     let changer = match optional(map, "changer") {
-        Some(value) => Some(parse_changer(value, scale, &format!("{what}.changer"))?),
+        Some(value) => Some(parse_changer(value, scale, &format!("{what}.changer"), version == Version::V3)?),
         None => None,
     };
     let tool_change = match optional(map, "tool_change") {
         Some(value) => Some(parse_tool_change(value, scale, &format!("{what}.tool_change"))?),
         None => None,
     };
-    Ok(MachineHead { id, name, kind, process, post, offset, safe_z, max_power, materials, changer, tool_change })
+    let shared_axes = match optional(map, "shared_axes") {
+        Some(value) => {
+            let items = value.as_array().ok_or_else(|| format!("{what}.shared_axes must be an array of axis letters"))?;
+            let mut axes = Vec::new();
+            for (axis_index, item) in items.iter().enumerate() {
+                axes.push(as_str(item, &format!("{what}.shared_axes[{axis_index}]")).map_err(|err| err.to_string())?.to_string());
+            }
+            axes
+        }
+        None => Vec::new(),
+    };
+    Ok(MachineHead { id, name, kind, process, post, offset, safe_z, max_power, materials, changer, tool_change, shared_axes })
 }
 
 /// `{ "length": "controller" | "probe", "retract_z"?, "spin_up_dwell"?, "probe"? }`.
@@ -1049,25 +1167,29 @@ impl HeadToolChange {
     }
 }
 
-fn parse_changer(value: &Value, scale: f64, what: &str) -> Result<HeadChanger, String> {
+fn parse_changer(value: &Value, scale: f64, what: &str, v3: bool) -> Result<HeadChanger, String> {
     let map = object(value, what).map_err(|err| err.to_string())?;
-    check_keys(map, &["tools"], what).map_err(|err| err.to_string())?;
+    let keys: &[&str] = if v3 { &["crib", "tools"] } else { &["tools"] };
+    check_keys(map, keys, what).map_err(|err| err.to_string())?;
+    let crib = match optional(map, "crib") {
+        Some(value) => {
+            Some(CribType::parse(as_str(value, &format!("{what}.crib")).map_err(|err| err.to_string())?).map_err(|err| format!("{what}: {err}"))?)
+        }
+        None => None,
+    };
     let items = require(map, "tools")?.as_array().ok_or_else(|| format!("{what}.tools must be an array"))?;
-    if items.is_empty() {
+    if items.is_empty() && crib.is_none() {
         return Err(format!("{what}.tools is empty"));
     }
+    let tool_keys: &[&str] = if v3 { &["id", "name", "offset", "sequence", "t", "cutter", "nozzle"] } else { &["id", "name", "offset", "sequence"] };
     let mut tools = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
     for (index, item) in items.iter().enumerate() {
         let item_what = format!("{what}.tools[{index}]");
         let item_map = object(item, &item_what).map_err(|err| err.to_string())?;
-        check_keys(item_map, &["id", "name", "offset", "sequence"], &item_what).map_err(|err| err.to_string())?;
+        check_keys(item_map, tool_keys, &item_what).map_err(|err| err.to_string())?;
         let id = as_str(require(item_map, "id")?, &format!("{item_what}.id")).map_err(|err| err.to_string())?.to_string();
         if id.trim().is_empty() {
             return Err(format!("{item_what}.id is empty"));
-        }
-        if !seen.insert(id.clone()) {
-            return Err(format!("{what}: duplicate tool id `{id}`"));
         }
         let name = optional_string(item_map, "name")?.unwrap_or_default();
         let offset = match optional(item_map, "offset") {
@@ -1080,9 +1202,71 @@ fn parse_changer(value: &Value, scale: f64, what: &str) -> Result<HeadChanger, S
         {
             return Err(format!("{item_what}.sequence is empty"));
         }
-        tools.push(ChangerTool { id, name, offset, sequence });
+        let t = optional_register(item_map, "t", &item_what)?;
+        let attrs = match (optional(item_map, "cutter"), optional(item_map, "nozzle")) {
+            (Some(_), Some(_)) => return Err(format!("{item_what} has both a cutter and a nozzle block; a tool is one or the other")),
+            (Some(value), None) => Some(ToolAttrs::Cutter(parse_cutter(value, scale, &format!("{item_what}.cutter"))?)),
+            (None, Some(value)) => Some(ToolAttrs::Nozzle(parse_nozzle(value, scale, &format!("{item_what}.nozzle"))?)),
+            (None, None) => None,
+        };
+        tools.push(ChangerTool { id, name, offset, sequence, t, attrs });
     }
-    Ok(HeadChanger { tools })
+    Ok(HeadChanger { crib, tools })
+}
+
+/// A T or H number: a whole number of at least 1.
+fn optional_register(map: &Map<String, Value>, key: &str, what: &str) -> Result<Option<u32>, String> {
+    let Some(value) = optional(map, key) else {
+        return Ok(None);
+    };
+    let number = as_f64(value, &format!("{what}.{key}")).map_err(|err| err.to_string())?;
+    if !number.is_finite() || number < 1.0 || number.fract() != 0.0 || number > f64::from(u32::MAX) {
+        return Err(format!("{what}.{key} must be a whole number of at least 1"));
+    }
+    Ok(Some(number as u32))
+}
+
+fn parse_cutter(value: &Value, scale: f64, what: &str) -> Result<CutterAttrs, String> {
+    let map = object(value, what).map_err(|err| err.to_string())?;
+    check_keys(map, &["diameter", "length", "h"], what).map_err(|err| err.to_string())?;
+    Ok(CutterAttrs {
+        diameter: optional_length(map, "diameter", scale).map_err(|err| format!("{what}: {err}"))?,
+        length: optional_length(map, "length", scale).map_err(|err| format!("{what}: {err}"))?,
+        h: optional_register(map, "h", what)?,
+    })
+}
+
+fn parse_temperature(value: &Value, what: &str) -> Result<Temperature, String> {
+    let map = object(value, what).map_err(|err| err.to_string())?;
+    check_keys(map, &["unit", "value"], what).map_err(|err| err.to_string())?;
+    let unit = match optional(map, "unit") {
+        Some(unit) => {
+            Some(TempUnit::parse(as_str(unit, &format!("{what}.unit")).map_err(|err| err.to_string())?).map_err(|err| format!("{what}: {err}"))?)
+        }
+        None => None,
+    };
+    let value = optional_plain(map, "value").map_err(|err| format!("{what}: {err}"))?.ok_or_else(|| format!("{what}.value is required"))?;
+    Ok(Temperature { unit, value })
+}
+
+fn parse_nozzle(value: &Value, scale: f64, what: &str) -> Result<NozzleAttrs, String> {
+    let map = object(value, what).map_err(|err| err.to_string())?;
+    check_keys(map, &["nozzle_diameter", "hotend", "material", "temp", "standby"], what).map_err(|err| err.to_string())?;
+    let temp = match optional(map, "temp") {
+        Some(value) => Some(parse_temperature(value, &format!("{what}.temp"))?),
+        None => None,
+    };
+    let standby = match optional(map, "standby") {
+        Some(value) => Some(parse_temperature(value, &format!("{what}.standby"))?),
+        None => None,
+    };
+    Ok(NozzleAttrs {
+        nozzle_diameter: optional_length(map, "nozzle_diameter", scale).map_err(|err| format!("{what}: {err}"))?,
+        hotend: optional_string(map, "hotend")?,
+        material: optional_string(map, "material")?,
+        temp,
+        standby,
+    })
 }
 
 fn parse_offset(value: &Value, scale: f64, what: &str) -> Result<HeadOffset, String> {
@@ -1214,6 +1398,40 @@ pub fn selected_head<'a>(profile: &'a MachineFile, reference: &JobMachineRef) ->
     }
 }
 
+/// The head `job` runs on: `machine.head`, else the one head its operations are pinned to, else
+/// the first head. Errors the same way as [`selected_head`].
+pub fn job_selected_head<'a>(
+    job: &crate::jobfile::JobFile,
+    profile: &'a MachineFile,
+    reference: &JobMachineRef,
+) -> Result<&'a MachineHead, CliError> {
+    if reference.head.is_none()
+        && profile.kind == MachineKind::Gantry
+        && let Some(head) = crate::heads::job_head(job, profile)
+    {
+        return Ok(head);
+    }
+    selected_head(profile, reference)
+}
+
+/// Run the job-setup rules (J1..J11) for `job` on `profile`, then refuse a job that runs on more
+/// than one head: head-change output is not written yet.
+pub fn check_job_on_machine(job: &crate::jobfile::JobFile, profile: &MachineFile) -> Result<(), CliError> {
+    let issues = crate::heads::check_job_setup(job, profile);
+    if !issues.is_empty() {
+        return Err(CliError::run(crate::heads::issues_text(&format!("job setup on machine `{}`", profile.name), &issues)));
+    }
+    let used = crate::heads::used_heads(job, profile);
+    if used.len() > 1 {
+        let names: Vec<&str> = used.iter().map(|head| head.id.as_str()).collect();
+        return Err(CliError::run(format!(
+            "not supported yet: this job runs on more than one head ({}). Head-change G-code is not written yet; split it into one job per head",
+            names.join(", ")
+        )));
+    }
+    Ok(())
+}
+
 /// Effective post for the selected head: head post, else machine post.
 pub fn effective_post(profile: &MachineFile, head: &MachineHead) -> Option<String> {
     head.post.clone().or_else(|| profile.post.clone())
@@ -1298,7 +1516,7 @@ pub fn tool_change_setup(job: &crate::jobfile::JobFile) -> Result<campanion_post
     };
     let store = ProfileStore::from_env()?;
     let profile = load_job_ref(reference, &store)?;
-    let head = selected_head(&profile, reference)?;
+    let head = job_selected_head(job, &profile, reference)?;
     Ok(match &head.tool_change {
         Some(change) => change.to_setup(approx),
         None => campanion_post::ToolChangeSetup { approx_lengths: approx, ..Default::default() },
@@ -1312,7 +1530,7 @@ pub fn validate_job_machine(job: &crate::jobfile::JobFile, program: &campanion_i
     };
     let store = ProfileStore::from_env()?;
     let profile = load_job_ref(reference, &store)?;
-    let head = selected_head(&profile, reference)?;
+    let head = job_selected_head(job, &profile, reference)?;
     let _post = effective_post(&profile, head);
     let Some(area) = profile.work_area else {
         return Ok(());
@@ -1351,9 +1569,11 @@ impl MachineFile {
                 materials: Vec::new(),
                 changer: None,
                 tool_change: None,
+                shared_axes: Vec::new(),
             }],
             kinematics: None,
             rx_buffer: None,
+            reference_head: None,
         }
     }
 }
@@ -1395,7 +1615,7 @@ mod tests {
         let area = profile.work_area.expect("area");
         assert_eq!(area.x_max, Some(600.0));
         let json = profile_to_json(&profile);
-        assert_eq!(json["format"], "campanion-machine/2");
+        assert_eq!(json["format"], "campanion-machine/3");
         assert_eq!(json["type"], "gantry");
         assert_eq!(json["heads"][0]["materials"][0]["power"]["unit"], "percent");
         assert!((json["heads"][0]["materials"][0]["power"]["value"].as_f64().unwrap() - 80.0).abs() < 1e-9);

@@ -253,9 +253,13 @@ switch.** On Linux, membership in the `dialout` group is typically required to o
 serial device. FDM remains a placeholder; the Resin tabs are a work in progress. The machine selector sits at the
 top-left of the ribbon (machine name and type, a profile dropdown, and Manage…), the CAM stage
 tabs are beside it, and tool and operation actions are grouped under the selected tab. The
-process comes from the selected machine head. You can define machine profiles (`campanion-machine/1`) in the
+process comes from the selected machine head. You can define machine profiles (`campanion-machine/3`; older files are migrated) in the
 user config directory, each with one or more heads, a process, an optional post, and a
-user-entered material library. A job can name a profile; planning checks toolpaths against
+user-entered material library. Heads are peers on one machine (for example a plasma torch and a
+laser); a spindle or extruder head may have a typed tool crib, and the Machines window shows each
+head's crib, mount (reference head and offset) and shared axes, with a setup check that refuses
+invalid combinations. `campanion machine PROFILE.json [--job JOB.json]` prints and checks the same
+setup from the command line. Head-change G-code is not written yet. A job can name a profile; planning checks toolpaths against
 limits you entered. No machine limits or material values are shipped.
 
 On a cutting workspace you can import a DXF, SVG, STEP or STL part, open and save

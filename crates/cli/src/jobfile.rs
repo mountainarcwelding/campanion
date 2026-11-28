@@ -710,6 +710,8 @@ pub struct JobTool {
     wire: Option<f64>,
     /// Operator's approximate tool length, millimetres, for a tool-length probe. Never defaulted.
     approx_length: Option<f64>,
+    /// Id of the machine-profile crib tool this tool links to (`tools[].crib`, v2 only).
+    crib: Option<String>,
 }
 
 impl JobTool {
@@ -721,6 +723,11 @@ impl JobTool {
     /// starts its probe this far (plus the setter clearance) above the setter.
     pub fn approx_length(&self) -> Option<f64> {
         self.approx_length
+    }
+
+    /// Id of the machine-profile crib tool this tool links to, when the file set `crib`.
+    pub fn crib(&self) -> Option<&str> {
+        self.crib.as_deref()
     }
 
     /// Diameter or kerf, in millimetres, as `campanion-path` stores it.
@@ -1633,6 +1640,7 @@ pub struct JobFile {
     parts: Vec<crate::job_parts::JobPart>,
     job_type: Option<crate::profiles::JobType>,
     cut_order: Vec<String>,
+    cut_blocks: Vec<Vec<String>>,
     contour_overrides: Vec<crate::job_parts::ContourOverride>,
     operation_extras: Vec<(String, crate::job_parts::OperationExtras)>,
     setup_hooks: crate::job_setup::SetupHooks,
@@ -1661,6 +1669,11 @@ impl JobFile {
     /// Explicit operation order. Empty means file order.
     pub fn cut_order(&self) -> &[String] {
         &self.cut_order
+    }
+
+    /// Cut-order blocks: each nested array in `cut_order`. A block runs on one head.
+    pub fn cut_blocks(&self) -> &[Vec<String>] {
+        &self.cut_blocks
     }
 
     /// Per-contour kerf/lead/direction overrides.
@@ -1722,6 +1735,7 @@ impl JobFile {
         }
         job.operations = expanded;
         job.cut_order = Vec::new();
+        job.cut_blocks = Vec::new();
         Ok(job)
     }
 
@@ -1887,6 +1901,7 @@ struct Body {
     parts: Vec<crate::job_parts::JobPart>,
     job_type: Option<crate::profiles::JobType>,
     cut_order: Vec<String>,
+    cut_blocks: Vec<Vec<String>>,
     contour_overrides: Vec<crate::job_parts::ContourOverride>,
     operation_extras: Vec<(String, crate::job_parts::OperationExtras)>,
     setup_hooks: crate::job_setup::SetupHooks,
@@ -1927,6 +1942,7 @@ pub fn parse(text: &str, path: &Path) -> Result<JobFile, JobFileError> {
         parts: body.parts,
         job_type: body.job_type,
         cut_order: body.cut_order,
+        cut_blocks: body.cut_blocks,
         contour_overrides: body.contour_overrides,
         operation_extras: body.operation_extras,
         setup_hooks: body.setup_hooks,
@@ -2140,9 +2156,9 @@ fn parse_text(text: &str, job_path: &Path) -> Result<Body, JobFileError> {
         None => None,
     };
     let op_names: Vec<String> = operations.iter().map(|op| op.name().to_string()).collect();
-    let cut_order = match optional(map, "cut_order") {
+    let (cut_order, cut_blocks) = match optional(map, "cut_order") {
         Some(value) => crate::job_parts::parse_cut_order(value, &op_names)?,
-        None => Vec::new(),
+        None => (Vec::new(), Vec::new()),
     };
     let contour_overrides = match optional(map, "contour_overrides") {
         Some(value) => crate::job_parts::parse_contour_overrides(value)?,
@@ -2151,6 +2167,8 @@ fn parse_text(text: &str, job_path: &Path) -> Result<Body, JobFileError> {
     let operation_extras = if is_v2 { parse_operation_extras_array(require(map, "operations").map_err(from_cli)?, scale)? } else { Vec::new() };
     if is_v2 {
         refuse_multi_head(map)?;
+    } else {
+        refuse_v2_head_keys(map)?;
     }
     let machine = match optional(map, "machine") {
         Some(value) => Some(crate::profiles::parse_job_machine_ref(value).map_err(JobFileError::invalid)?),
@@ -2181,6 +2199,7 @@ fn parse_text(text: &str, job_path: &Path) -> Result<Body, JobFileError> {
         parts,
         job_type,
         cut_order,
+        cut_blocks,
         contour_overrides,
         operation_extras,
         setup_hooks,
@@ -2337,6 +2356,18 @@ fn refuse_multi_head(map: &serde_json::Map<String, Value>) -> Result<(), JobFile
     Ok(())
 }
 
+/// Op-level `head` and tool `crib` are campanion-job/2 keys.
+fn refuse_v2_head_keys(map: &serde_json::Map<String, Value>) -> Result<(), JobFileError> {
+    for (key, field, what) in [("operations", "head", "operations[].head"), ("tools", "crib", "tools[].crib")] {
+        if let Some(items) = optional(map, key).and_then(Value::as_array)
+            && items.iter().any(|item| item.get(field).is_some())
+        {
+            return Err(JobFileError::invalid(format!("{what} needs a campanion-job/2 file")));
+        }
+    }
+    Ok(())
+}
+
 fn parse_operation_extras_array(value: &Value, scale: f64) -> Result<Vec<(String, crate::job_parts::OperationExtras)>, JobFileError> {
     let Some(items) = value.as_array() else {
         return Ok(Vec::new());
@@ -2374,11 +2405,19 @@ fn parse_operation_extras_array(value: &Value, scale: f64) -> Result<Vec<(String
         if let Some(value) = optional(map, "small_hole") {
             extra.small_hole = Some(crate::job_parts::parse_small_hole(value, &format!("{what}.small_hole"), scale)?);
         }
+        if let Some(value) = optional(map, "head") {
+            let head = as_str(value, &format!("{what}.head")).map_err(from_cli)?;
+            if head.trim().is_empty() {
+                return Err(JobFileError::invalid(format!("{what}.head is empty")));
+            }
+            extra.head = Some(head.to_string());
+        }
         if extra.selector.is_some()
             || extra.power.is_some()
             || extra.passes.is_some()
             || !extra.overrides.names.is_empty()
             || extra.small_hole.is_some()
+            || extra.head.is_some()
         {
             extras.push((name.to_string(), extra));
         }
@@ -2564,7 +2603,7 @@ fn parse_tool_value(value: &Value, scale: f64) -> Result<JobTool, JobFileError> 
     let map = object(value, "tool").map_err(from_cli)?;
     check_keys(
         map,
-        &["id", "name", "diameter", "kerf", "wire", "shape", "speed", "assembly", "cutter_sense", "upcut_length", "approx_length"],
+        &["id", "name", "diameter", "kerf", "wire", "shape", "speed", "assembly", "cutter_sense", "upcut_length", "approx_length", "crib"],
         "tool",
     )
     .map_err(from_cli)?;
@@ -2575,6 +2614,7 @@ fn parse_tool_value(value: &Value, scale: f64) -> Result<JobTool, JobFileError> 
     scaled.remove("cutter_sense");
     scaled.remove("upcut_length");
     scaled.remove("approx_length");
+    scaled.remove("crib");
     scale_key(&mut scaled, "diameter", scale)?;
     scale_key(&mut scaled, "kerf", scale)?;
     scale_key(&mut scaled, "wire", scale)?;
@@ -2615,7 +2655,17 @@ fn parse_tool_value(value: &Value, scale: f64) -> Result<JobTool, JobFileError> 
         Some(value) => Some(positive_length(value, scale, "approx_length")?),
         None => None,
     };
-    Ok(JobTool { id: parsed.ir().id(), path_tool, ir, shape, speed, assembly, wire, approx_length })
+    let crib = match optional(map, "crib") {
+        Some(value) => {
+            let text = as_str(value, "crib").map_err(from_cli)?;
+            if text.trim().is_empty() {
+                return Err(JobFileError::invalid("tool crib is empty"));
+            }
+            Some(text.to_string())
+        }
+        None => None,
+    };
+    Ok(JobTool { id: parsed.ir().id(), path_tool, ir, shape, speed, assembly, wire, approx_length, crib })
 }
 
 /// Resolve one physical cutter per tool ID before planning or writing any output.
@@ -3166,6 +3216,7 @@ fn parse_operation(value: &Value, scale: f64, tools: &[JobTool]) -> Result<Opera
             "passes",
             "overrides",
             "small_hole",
+            "head",
         ],
         "operation",
     )

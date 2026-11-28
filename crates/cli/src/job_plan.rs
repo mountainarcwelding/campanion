@@ -10,7 +10,7 @@ use campanion_ir::{Document, MoveRole};
 use crate::error::CliError;
 use crate::job_parts::{JobPart, OpSelector, contour_ids, selector_includes_part};
 use crate::jobfile::{FORMAT_TAG_V2, JobFile, Operation, OperationKind, Placement, join_job_path};
-use crate::profiles::{self, JobType, MachineFile, MachineKind, WorkArea, job_type_for, load_job_ref, selected_head};
+use crate::profiles::{self, JobType, MachineFile, MachineKind, WorkArea, job_type_for, load_job_ref};
 use crate::run::{self, PlannedProgram};
 use crate::step;
 
@@ -175,7 +175,8 @@ fn check_plan_machine(job: &JobFile) -> Result<Option<f64>, CliError> {
         check_job_type(job, job_type_for(&profile, None))?;
         return Ok(None);
     }
-    let head = selected_head(&profile, reference)?;
+    let head = profiles::job_selected_head(job, &profile, reference)?;
+    profiles::check_job_on_machine(job, &profile)?;
     check_job_type(job, job_type_for(&profile, Some(head)))?;
     Ok(match head.max_power {
         Some(power) if power.unit == crate::profiles::PowerUnit::Watts => Some(power.value),
