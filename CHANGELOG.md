@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+## 0.35.0 — 2026-11-28
+
+**NOT yet printed.** Second part of FDM milestone F2 (`docs/fdm-plan.md`): travel routing,
+wipe and bridges.
+
+### Added
+
+- Travel inside an island is routed around its holes and notches so it never crosses the
+  island's external perimeter. The retract decision uses the routed length.
+- `process.wipe`: optional `{ "distance" }`. On a retracted travel after printing, the nozzle moves
+  back over the path just printed while the retraction is pulled, no faster than the retract speed.
+- `process.bridge`: optional `{ "internal", "flow_percent", "speed", "fan_percent" }` (all required
+  when given). Skin over nothing becomes bridge lines across the shortest way, anchored one bead
+  spacing onto the support at each end; with `internal`, the first solid layer over sparse infill
+  is an internal bridge. Bridges use your flow, speed (no cooling slowdown) and fan.
+- IR features `bridge` and `internal_bridge` (schema `campanion-ir/3` gains the two values).
+- Checks: a wipe must stay at one height and within the wipe distance; bridge extrusion is checked
+  against the bridge flow.
+
+### Not yet
+
+Supports, infill anchors, gap fill and overhang slowdown (planned for 0.36). Perimeters over a gap
+are not bridged. Travel between islands is still straight (retracted and lifted).
+
 ## 0.34.0 — 2026-11-28
 
 **NOT yet printed, and the PrusaLink upload has not been tried on a real printer.** First part of

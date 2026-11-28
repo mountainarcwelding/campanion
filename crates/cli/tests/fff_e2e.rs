@@ -540,3 +540,15 @@ fn bad_or_missing_bridge_values_are_refused() {
         assert!(text(&out).contains(needle), "{name}: {}", text(&out));
     }
 }
+
+#[test]
+fn the_shipped_bridge_example_slices_and_checks_clean() {
+    let out_path = tmp("f3-bridge-example").join("bridge.gcode");
+    let job = examples().join("example_bridge.fff.json");
+    let out = run(&["fff", job.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("checks: passed"), "{}", text(&out));
+    assert!(!text(&out).contains("prints over nothing"), "{}", text(&out));
+    let gcode = std::fs::read_to_string(&out_path).unwrap();
+    assert!(gcode.contains(";FEATURE bridge") && gcode.contains(";FEATURE internal_bridge"));
+}

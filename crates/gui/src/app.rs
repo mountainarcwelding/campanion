@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use campanion_ir::Document;
+use campanion_ir::{Document, PrintFeature};
 use campanion_view::{BuildVolume, Playback, Projection, Scene, StrokeKind, find_system_font, projected_bounds};
 use eframe::egui::{self, Align, Color32, CornerRadius, FontId, Layout, RichText, Stroke, Vec2};
 
@@ -951,6 +951,12 @@ impl App {
                 // examples/fff/example_gyroid.fff.json: gyroid infill, monotonic tops, nearest seam.
                 (Workspace::Fdm, ModeTab::Slice, "fdm-slice-gyroid-layer-25-infill.png".to_string()),
                 (Workspace::Fdm, ModeTab::Slice, "fdm-slice-gyroid-monotonic-top-skin.png".to_string()),
+                // examples/fff/example.fff.json, one mid layer from the top with travels: routed inside.
+                (Workspace::Fdm, ModeTab::Slice, "fdm-slice-travel-routing-layer-25.png".to_string()),
+                // examples/fff/example_bridge.fff.json: two pillars under a deck, wipe and bridges.
+                (Workspace::Fdm, ModeTab::Slice, "fdm-slice-bridge-all-layers.png".to_string()),
+                (Workspace::Fdm, ModeTab::Slice, "fdm-slice-bridge-layer.png".to_string()),
+                (Workspace::Fdm, ModeTab::Slice, "fdm-slice-internal-bridge-layer.png".to_string()),
             ]
         } else if l2_set {
             // The opened FILE as posted: Export (generic-output warning on a job without a
@@ -4155,7 +4161,13 @@ impl App {
     }
 
     fn prepare_fdm_screenshot(&mut self, name: &str) {
-        let wanted = if name.contains("gyroid") { "fff/example_gyroid.fff.json" } else { "fff/example.fff.json" };
+        let wanted = if name.contains("gyroid") {
+            "fff/example_gyroid.fff.json"
+        } else if name.contains("bridge") {
+            "fff/example_bridge.fff.json"
+        } else {
+            "fff/example.fff.json"
+        };
         let Some(path) = screenshot_part_path(wanted) else {
             self.state.status = format!("examples/{wanted} not found");
             return;
@@ -4167,7 +4179,26 @@ impl App {
         let last = self.fdm.layers.len().saturating_sub(1);
         self.fdm.single = false;
         self.fdm.travels = false;
-        let standard = if name.contains("first-layer") {
+        // First and last layers that print a feature, for the bridge views.
+        let has = |l: &campanion_view::FffLayerView, feature: PrintFeature| l.runs.iter().any(|r| r.feature == Some(feature));
+        let first_with = |feature: PrintFeature| self.fdm.layers.iter().position(|l| has(l, feature)).unwrap_or(last);
+        let last_with = |feature: PrintFeature| self.fdm.layers.iter().rposition(|l| has(l, feature)).unwrap_or(last);
+        let standard = if name.contains("internal-bridge-layer") {
+            // The deck's own internal bridge over its sparse infill (the last one).
+            self.fdm.layer = last_with(PrintFeature::InternalBridge);
+            self.fdm.single = true;
+            campanion_view::StandardView::Top
+        } else if name.contains("bridge-layer") {
+            self.fdm.layer = first_with(PrintFeature::Bridge);
+            self.fdm.single = true;
+            self.fdm.travels = true;
+            campanion_view::StandardView::Top
+        } else if name.contains("travel-routing") {
+            self.fdm.layer = 24.min(last);
+            self.fdm.single = true;
+            self.fdm.travels = true;
+            campanion_view::StandardView::Top
+        } else if name.contains("first-layer") {
             self.fdm.layer = 0;
             self.fdm.single = true;
             self.fdm.travels = true;

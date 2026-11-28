@@ -210,3 +210,25 @@ fn bad_bridge_values_are_refused() {
         assert!(params(Some(bad)).validate().is_err(), "{bad:?}");
     }
 }
+
+#[test]
+fn bridges_prefer_lines_anchored_at_both_ends_over_a_shorter_free_run() {
+    // Gap 24 mm in X between pillars; the deck is only 20 mm deep in Y. Lines along Y would be
+    // shorter but end on the deck's free edges; lines along X land on a pillar at each end.
+    let mut tris = cube([0.0, 0.0, 0.0], [8.0, 20.0, 3.0]);
+    tris.extend(cube([32.0, 0.0, 0.0], [40.0, 20.0, 3.0]));
+    tris.extend(cube([0.0, 0.0, 3.0], [40.0, 20.0, 4.0]));
+    let print = slice(&Mesh::new(tris).expect("mesh"), &settings(Some(Bridges { internal: false })), [100.0, 100.0]).expect("slice");
+    let deck = deck_layer(&print);
+    let mut long = 0;
+    for p in print.layers[deck].paths.iter().filter(|p| p.kind == PathKind::Bridge) {
+        for w in p.points.windows(2) {
+            let (dx, dy) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+            if dx.hypot(dy) > 5.0 {
+                long += 1;
+                assert!(dy.abs() <= dx.abs() * 2f64.to_radians().tan(), "segment {:?} -> {:?} is not pillar to pillar", w[0], w[1]);
+            }
+        }
+    }
+    assert!(long > 10, "{long} long bridge lines");
+}

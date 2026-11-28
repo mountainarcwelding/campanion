@@ -521,16 +521,20 @@ fn gyroid_pass(area: &[Island], layer: usize, z: f64, h: f64, s: &SliceSettings,
     Ok(chains.into_iter().map(|points| PrintPath { kind: PathKind::Infill, width, points, closed: false }).collect())
 }
 
-/// Bridge direction for an infill area over `below` (the anchored support): of the directions
-/// 0°, 1°, ... 179° from `start_deg`, the one whose longest run over nothing is shortest, so
-/// lines cross gaps the short way. `None` when nothing in the area is over nothing.
+/// Bridge direction for an infill area over `below` (the anchored support), tried at 0°, 1°, ...
+/// 179° from `start_deg`. A run over nothing is anchored when it has support at both ends inside
+/// the area. The direction with the least unanchored run length wins (within 1 % of the run
+/// length over nothing); among those, the one whose longest run is shortest, so lines go from
+/// support to support the short way. `None` when nothing in the area is over nothing.
 fn bridge_angle(area: &[Island], layer: usize, h: f64, s: &SliceSettings, below: &[Island], start_deg: f64) -> Option<f64> {
     let width = crate::program::width_of(PathKind::Bridge, layer, s);
     let spacing = bead_spacing(width, h);
     if !(spacing.is_finite() && spacing > 0.0) {
         return None;
     }
-    let mut best: Option<(f64, f64)> = None;
+    // (degrees, unanchored length, longest run)
+    let mut best: Option<(f64, f64, f64)> = None;
+    let mut tolerance = 0.0;
     for step in 0..180u32 {
         let deg = start_deg + f64::from(step);
         let angle = deg.to_radians();
@@ -544,24 +548,40 @@ fn bridge_angle(area: &[Island], layer: usize, h: f64, s: &SliceSettings, below:
         if k1 - k0 > 2_000_000 {
             return None;
         }
-        let mut worst = 0.0_f64;
+        let (mut longest, mut free, mut total) = (0.0_f64, 0.0_f64, 0.0_f64);
         for k in k0..=k1 {
             let y = (k as f64 + 0.5) * spacing;
-            let inside = scan::shrink(&own_set.spans(y), spacing / 2.0);
-            for (x0, x1) in scan::subtract(&inside, &below_set.spans(y)) {
-                if x1 - x0 >= width {
-                    worst = worst.max(x1 - x0);
+            let support = below_set.spans(y);
+            for span in scan::shrink(&own_set.spans(y), spacing / 2.0) {
+                for (x0, x1) in scan::subtract(&vec![span], &support) {
+                    let run = x1 - x0;
+                    if run < width {
+                        continue;
+                    }
+                    longest = longest.max(run);
+                    total += run;
+                    let anchored = x0 > span.0 + 1e-9 && x1 < span.1 - 1e-9;
+                    if !anchored {
+                        free += run;
+                    }
                 }
             }
         }
-        if step == 0 && worst <= 0.0 {
-            return None;
+        if step == 0 {
+            if total <= 0.0 {
+                return None;
+            }
+            tolerance = 0.01 * total;
         }
-        if best.is_none_or(|(_, w)| worst < w - 1e-9) {
-            best = Some((deg, worst));
+        let better = match best {
+            None => true,
+            Some((_, best_free, best_longest)) => free < best_free - tolerance || (free <= best_free + tolerance && longest < best_longest - 1e-9),
+        };
+        if better {
+            best = Some((deg, free, longest));
         }
     }
-    best.map(|(deg, _)| deg)
+    best.map(|(deg, _, _)| deg)
 }
 
 /// Greedy nearest-end joining of open pieces. A piece joins the current chain when the gap from

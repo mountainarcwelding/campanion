@@ -492,6 +492,24 @@ for other heads. Multi-material through the crib is F4.
   mock server only. See [prusalink.md](prusalink.md).
 - Not yet: supports, bridges, overhang slowdown, gap fill, infill anchors, travel routing, wipe.
 
+**F2, second part as built (v0.35.0).** Nothing has been printed yet.
+
+- Travel routing: inside one island, travel stays inside the external perimeter's centre line,
+  passing inside corners half an external width in (shortest path over those corners). The
+  retract decision uses the routed length. Travel between islands stays straight, retracted and
+  lifted as before.
+- Wipe: optional `process.wipe.distance`. Retraction happens while moving back over the path just
+  printed, at the travel speed or slower so filament is never pulled faster than the retract
+  speed. Verify allows moving retractions only with a wipe distance, at one height and within it.
+- Bridges: optional `process.bridge` (internal, flow_percent, speed, fan_percent; all required
+  when given). The bridge region is the skin whose support below, inset by one solid bead spacing
+  (the anchor), is missing. Direction: of 180 directions 1° apart, the least run without
+  support at both ends, then the shortest longest run. Internal bridges: the first solid layer over sparse infill.
+  Bridges are not slowed for cooling; the fan switches after the travel to the bridge.
+- Not in this part: bridged perimeters (walls over a gap print as ordinary walls), and top skin
+  directly over sparse infill (when `top_layers` is 1) is not an internal bridge.
+- Supports, infill anchors, gap fill and overhang slowdown move to v0.36.0.
+
 **F2: supports, seams, bridges.**
 
 - Normal (grid/snug) supports with a contact Z gap and XY gap, interface layers, and

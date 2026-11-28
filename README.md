@@ -208,8 +208,9 @@ diameters, E mode, your start and end G-code), a `campanion-filament/1` file, an
 (`marlin_fff` or `prusa_fff`) and the process values. Nothing has a default: every missing value
 is listed and the job is refused. It prints perimeters, top and bottom skins (zigzag or monotonic
 tops), lines, grid or gyroid sparse infill, skirt and brim, with aligned, rear, nearest, seeded
-random or hinted seams, retraction, optional z-hop, fan by layer and minimum layer time. No
-supports, bridges or wave overhangs yet. `campanion send` uploads the G-code to PrusaLink over its
+random or hinted seams, retraction with optional wipe, optional z-hop, fan by layer and minimum
+layer time, travel routed inside each island, and optional bridges (with your bridge flow, speed
+and fan) and internal bridges. No supports or wave overhangs yet. `campanion send` uploads the G-code to PrusaLink over its
 documented local API, upload only unless you add `--start` ([docs/prusalink.md](docs/prusalink.md);
 not yet tried on a real printer). The files in `examples/fff/` hold **example values for
 tests only**. See [docs/fff.md](docs/fff.md).

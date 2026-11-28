@@ -68,6 +68,23 @@ refused. When the checks fail, no G-code is written.
   omitted, `zhop` is used. The nozzle is lifted to at least `approach_height`, and never
   lowered. Required (or `zhop` or a higher `approach_height`) so the program itself lifts
   before the end G-code.
+- `wipe`: optional `{ "distance" }`, millimetres (more than 0). On a retracted travel right after
+  printing, the nozzle moves back over the path it just printed (a loop carries on round itself,
+  an open path goes back the way it came) for up to `distance` while the whole retraction is
+  pulled. The wipe feed is the travel speed, or slower so the filament is pulled no faster than
+  the filament's retract speed. Omit it to retract in place.
+- `bridge`: optional `{ "internal", "flow_percent", "speed", "fan_percent" }`, every key required
+  when the block is given. Without it, skin over nothing is printed as bottom skin and reported.
+  - Skin with nothing under it is printed as bridge lines. Of 180 directions 1° apart, the one
+    with the least run over nothing that lacks support at both ends wins (within 1 % of the run
+    over nothing); among those, the one whose longest run is shortest. So lines go from support to
+    support, the short way across. The layer below counts as support only one solid bead spacing
+    in from its edge, so each line runs that far onto the support at both ends.
+  - `internal` (`true`/`false`): also print the first solid layer over sparse infill as an
+    internal bridge (at the layer's angle).
+  - `flow_percent`: bridge extrusion as a percentage of the solid bead. `speed`: mm/s; bridges are
+    not slowed for layer cooling. `fan_percent`: part fan while bridging; it is switched after the
+    travel to a bridge and set back before the next non-bridge path.
 
 ## Filament file (`campanion-filament/1`)
 
@@ -97,16 +114,21 @@ limits and `z_max`.
    then solid/top/bottom and sparse infill per island.
 3. First approach: because the start G-code leaves the nozzle at an unknown Z, the program
    raises Z to `approach_height` (or first-layer height plus `zhop`), travels in XY at that
-   height, then lowers Z to the first layer. Later travel: retract when longer than
-   `retract_min_travel`, optional z-hop, rapid, lower, recover.
+   height, then lowers Z to the first layer. Later travel: retract (or wipe) when the routed
+   travel is longer than `retract_min_travel`, optional z-hop, rapid, lower, recover.
+   Travel inside one island is routed so it never crosses that island's external perimeter: the
+   route stays inside the external perimeter's centre line, passing its inside corners half an
+   external width in. Travel between islands is a straight line (retracted and lifted as usual).
 4. End: retract, a Z lift from the user's `end_lift` / `zhop` / `approach_height`, fan off,
    nozzle and bed heaters off (`M104 S0`, `M140 S0`), then the user's `end_gcode`.
 
 The bead is a rectangle with semicircular sides: `A = (w − h)·h + π·h²/4`; filament per mm of path
 is `A · flow_multiplier / (π·d²/4)`. A width below the layer height is refused.
 
-Checks before writing (`verify_fff`): extrusion matches path length × filament per mm; travel over
-the threshold is retracted and shorter travel is not; E never goes below the retracted state and
+Checks before writing (`verify_fff`): extrusion matches path length × filament per mm (bridges
+scaled by `flow_percent`); travel over the threshold is retracted and shorter travel is not; a
+retraction while moving is refused unless a wipe distance is set, and then it must stay at one
+height and within that distance; E never goes below the retracted state and
 every retraction is recovered; the volumetric rate stays under `max_volumetric_speed` when given;
 every move stays inside the bed and `z_max`; temperatures are waited on before the first
 extrusion. The written G-code is then read back and compared with the program.
@@ -136,8 +158,8 @@ tops and the nearest seam (example values for tests only).
 
 ## Not yet
 
-Supports, bridges (no bridge flow or fan), overhang slowdown, travel routing around perimeters,
-wipe, gap fill, infill anchors, variable width, ironing, arcs, multi-material, 3MF, thumbnails,
+Supports, overhang slowdown, gap fill, infill anchors (planned for 0.36), bridged perimeters
+(walls over a gap print as ordinary walls), variable width, ironing, arcs, multi-material, 3MF, thumbnails,
 and wave overhangs (F3). See [fdm-plan.md](fdm-plan.md).
 
 ## Safety notes
@@ -150,5 +172,9 @@ and wave overhangs (F3). See [fdm-plan.md](fdm-plan.md).
   different order, edit it accordingly.
 - The program lifts Z after the last extrusion from your `end_lift`, `zhop`, or `approach_height`.
   Put any extra lift and the motor-off lines in your `end_gcode`.
-- Travel can cross printed perimeters on the same layer; use `zhop` if that matters.
+- Travel inside an island no longer crosses its external perimeter. Travel between islands is
+  still straight and can pass over other islands' perimeters; it is retracted and lifted by
+  `zhop` like any travel over `retract_min_travel`.
+- Wipe moves retract while moving. Check that your printer's firmware accepts `G1 X Y E-`
+  moves (Marlin and Prusa firmware do); the read-back check compares them with the program.
 - The time estimate uses programmed feeds only, with no acceleration, so the real print is longer.
