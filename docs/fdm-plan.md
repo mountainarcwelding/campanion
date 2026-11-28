@@ -470,6 +470,10 @@ for other heads. Multi-material through the crib is F4.
 - The travel-crosses-a-bead check and travel routing move to F2. Travel may cross printed
   perimeters; z-hop, when set, lifts over them.
 - Arcs are not written; an FFF program containing an arc is refused by the post.
+- The first approach (v0.33.1) is a Z raise to the user-supplied `approach_height`
+  (or first-layer height plus `zhop`), then XY at that height, then a Z-down. A
+  combined XYZ first approach is refused. The program also lifts Z at the end from a
+  user value (`end_lift`, `zhop`, or `approach_height`). No height is invented.
 - The GUI FDM workspace has the layer preview (slider, single layer, travels, feature legend).
   The standalone `campanion-view` window shows the whole program without a layer slider.
 - Benchmark against PrusaSlicer 2.8.1: see [fff-benchmark.md](fff-benchmark.md).

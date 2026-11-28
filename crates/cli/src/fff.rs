@@ -254,6 +254,8 @@ pub struct Process {
     pub speeds: Speeds,
     pub retract_min_travel: f64,
     pub zhop: Option<f64>,
+    pub approach_height: Option<f64>,
+    pub end_lift: Option<f64>,
 }
 
 /// A loaded FFF job.
@@ -286,6 +288,8 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
             "skirt",
             "brim",
             "zhop",
+            "approach_height",
+            "end_lift",
         ],
         p,
     );
@@ -335,6 +339,11 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
         brim = k.whole(b, "loops", "process.brim.").map(|loops| Brim { loops });
     }
     let zhop = k.opt_num(map, "zhop", p);
+    let approach_height = k.opt_num(map, "approach_height", p);
+    let end_lift = k.opt_num(map, "end_lift", p);
+    if approach_height.is_none() && zhop.is_none() {
+        k.missing.push("process.approach_height (required when zhop is not set)".into());
+    }
     let w = widths?;
     let s = speeds?;
     let all = |v: &[Option<f64>]| -> Option<Vec<f64>> { v.iter().copied().collect() };
@@ -368,6 +377,8 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
         },
         retract_min_travel: retract_min_travel?,
         zhop,
+        approach_height,
+        end_lift,
     })
 }
 
@@ -555,6 +566,8 @@ pub fn run_job(job: &FffJob, base: &Path, store: &ProfileStore) -> Result<FffOut
         retract_speed: filament.retract_speed,
         retract_min_travel: job.process.retract_min_travel,
         zhop: job.process.zhop,
+        approach_height: job.process.approach_height,
+        end_lift: job.process.end_lift,
         speeds: job.process.speeds,
         temps: Temps {
             nozzle: filament.nozzle_temp,

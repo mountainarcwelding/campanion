@@ -19,6 +19,7 @@
     "retract_min_travel": 1.0,
     "seam": "aligned",
     "skirt": { "loops": 1, "distance": 3 },
-    "zhop": 0.2
+    "zhop": 0.2,
+    "approach_height": 5
   }
 }

@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## 0.33.1 — 2026-11-28
+
+**NOT yet printed.** The first travel after the start G-code no longer moves X, Y and Z together.
+
+### Changed
+
+- The first approach raises Z to a user-supplied `approach_height` (or, if that is omitted, to
+  first-layer height plus `zhop`), travels in XY at that height, then lowers Z to the first
+  layer. A job with neither `approach_height` nor `zhop` is refused; no height is invented.
+- After the last extrusion the program lifts Z, without moving XY, to at least the approach
+  height and by `end_lift` or `zhop` when one is set.
+- `verify_fff` refuses a combined XYZ first approach, a first XY travel below the approach
+  height, and a program with no end lift.
+- The `marlin_fff` and `prusa_fff` posts write only the commanded axes, so the first approach
+  is `G0 Z…` then `G0 X… Y…` then `G0 Z…`.
+
+Nothing has been printed on a real printer. Read the G-code and watch the first layer.
+
 ## 0.33.0 — 2026-11-27
 
 **NOT yet printed.** Planar FFF (FDM) slicing, milestone F1 of `docs/fdm-plan.md`. The G-code has

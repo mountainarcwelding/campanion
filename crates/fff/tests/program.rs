@@ -37,6 +37,8 @@ fn params() -> PrintParams {
         retract_speed: 35.0,
         retract_min_travel: 1.0,
         zhop: Some(0.2),
+        approach_height: Some(5.0),
+        end_lift: None,
         speeds: Speeds { perimeter: 45.0, external_perimeter: 25.0, infill: 80.0, solid: 60.0, top: 40.0, first_layer: 20.0, travel: 150.0, z: 10.0 },
         temps: Temps { nozzle: 215.0, nozzle_first_layer: 220.0, bed: 60.0, bed_first_layer: 65.0 },
         fan: FanPlan { first_layer: 0.0, from_layer: 2, normal: 1.0 },
@@ -93,4 +95,77 @@ fn bad_params_are_listed_together() {
     let print = slice(&Mesh::new(cube([0.0, 0.0, 0.0], [20.0, 20.0, 1.0])).expect("mesh"), &s, [50.0, 50.0]).expect("slice");
     let err = build_program(&print, &p, None).expect_err("refused").to_string();
     assert!(err.contains("travel speed") && err.contains("nozzle temp") && err.contains("fan normal"), "{err}");
+}
+
+fn first_rapids(program: &campanion_ir::Program) -> Vec<([f64; 3], f64)> {
+    program
+        .toolpaths()
+        .iter()
+        .flat_map(|t| t.blocks())
+        .filter_map(|b| match b {
+            ClBlock::Motion(ClMotion::Rapid { to, feed }) => {
+                let t = to.tip();
+                Some(([t.x(), t.y(), t.z()], feed.unwrap_or(0.0)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn last_motion_before_end_heaters(program: &campanion_ir::Program) -> Option<ClBlock> {
+    let blocks: Vec<&ClBlock> = program.toolpaths().iter().flat_map(|t| t.blocks()).collect();
+    let end = blocks.iter().rposition(|b| {
+        matches!(b, ClBlock::Event(Event::Heater { celsius, .. }) if *celsius == 0.0)
+            || matches!(b, ClBlock::Event(Event::Fan { fraction }) if *fraction == 0.0)
+    })?;
+    blocks[..end].iter().rev().find(|b| matches!(b, ClBlock::Motion(_))).copied().cloned()
+}
+
+#[test]
+fn the_first_approach_raises_in_z_then_travels_in_xy_then_lowers() {
+    let s = settings();
+    let print = slice(&Mesh::new(cube([0.0, 0.0, 0.0], [10.0, 10.0, 1.0])).expect("mesh"), &s, [50.0, 50.0]).expect("slice");
+    let program = build_program(&print, &params(), None).expect("program");
+    let rapids = first_rapids(&program);
+    assert!(rapids.len() >= 3, "need a Z raise, an XY travel and a Z down, got {rapids:?}");
+    let ([_x0, _y0, z0], f0) = rapids[0];
+    let ([x1, y1, z1], f1) = rapids[1];
+    let ([x2, y2, z2], f2) = rapids[2];
+    assert!((z0 - 5.0).abs() < 1e-9, "first move should raise to approach height, got {z0}");
+    assert!((f0 - 10.0 * 60.0).abs() < 1e-9, "Z raise uses the Z speed, got {f0}");
+    assert!((z1 - 5.0).abs() < 1e-9 && (f1 - 150.0 * 60.0).abs() < 1e-9, "second move is XY at the approach height at travel speed, got {rapids:?}");
+    assert!((x2 - x1).abs() < 1e-9 && (y2 - y1).abs() < 1e-9, "Z down keeps XY, got {rapids:?}");
+    assert!((z2 - print.layers[0].z).abs() < 1e-9, "then lower to the first layer, got {z2}");
+    assert!((f2 - 10.0 * 60.0).abs() < 1e-9, "Z down uses the Z speed, got {f2}");
+    let report = verify_fff(&program, &verify_options(&s, &params(), [0.0, 250.0, 0.0, 210.0], 200.0));
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+}
+
+#[test]
+fn the_program_lifts_z_at_the_end_from_a_user_value() {
+    let s = settings();
+    let print = slice(&Mesh::new(cube([0.0, 0.0, 0.0], [10.0, 10.0, 1.0])).expect("mesh"), &s, [50.0, 50.0]).expect("slice");
+    let program = build_program(&print, &params(), None).expect("program");
+    let last = last_motion_before_end_heaters(&program).expect("motion before heaters off");
+    match last {
+        ClBlock::Motion(ClMotion::Rapid { to, feed }) => {
+            let t = to.tip();
+            // zhop 0.2, last layer at 1.0 (or 0.9 midplane); end Z is last + zhop, at least approach 5.
+            assert!(t.z() >= 5.0 - 1e-9, "end lift should reach at least the approach height, got {}", t.z());
+            assert!((feed.unwrap_or(0.0) - 10.0 * 60.0).abs() < 1e-9, "end lift uses the Z speed");
+        }
+        other => panic!("expected a Z rapid lift, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_job_without_approach_height_or_zhop_is_refused() {
+    let mut p = params();
+    p.approach_height = None;
+    p.zhop = None;
+    p.end_lift = None;
+    let s = settings();
+    let print = slice(&Mesh::new(cube([0.0, 0.0, 0.0], [10.0, 10.0, 1.0])).expect("mesh"), &s, [50.0, 50.0]).expect("slice");
+    let err = build_program(&print, &p, None).expect_err("refused").to_string();
+    assert!(err.contains("approach_height"), "{err}");
 }
