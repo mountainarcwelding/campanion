@@ -29,7 +29,8 @@
 use std::collections::BTreeMap;
 
 use campanion_ir::{
-    ClBlock, ClMotion, ClPath, CompensationMode, Event, Feeds, FffVerifyOptions, FffWaveCheck, Heater, MoveRole, Pose, PrintFeature, Program, Vec3,
+    ClBlock, ClMotion, ClPath, CompensationMode, Event, Feeds, FffVerifyOptions, FffWaveCheck, FffWaveTemp, Heater, MoveRole, Pose, PrintFeature,
+    Program, Vec3, wave_park_z,
 };
 
 use crate::comb::Comb;
@@ -623,16 +624,42 @@ impl Builder<'_> {
         self.last_path = Some((path.points.clone(), path.closed));
         Ok(())
     }
+
+    /// Retract if the user uses retraction, lift to the park Z, wait until `celsius` is
+    /// reached (heating or cooling), then lower and recover so the next travel is a normal
+    /// one. The nozzle does not sit on the part while it waits.
+    fn park_and_reach(&mut self, celsius: f64) -> Result<()> {
+        let at = self.tip()?;
+        let Some(park) = wave_park_z(at[2], self.p.zhop, self.p.approach_height.unwrap_or(f64::NAN)) else {
+            return Err(invalid(if self.p.zhop.is_some() {
+                "zhop must be a positive height to park while the nozzle waits for the wave temperature"
+            } else {
+                "zhop is required to park while the nozzle waits for the wave temperature when the layer is already at or above approach_height"
+            }));
+        };
+        if self.p.retract_length > 0.0 {
+            self.filament(-self.p.retract_length, MoveRole::Retract)?;
+        }
+        self.rapid([at[0], at[1], park], self.p.speeds.z, false, true)?;
+        self.event(Event::Heater { heater: Heater::Nozzle, celsius, wait: true, reach: true });
+        self.rapid([at[0], at[1], at[2]], self.p.speeds.z, false, true)?;
+        if self.p.retract_length > 0.0 {
+            self.filament(self.p.retract_length, MoveRole::Plunge)?;
+        }
+        Ok(())
+    }
 }
 
-/// Close a run of wave fronts: the end comment and the normal nozzle target when it changed.
-fn end_wave(b: &mut Builder<'_>, nozzle: f64) {
+/// Close a run of wave fronts: park and restore the normal nozzle target when it changed, then
+/// the end comment.
+fn end_wave(b: &mut Builder<'_>, nozzle: f64) -> Result<()> {
     if let Some(wp) = b.p.wave
         && wp.nozzle_temp != nozzle
     {
-        b.event(Event::Heater { heater: Heater::Nozzle, celsius: nozzle, wait: false });
+        b.park_and_reach(nozzle)?;
     }
     b.event(Event::Comment { text: WAVE_END.into() });
+    Ok(())
 }
 
 fn layer_time(paths: &[PrintPath], p: &PrintParams, speed: &dyn Fn(PathKind, f64) -> f64) -> f64 {
@@ -673,20 +700,20 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
     let mut b = Builder { p, blocks: Vec::new(), pos: [None; 3], feature: None, last_path: None, travel_speed: p.speeds.travel };
     let mut in_wave = false;
     let t = p.temps;
-    b.event(Event::Heater { heater: Heater::Bed, celsius: t.bed_first_layer, wait: false });
-    b.event(Event::Heater { heater: Heater::Nozzle, celsius: t.nozzle_first_layer, wait: false });
-    b.event(Event::Heater { heater: Heater::Bed, celsius: t.bed_first_layer, wait: true });
-    b.event(Event::Heater { heater: Heater::Nozzle, celsius: t.nozzle_first_layer, wait: true });
+    b.event(Event::Heater { heater: Heater::Bed, celsius: t.bed_first_layer, wait: false, reach: false });
+    b.event(Event::Heater { heater: Heater::Nozzle, celsius: t.nozzle_first_layer, wait: false, reach: false });
+    b.event(Event::Heater { heater: Heater::Bed, celsius: t.bed_first_layer, wait: true, reach: false });
+    b.event(Event::Heater { heater: Heater::Nozzle, celsius: t.nozzle_first_layer, wait: true, reach: false });
     let mut fan_level: Option<f64> = None;
     for layer in &print.layers {
         let index = u32::try_from(layer.index).map_err(|_| invalid("too many layers"))?;
         b.event(Event::Layer { index, z: layer.z });
         if layer.index == 1 {
             if t.nozzle != t.nozzle_first_layer {
-                b.event(Event::Heater { heater: Heater::Nozzle, celsius: t.nozzle, wait: false });
+                b.event(Event::Heater { heater: Heater::Nozzle, celsius: t.nozzle, wait: false, reach: false });
             }
             if t.bed != t.bed_first_layer {
-                b.event(Event::Heater { heater: Heater::Bed, celsius: t.bed, wait: false });
+                b.event(Event::Heater { heater: Heater::Bed, celsius: t.bed, wait: false, reach: false });
             }
         }
         let level = if index < p.fan.from_layer { p.fan.first_layer } else { p.fan.normal };
@@ -713,7 +740,7 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
         for path in &layer.paths {
             let is_wave = path.kind == PathKind::WaveOverhang;
             if in_wave && !is_wave {
-                end_wave(&mut b, t.nozzle);
+                end_wave(&mut b, t.nozzle)?;
                 in_wave = false;
             }
             if is_wave && let Some(wp) = p.wave {
@@ -722,7 +749,7 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
                 } else {
                     b.event(Event::Comment { text: WAVE_START.into() });
                     if wp.nozzle_temp != t.nozzle {
-                        b.event(Event::Heater { heater: Heater::Nozzle, celsius: wp.nozzle_temp, wait: false });
+                        b.park_and_reach(wp.nozzle_temp)?;
                     }
                     in_wave = true;
                 }
@@ -756,7 +783,7 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
             b.travel_speed = p.speeds.travel;
         }
         if in_wave {
-            end_wave(&mut b, t.nozzle);
+            end_wave(&mut b, t.nozzle)?;
             in_wave = false;
         }
     }
@@ -768,8 +795,8 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
     let lift_to = end_z(last[2], first_z, p)?;
     b.rapid([last[0], last[1], lift_to], p.speeds.z, false, true)?;
     b.event(Event::Fan { fraction: 0.0 });
-    b.event(Event::Heater { heater: Heater::Nozzle, celsius: 0.0, wait: false });
-    b.event(Event::Heater { heater: Heater::Bed, celsius: 0.0, wait: false });
+    b.event(Event::Heater { heater: Heater::Nozzle, celsius: 0.0, wait: false, reach: false });
+    b.event(Event::Heater { heater: Heater::Bed, celsius: 0.0, wait: false, reach: false });
     let feeds = Feeds::try_new(p.speeds.perimeter * 60.0, None, None, None, None).map_err(ir)?;
     let mut toolpaths = Vec::new();
     let mut blocks = b.blocks;
@@ -833,6 +860,12 @@ pub fn verify_options(settings: &SliceSettings, p: &PrintParams, bed: [f64; 4], 
                 seed_reach: w.supported_width + w.line_spacing / 2.0 + w_ext + WAVE_CHECK_TOLERANCE_MM,
                 end_margin: 2.0 * w.line_width,
                 tolerance: WAVE_CHECK_TOLERANCE_MM,
+                temp: p.wave.map(|wp| FffWaveTemp {
+                    wave: wp.nozzle_temp,
+                    restore: p.temps.nozzle,
+                    zhop: p.zhop,
+                    approach_height: approach_z(settings.first_layer_height, p).unwrap_or(f64::NAN),
+                }),
             }
         }),
     }

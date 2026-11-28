@@ -120,12 +120,58 @@ fn the_program_uses_the_wave_values_and_restores_the_normal_ones() {
     let start = events.iter().position(|e| matches!(e, Event::Comment { text } if text == WAVE_START)).expect("start");
     let end = events.iter().position(|e| matches!(e, Event::Comment { text } if text == WAVE_END)).expect("end");
     assert!(start < end);
-    assert!(matches!(events[start + 1], Event::Heater { heater: Heater::Nozzle, celsius, wait: false } if (*celsius - 205.0).abs() < 1e-9));
-    assert!(matches!(events[end - 1], Event::Heater { heater: Heater::Nozzle, celsius, wait: false } if (*celsius - 215.0).abs() < 1e-9));
+    assert!(
+        matches!(events[start + 1], Event::Heater { heater: Heater::Nozzle, celsius, wait: true, reach: true } if (*celsius - 205.0).abs() < 1e-9)
+    );
+    assert!(matches!(events[end - 1], Event::Heater { heater: Heater::Nozzle, celsius, wait: true, reach: true } if (*celsius - 215.0).abs() < 1e-9));
     assert!(events[start..end].iter().any(|e| matches!(e, Event::Fan { fraction } if (*fraction - 1.0).abs() < 1e-9)));
     let fronts = events[start..end].iter().filter(|e| matches!(e, Event::Comment { text } if text.starts_with(WAVE_FRONT))).count();
     assert_eq!(fronts, of(&print, 10, PathKind::WaveOverhang).len());
     assert!(verify(&print, &s, &p).is_empty(), "{:?}", verify(&print, &s, &p));
+
+    // The wait is issued at park Z (layer + z-hop), with no wave extrusion before it.
+    let hop = p.zhop.expect("zhop");
+    let mut z = 0.0;
+    let mut layer_z = 0.0;
+    let mut in_wave = false;
+    let mut saw_set = false;
+    for b in program.toolpaths().iter().flat_map(|t| t.blocks()) {
+        match b {
+            ClBlock::Event(Event::Layer { z: next, .. }) => layer_z = *next,
+            ClBlock::Event(Event::Comment { text }) if text == WAVE_START => in_wave = true,
+            ClBlock::Event(Event::Heater { heater: Heater::Nozzle, celsius, wait: true, reach: true }) if in_wave && !saw_set => {
+                assert!((*celsius - 205.0).abs() < 1e-9);
+                assert!((z - (layer_z + hop)).abs() < 1e-9, "wait at park Z {z}, want {}", layer_z + hop);
+                saw_set = true;
+            }
+            ClBlock::Motion(m) => {
+                let (to, e) = match m {
+                    campanion_ir::ClMotion::Rapid { to, .. } => (to, None),
+                    campanion_ir::ClMotion::Linear { to, extrude_mm, .. } => (to, *extrude_mm),
+                    _ => continue,
+                };
+                let t = to.tip();
+                z = t.z();
+                if in_wave && !saw_set && e.is_some_and(|v| v > 0.0) {
+                    panic!("extrusion at Z {z} before the parked wait");
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_set, "parked reach-wait");
+}
+
+#[test]
+fn a_wave_job_is_refused_when_neither_zhop_nor_approach_would_raise_for_the_wait() {
+    let (print, _) = sliced(ledge(), Some(wave()), None);
+    let mut p = with_wave();
+    p.zhop = None;
+    p.approach_height = Some(0.5); // wave layer is well above this
+    let err = build_program(&print, &p, None).expect_err("must refuse");
+    let msg = err.to_string();
+    assert!(msg.contains("zhop is required to park"), "{msg}");
+    assert!(msg.contains("approach_height"), "{msg}");
 }
 
 #[test]

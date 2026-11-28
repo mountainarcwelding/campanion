@@ -13,12 +13,21 @@
 //!   extrusions; front `K ≥ 1` starts within `line_width + tolerance` of front `K − 1`.
 //! - **Order**: within a layer, a region's front indices never go down, and front `K ≥ 1`
 //!   only prints after front `K − 1` of its region; every wave extrusion follows a front comment.
+//! - **Temperature wait**: when the wave nozzle temperature differs from the normal one, each
+//!   run of fronts must park (lift by the user's z-hop, or to the user's approach height when
+//!   that is above the layer and z-hop is unset) and wait until the wave temperature is reached
+//!   (`wait` and `reach`, posted as `M109 R`) before the first front, and park and wait the same
+//!   way to restore the normal temperature after the last front. The R form is used because
+//!   Marlin's `M109 S` waits only when heating
+//!   (<https://marlinfw.org/docs/gcode/M109.html>); Prusa-Firmware treats S and R the same and
+//!   always waits for both cool-down and heat-up
+//!   (<https://prusa3d.github.io/Prusa-Firmware-Doc/Prusa-Firmware/group__GCodes.html>).
 //!
 //! Points are taken at the move ends and every `spacing / 2` along each move.
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::{ClBlock, ClMotion, Event, PrintFeature, Program};
+use crate::{ClBlock, ClMotion, Event, Heater, PrintFeature, Program};
 
 /// Comment before each run of wave fronts.
 pub const WAVE_START_COMMENT: &str = "WAVE_OVERHANG_START";
@@ -43,18 +52,60 @@ pub struct FffWaveCheck {
     pub end_margin: f64,
     /// Geometry tolerance.
     pub tolerance: f64,
+    /// When set, and the two temperatures differ, each wave run must park and wait until the
+    /// wave temperature is reached before the first front, and park and wait to restore the
+    /// normal temperature after the last front. `None` skips this check.
+    pub temp: Option<FffWaveTemp>,
+}
+
+/// Wave and restore nozzle temperatures, and the user heights used to park while waiting.
+/// Degrees Celsius and millimetres; all from the user's machine and process data.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FffWaveTemp {
+    /// Wave nozzle temperature, degrees Celsius.
+    pub wave: f64,
+    /// Normal nozzle temperature to restore, degrees Celsius.
+    pub restore: f64,
+    /// User z-hop, millimetres, when set.
+    pub zhop: Option<f64>,
+    /// User approach height, millimetres. Used to park only when `zhop` is unset and this
+    /// height is above the layer.
+    pub approach_height: f64,
+}
+
+/// Park Z while the nozzle waits for a wave temperature change: the layer plus the user's
+/// z-hop, or the user's approach height when z-hop is unset and that height is above the
+/// layer. `None` when neither would raise the nozzle (the job must be refused rather than
+/// invent a lift).
+pub fn wave_park_z(layer_z: f64, zhop: Option<f64>, approach_height: f64) -> Option<f64> {
+    if let Some(h) = zhop {
+        if h.is_finite() && h > 0.0 {
+            let z = layer_z + h;
+            return z.is_finite().then_some(z);
+        }
+        return None;
+    }
+    if approach_height.is_finite() && approach_height > layer_z { Some(approach_height) } else { None }
 }
 
 impl FffWaveCheck {
     pub(crate) fn is_valid(&self) -> bool {
         let pos = |v: f64| v.is_finite() && v > 0.0;
         let nonneg = |v: f64| v.is_finite() && v >= 0.0;
+        let temp_ok = match self.temp {
+            None => true,
+            Some(t) => {
+                let temp = |v: f64| v.is_finite() && (0.0..=1000.0).contains(&v);
+                temp(t.wave) && temp(t.restore) && t.approach_height.is_finite() && t.zhop.is_none_or(|h| h.is_finite() && h > 0.0)
+            }
+        };
         nonneg(self.supported_width)
             && pos(self.spacing)
             && pos(self.line_width)
             && pos(self.seed_reach)
             && nonneg(self.end_margin)
             && nonneg(self.tolerance)
+            && temp_ok
     }
 }
 
@@ -71,6 +122,11 @@ pub enum WaveIssue {
     Order { layer: u32, region: u32, front: u32 },
     /// A wave extrusion with no front comment before it, or a malformed comment.
     Unmarked { layer: u32 },
+    /// A wave temperature change (or the restore after) did not wait until the target was
+    /// reached, including cooling (`wait` and `reach`).
+    TempNoWait { layer: u32, restore: bool },
+    /// A wave temperature wait happened at a Z that was not parked above the layer.
+    TempUnparked { layer: u32, z: f64, min_z: f64, restore: bool },
 }
 
 impl std::fmt::Display for WaveIssue {
@@ -92,6 +148,19 @@ impl std::fmt::Display for WaveIssue {
             ),
             Self::Order { layer, region, front } => write!(f, "layer {layer}: wave front {front} of region {region} printed out of order"),
             Self::Unmarked { layer } => write!(f, "layer {layer}: wave extrusion without a front marker"),
+            Self::TempNoWait { layer, restore: false } => {
+                write!(f, "layer {layer}: wave fronts start before the nozzle has waited for the wave temperature (M109 R, after parking)")
+            }
+            Self::TempNoWait { layer, restore: true } => {
+                write!(f, "layer {layer}: later moves start before the nozzle has waited for the restored temperature (M109 R, after parking)")
+            }
+            Self::TempUnparked { layer, z, min_z, restore } => {
+                let which = if *restore { "restored" } else { "wave" };
+                write!(
+                    f,
+                    "layer {layer}: the {which} temperature wait is at Z {z:.3} mm; the nozzle must first lift to at least {min_z:.3} mm (z-hop or approach height)"
+                )
+            }
         }
     }
 }
@@ -185,22 +254,89 @@ fn parse_front(text: &str) -> Option<(u32, u32)> {
 pub(crate) fn check_waves(program: &Program, c: &FffWaveCheck) -> Vec<WaveIssue> {
     let mut layers: Vec<Layer> = Vec::new();
     let mut pos: Option<P> = None;
+    let mut z: Option<f64> = None;
     let mut feature: Option<PrintFeature> = None;
     let mut marker: Option<(u32, u32)> = None;
     let mut marker_bad = false;
     let mut open_piece = false;
     let mut last_front: BTreeMap<u32, u32> = BTreeMap::new();
+    let need_temp = c.temp.filter(|t| (t.wave - t.restore).abs() > 1e-9);
+    let mut temp_issues: Vec<WaveIssue> = Vec::new();
+    let mut in_wave_block = false;
+    let mut saw_set = false;
+    let mut saw_restore = false;
+    let mut had_wave_extrusion = false;
+    let mut layer_z = 0.0_f64;
+    let mut layer_i = 0_u32;
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    let park_min = |layer_z: f64, t: &FffWaveTemp| wave_park_z(layer_z, t.zhop, t.approach_height);
+    let parked = |z: Option<f64>, min_z: f64| z.is_some_and(|z| z + 1e-6 >= min_z);
+    let flag_no_wait = |issues: &mut Vec<WaveIssue>, layer: u32, restore: bool| {
+        if !issues.iter().any(|i| matches!(i, WaveIssue::TempNoWait { layer: l, restore: r } if *l == layer && *r == restore)) {
+            issues.push(WaveIssue::TempNoWait { layer, restore });
+        }
+    };
     for block in program.toolpaths().iter().flat_map(|t| t.blocks()) {
         match block {
-            ClBlock::Event(Event::Layer { index, .. }) => {
+            ClBlock::Event(Event::Layer { index, z: next_z }) => {
+                if in_wave_block {
+                    if need_temp.is_some() && had_wave_extrusion && !saw_restore {
+                        flag_no_wait(&mut temp_issues, layer_i, true);
+                    }
+                    in_wave_block = false;
+                }
                 layers.push(Layer { index: *index, ..Layer::default() });
                 marker = None;
                 open_piece = false;
                 last_front.clear();
+                layer_z = *next_z;
+                layer_i = *index;
             }
             ClBlock::Event(Event::Feature { feature: f }) => {
                 feature = Some(*f);
                 open_piece = false;
+            }
+            ClBlock::Event(Event::Comment { text }) if text == WAVE_START_COMMENT => {
+                if in_wave_block && need_temp.is_some() && had_wave_extrusion && !saw_restore {
+                    flag_no_wait(&mut temp_issues, layer_i, true);
+                }
+                in_wave_block = true;
+                saw_set = false;
+                saw_restore = false;
+                had_wave_extrusion = false;
+            }
+            ClBlock::Event(Event::Comment { text }) if text == WAVE_END_COMMENT => {
+                if need_temp.is_some() && had_wave_extrusion && !saw_restore {
+                    flag_no_wait(&mut temp_issues, layer_i, true);
+                }
+                in_wave_block = false;
+            }
+            ClBlock::Event(Event::Heater { heater: Heater::Nozzle, celsius, wait, reach }) => {
+                if let Some(t) = need_temp
+                    && in_wave_block
+                {
+                    if *wait && *reach && close(*celsius, t.wave) && !had_wave_extrusion {
+                        match park_min(layer_z, &t) {
+                            Some(min_z) if parked(z, min_z) => saw_set = true,
+                            Some(min_z) => {
+                                temp_issues.push(WaveIssue::TempUnparked { layer: layer_i, z: z.unwrap_or(layer_z), min_z, restore: false })
+                            }
+                            None => {
+                                temp_issues.push(WaveIssue::TempUnparked { layer: layer_i, z: z.unwrap_or(layer_z), min_z: layer_z, restore: false })
+                            }
+                        }
+                    } else if *wait && *reach && close(*celsius, t.restore) && had_wave_extrusion {
+                        match park_min(layer_z, &t) {
+                            Some(min_z) if parked(z, min_z) => saw_restore = true,
+                            Some(min_z) => {
+                                temp_issues.push(WaveIssue::TempUnparked { layer: layer_i, z: z.unwrap_or(layer_z), min_z, restore: true })
+                            }
+                            None => {
+                                temp_issues.push(WaveIssue::TempUnparked { layer: layer_i, z: z.unwrap_or(layer_z), min_z: layer_z, restore: true })
+                            }
+                        }
+                    }
+                }
             }
             ClBlock::Event(Event::Comment { text }) if text.starts_with(WAVE_FRONT_COMMENT) => {
                 marker = parse_front(text);
@@ -226,6 +362,7 @@ pub(crate) fn check_waves(program: &Program, c: &FffWaveCheck) -> Vec<WaveIssue>
                 };
                 let tip = to.tip();
                 let q = [tip.x(), tip.y()];
+                z = Some(tip.z());
                 let from = pos;
                 pos = Some(q);
                 let Some(a) = from else { continue };
@@ -236,6 +373,14 @@ pub(crate) fn check_waves(program: &Program, c: &FffWaveCheck) -> Vec<WaveIssue>
                         open_piece = false;
                     }
                     continue;
+                }
+                if feature == Some(PrintFeature::WaveOverhang) {
+                    if need_temp.is_some() && !saw_set {
+                        flag_no_wait(&mut temp_issues, layer_i, false);
+                    }
+                    had_wave_extrusion = true;
+                } else if in_wave_block && need_temp.is_some() && had_wave_extrusion && !saw_restore {
+                    flag_no_wait(&mut temp_issues, layer_i, true);
                 }
                 let Some(layer) = layers.last_mut() else { continue };
                 layer.all.push((a, q));
@@ -257,7 +402,10 @@ pub(crate) fn check_waves(program: &Program, c: &FffWaveCheck) -> Vec<WaveIssue>
             _ => {}
         }
     }
-    let mut issues = Vec::new();
+    if in_wave_block && need_temp.is_some() && had_wave_extrusion && !saw_restore {
+        flag_no_wait(&mut temp_issues, layer_i, true);
+    }
+    let mut issues = temp_issues;
     let cell = c.spacing.max(c.line_width).max(0.5);
     for (i, layer) in layers.iter().enumerate() {
         if layer.unmarked {
@@ -352,7 +500,43 @@ mod tests {
 
     // Example geometry for tests only (not machine data).
     const CHECK: FffWaveCheck =
-        FffWaveCheck { supported_width: 0.2, spacing: 0.5, line_width: 0.5, seed_reach: 1.5, end_margin: 1.0, tolerance: 0.02 };
+        FffWaveCheck { supported_width: 0.2, spacing: 0.5, line_width: 0.5, seed_reach: 1.5, end_margin: 1.0, tolerance: 0.02, temp: None };
+    const TEMP: FffWaveTemp = FffWaveTemp { wave: 205.0, restore: 210.0, zhop: Some(0.2), approach_height: 5.0 };
+    fn check_temp() -> FffWaveCheck {
+        FffWaveCheck { temp: Some(TEMP), ..CHECK }
+    }
+    fn heater(celsius: f64, wait: bool, reach: bool) -> ClBlock {
+        ev(Event::Heater { heater: Heater::Nozzle, celsius, wait, reach })
+    }
+    fn start() -> ClBlock {
+        ev(Event::Comment { text: WAVE_START_COMMENT.into() })
+    }
+    fn end() -> ClBlock {
+        ev(Event::Comment { text: WAVE_END_COMMENT.into() })
+    }
+    /// Good geometry with a parked reach-wait at the start and the restore after the last front.
+    fn parked(fronts: &[(u32, f64, f64)]) -> Vec<ClBlock> {
+        let mut b = vec![
+            ev(Event::Layer { index: 0, z: 0.2 }),
+            ev(Event::Feature { feature: PrintFeature::ExternalPerimeter }),
+            rapid(0.25, 0.0, 0.2),
+            print(0.25, 10.0, 0.2),
+            ev(Event::Layer { index: 1, z: 0.4 }),
+            start(),
+            rapid(0.25, 10.0, 0.6),
+            heater(205.0, true, true),
+            ev(Event::Feature { feature: PrintFeature::WaveOverhang }),
+        ];
+        for (k, x, y0) in fronts {
+            b.push(rapid(*x, *y0, 0.4));
+            b.push(front(0, *k));
+            b.push(print(*x, 10.0, 0.4));
+        }
+        b.push(rapid(x(fronts.last().map(|f| f.0).unwrap_or(0)), 10.0, 0.6));
+        b.push(heater(210.0, true, true));
+        b.push(end());
+        b
+    }
 
     fn pose(x: f64, y: f64, z: f64) -> Pose {
         Pose::new(Vec3::new(x, y, z).expect("tip"), Vec3::new(0.0, 0.0, 1.0).expect("axis")).expect("pose")
@@ -455,5 +639,67 @@ mod tests {
         b.push(print(x(0), 10.0, 0.4));
         let issues = check_waves(&program(b), &CHECK);
         assert_eq!(issues, vec![WaveIssue::Unmarked { layer: 1 }]);
+    }
+
+    #[test]
+    fn parked_reach_waits_pass() {
+        let fronts: Vec<(u32, f64, f64)> = (0..5).map(|k| (k, x(k), 0.0)).collect();
+        let issues = check_waves(&program(parked(&fronts)), &check_temp());
+        assert!(issues.iter().all(|i| !matches!(i, WaveIssue::TempNoWait { .. } | WaveIssue::TempUnparked { .. })), "{issues:?}");
+        assert!(issues.is_empty(), "{issues:?}");
+    }
+
+    #[test]
+    fn a_wave_temperature_without_a_wait_is_flagged() {
+        let fronts: Vec<(u32, f64, f64)> = (0..5).map(|k| (k, x(k), 0.0)).collect();
+        let mut b = ledge(&fronts);
+        // Insert START + M104 (no wait) before the fronts, no restore.
+        let insert_at = b.iter().position(|blk| matches!(blk, ClBlock::Event(Event::Feature { feature: PrintFeature::WaveOverhang }))).expect("feat");
+        b.splice(insert_at..insert_at, [start(), heater(205.0, false, false)]);
+        let issues = check_waves(&program(b), &check_temp());
+        assert!(issues.iter().any(|i| matches!(i, WaveIssue::TempNoWait { layer: 1, restore: false })), "{issues:?}");
+    }
+
+    #[test]
+    fn m109_s_does_not_count_as_a_reach_wait() {
+        let fronts: Vec<(u32, f64, f64)> = (0..5).map(|k| (k, x(k), 0.0)).collect();
+        let mut b = parked(&fronts);
+        for blk in &mut b {
+            if let ClBlock::Event(Event::Heater { wait, reach, .. }) = blk {
+                *wait = true;
+                *reach = false;
+            }
+        }
+        let issues = check_waves(&program(b), &check_temp());
+        assert!(issues.iter().any(|i| matches!(i, WaveIssue::TempNoWait { restore: false, .. })), "{issues:?}");
+        assert!(issues.iter().any(|i| matches!(i, WaveIssue::TempNoWait { restore: true, .. })), "{issues:?}");
+    }
+
+    #[test]
+    fn a_reach_wait_on_the_layer_is_flagged_as_unparked() {
+        let fronts: Vec<(u32, f64, f64)> = (0..5).map(|k| (k, x(k), 0.0)).collect();
+        let mut b = parked(&fronts);
+        // Drop the park lifts so both waits happen at layer Z 0.4.
+        b.retain(|blk| !matches!(blk, ClBlock::Motion(ClMotion::Rapid { to, .. }) if (to.tip().z() - 0.6).abs() < 1e-9));
+        let issues = check_waves(&program(b), &check_temp());
+        assert!(issues.iter().any(|i| matches!(i, WaveIssue::TempUnparked { restore: false, .. })), "{issues:?}");
+        assert!(issues.iter().any(|i| matches!(i, WaveIssue::TempUnparked { restore: true, .. })), "{issues:?}");
+    }
+
+    #[test]
+    fn a_missing_restore_wait_is_flagged() {
+        let fronts: Vec<(u32, f64, f64)> = (0..5).map(|k| (k, x(k), 0.0)).collect();
+        let mut b = parked(&fronts);
+        b.retain(|blk| !matches!(blk, ClBlock::Event(Event::Heater { celsius, .. }) if (*celsius - 210.0).abs() < 1e-9));
+        let issues = check_waves(&program(b), &check_temp());
+        assert!(issues.iter().any(|i| matches!(i, WaveIssue::TempNoWait { restore: true, .. })), "{issues:?}");
+    }
+
+    #[test]
+    fn wave_park_z_uses_zhop_or_approach_and_refuses_when_neither_would_raise() {
+        assert!((wave_park_z(0.8, Some(0.2), 5.0).expect("hop") - 1.0).abs() < 1e-12);
+        assert!((wave_park_z(0.8, None, 5.0).expect("approach") - 5.0).abs() < 1e-12);
+        assert!(wave_park_z(7.0, None, 5.0).is_none(), "cannot park down to approach");
+        assert!(wave_park_z(0.8, Some(0.0), 5.0).is_none(), "zhop must be a positive user value");
     }
 }

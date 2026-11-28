@@ -571,6 +571,16 @@ for other heads. Multi-material through the crib is F4.
 Preview colour and G-code comments around wave blocks. A printed test part with ledges (straight,
 concave corner, with a hole) as the physical check.
 
+*F3 temperature wait (0.37.1, not yet printed).* The design's "temperature change sent without
+waiting" is replaced: the change to the wave nozzle temperature, and the restore after, park
+(lift by the user's z-hop, or to the user's approach height when z-hop is unset and that height
+is above the layer) and wait with `M109 R` until the target is reached, including cooling.
+Marlin waits for cooling with the R form (<https://marlinfw.org/docs/gcode/M109.html>);
+Prusa-Firmware treats S and R the same and always waits for both cool-down and heat-up
+(<https://prusa3d.github.io/Prusa-Firmware-Doc/Prusa-Firmware/group__GCodes.html>). The job is
+refused when neither height would raise the nozzle. Verify requires the parked reach-wait before
+the first front and before later moves after the run.
+
 - F3b: neck splitting, floor layers and corner tightening.
 - Optional arc mode for comparison.
 

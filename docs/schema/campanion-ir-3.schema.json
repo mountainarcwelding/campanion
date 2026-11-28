@@ -1480,6 +1480,11 @@
               "$ref": "#/$defs/Heater",
               "description": "Which heater."
             },
+            "reach": {
+              "default": false,
+              "description": "When `wait` is set, wait for cooling as well as heating. The nozzle post writes\n`M109 R` instead of `M109 S`.\n\nMarlin: \"If the temperature is set with `S` then `M109` waits only when heating.\nIf the temperature is set with `R` then `M109` will also wait for the temperature\nto go down.\" <https://marlinfw.org/docs/gcode/M109.html>\n\nPrusa-Firmware: \"Parameters S and R are treated identically. Command always waits\nfor both cool down and heat up.\"\n<https://prusa3d.github.io/Prusa-Firmware-Doc/Prusa-Firmware/group__GCodes.html>\n\nBoth firmwares therefore wait for cooling as well as heating with the R form.",
+              "type": "boolean"
+            },
             "type": {
               "const": "heater",
               "type": "string"
