@@ -21,6 +21,7 @@ pub mod region;
 pub mod scan;
 mod settings;
 pub mod slice;
+mod support;
 
 pub use error::{FffError, Result};
 pub use plan::{PathKind, PrintLayer, PrintPath, SliceWarning, SlicedPrint, plan_layers, slice};

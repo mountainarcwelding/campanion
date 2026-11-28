@@ -185,6 +185,13 @@ pub fn slice(mesh: &Mesh, settings: &SliceSettings, shift_xy: [f64; 2]) -> Resul
         }
         raw.push(islands);
     }
+    let mut supports = match settings.support {
+        Some(sp) => {
+            let heights: Vec<f64> = specs.iter().map(|(_, h)| *h).collect();
+            crate::support::support_paths(&raw, &heights, settings, &sp)?
+        }
+        None => Vec::new(),
+    };
     let mut layers = Vec::with_capacity(specs.len());
     let mut cursor: Option<P2> = None;
     let mut last_seam: Option<P2> = None;
@@ -197,6 +204,9 @@ pub fn slice(mesh: &Mesh, settings: &SliceSettings, shift_xy: [f64; 2]) -> Resul
             if let Some(last) = paths.last() {
                 cursor = last.points.first().copied();
             }
+        }
+        if let Some(sup) = supports.get_mut(index) {
+            order_open(std::mem::take(sup), &mut cursor, &mut paths);
         }
         let mut parts = Vec::new();
         for island in islands {
@@ -238,7 +248,7 @@ struct Part {
     ordered: Vec<PrintPath>,
 }
 
-fn loops_of(island: &Island) -> impl Iterator<Item = &Vec<P2>> {
+pub(crate) fn loops_of(island: &Island) -> impl Iterator<Item = &Vec<P2>> {
     std::iter::once(&island.outer).chain(island.holes.iter())
 }
 
@@ -331,11 +341,11 @@ fn coverage(sets: &[Option<EdgeSet>], y: f64) -> Spans {
     out
 }
 
-fn rotated_loops(islands: &[Island], cos: f64, sin: f64) -> Vec<Vec<P2>> {
+pub(crate) fn rotated_loops(islands: &[Island], cos: f64, sin: f64) -> Vec<Vec<P2>> {
     islands.iter().flat_map(|i| loops_of(i).map(|l| l.iter().map(|p| poly::rotate(*p, cos, sin)).collect::<Vec<P2>>())).collect()
 }
 
-fn edge_set(loops: &[Vec<P2>]) -> EdgeSet {
+pub(crate) fn edge_set(loops: &[Vec<P2>]) -> EdgeSet {
     EdgeSet::new(loops.iter().map(Vec::as_slice), 1.0)
 }
 
@@ -511,6 +521,30 @@ fn gap_fill_paths(inner: &[Island], opening: &[Island], layer: usize, h: f64, s:
         }
     }
     out
+}
+
+/// Append open paths nearest-first from `cursor`, each flipped to start at its nearer end.
+fn order_open(mut todo: Vec<PrintPath>, cursor: &mut Option<P2>, out: &mut Vec<PrintPath>) {
+    while !todo.is_empty() {
+        let at = cursor.unwrap_or([0.0, 0.0]);
+        let mut best = (0usize, f64::INFINITY, false);
+        for (i, p) in todo.iter().enumerate() {
+            let (Some(a), Some(b)) = (p.points.first(), p.points.last()) else { continue };
+            let (da, db) = (poly::dist(at, *a), poly::dist(at, *b));
+            if da < best.1 {
+                best = (i, da, false);
+            }
+            if db < best.1 {
+                best = (i, db, true);
+            }
+        }
+        let mut p = todo.swap_remove(best.0);
+        if best.2 {
+            p.points.reverse();
+        }
+        *cursor = p.points.last().copied();
+        out.push(p);
+    }
 }
 
 /// Signed distance from `p` to the outline of `islands`: positive inside.
@@ -1031,7 +1065,7 @@ fn monotonic(rows: &[(f64, Vec<(f64, f64)>)], spacing: f64, area: &EdgeSet) -> V
 /// Link scan-line spans into zigzag polylines (in the scan frame). A span on the next scan line
 /// joins a chain when the connector from the chain's end to the span's nearer end is at most
 /// three line spacings long and touches no edge of the area. Otherwise a new chain starts.
-fn zigzag(rows: &[(f64, Vec<(f64, f64)>)], spacing: f64, area: &EdgeSet) -> Vec<Vec<P2>> {
+pub(crate) fn zigzag(rows: &[(f64, Vec<(f64, f64)>)], spacing: f64, area: &EdgeSet) -> Vec<Vec<P2>> {
     let mut done: Vec<Vec<P2>> = Vec::new();
     // Open chains that ended on the previous row.
     let mut open: Vec<Vec<P2>> = Vec::new();
