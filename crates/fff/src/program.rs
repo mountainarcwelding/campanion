@@ -29,7 +29,7 @@
 use std::collections::BTreeMap;
 
 use campanion_ir::{
-    ClBlock, ClMotion, ClPath, CompensationMode, Event, Feeds, FffVerifyOptions, Heater, MoveRole, Pose, PrintFeature, Program, Vec3,
+    ClBlock, ClMotion, ClPath, CompensationMode, Event, Feeds, FffVerifyOptions, FffWaveCheck, Heater, MoveRole, Pose, PrintFeature, Program, Vec3,
 };
 
 use crate::comb::Comb;
@@ -106,11 +106,11 @@ pub struct WaveParams {
 }
 
 /// Comment before each run of wave fronts.
-pub const WAVE_START: &str = "WAVE_OVERHANG_START";
+pub const WAVE_START: &str = campanion_ir::WAVE_START_COMMENT;
 /// Comment after each run of wave fronts.
-pub const WAVE_END: &str = "WAVE_OVERHANG_END";
+pub const WAVE_END: &str = campanion_ir::WAVE_END_COMMENT;
 /// Prefix of the comment naming each front piece: `WAVE_FRONT region=R index=K`.
-pub const WAVE_FRONT: &str = "WAVE_FRONT";
+pub const WAVE_FRONT: &str = campanion_ir::WAVE_FRONT_COMMENT;
 
 /// Part fan as fractions of full speed.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -821,8 +821,26 @@ pub fn verify_options(settings: &SliceSettings, p: &PrintParams, bed: [f64; 4], 
         relative_tolerance: 1e-9,
         approach_height: approach_z(settings.first_layer_height, p).unwrap_or(f64::NAN),
         wipe_max: if p.retract_length > 0.0 { p.wipe } else { None },
+        wave: settings.wave.map(|w| {
+            let w_ext = settings.widths.external_perimeter;
+            FffWaveCheck {
+                supported_width: w.supported_width,
+                spacing: w.line_spacing,
+                line_width: w.line_width,
+                // Front 0 lies half a spacing past the supported width from the outline below,
+                // whose external wall centre line is half a wall width inside it (more at a
+                // corner): a full wall width allows for that.
+                seed_reach: w.supported_width + w.line_spacing / 2.0 + w_ext + WAVE_CHECK_TOLERANCE_MM,
+                end_margin: 2.0 * w.line_width,
+                tolerance: WAVE_CHECK_TOLERANCE_MM,
+            }
+        }),
     }
 }
+
+/// Geometry tolerance of the wave checks, millimetres: offset arc chords and loop
+/// simplification, with margin. Not machine data.
+pub const WAVE_CHECK_TOLERANCE_MM: f64 = 0.02;
 
 /// Absolute Z of the first XY approach: the user's `approach_height`, or first-layer
 /// height plus z-hop. Refused when neither is set, and when the height is below the first layer.

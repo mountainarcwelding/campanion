@@ -339,7 +339,7 @@ fn wave_pass(
                     if !plan.covered.is_empty() {
                         let grown = regions_of(&plan.covered)
                             .and_then(|c| grow_all(&c, keep + crate::region::SIMPLIFY_MM))
-                            .and_then(|g| Ok(intersect_all(&g, &[to_region(island)?])?));
+                            .and_then(|g| intersect_all(&g, &[to_region(island)?]));
                         match grown {
                             Ok(g) => held.extend(islands_of(&g)),
                             Err(_) => held.extend(plan.covered.iter().cloned()),

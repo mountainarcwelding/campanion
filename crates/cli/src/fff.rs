@@ -14,7 +14,7 @@ use std::process::ExitCode;
 
 use campanion_fff::{
     BridgeParams, Bridges, Brim, Cooling, FanPlan, GapFill, InfillPattern, OverhangSpeed, PrintParams, Seam, Skirt, SliceSettings, SliceWarning,
-    SlicedPrint, Speeds, Support, SupportPattern, SupportSpeeds, Temps, TopFill, Widths, build_program, verify_options,
+    SlicedPrint, Speeds, Support, SupportPattern, SupportSpeeds, Temps, TopFill, Wave, WaveParams, Widths, build_program, verify_options,
 };
 use campanion_ir::{Document, verify_fff};
 use campanion_post::{EMode, FffPost, FffSetup, builtin_fff, builtin_fff_ids, compare_fff, load_fff_post, post_fff, read_back_fff};
@@ -262,6 +262,7 @@ pub struct Process {
     pub support: Option<SupportSpeeds>,
     pub gap_fill_speed: Option<f64>,
     pub overhang_speeds: Vec<OverhangSpeed>,
+    pub wave: Option<WaveParams>,
 }
 
 /// A loaded FFF job.
@@ -304,6 +305,7 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
             "support",
             "gap_fill",
             "overhang_speeds",
+            "wave",
         ],
         p,
     );
@@ -555,6 +557,69 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
             support_speeds = Some(SupportSpeeds { support: speed, interface: interface_speed });
         }
     }
+    let mut wave = None;
+    let mut wave_params = None;
+    if let Some(wm) = k.obj(map, "wave", p, false) {
+        // Every key is required: a wave block with a missing value is refused.
+        let wp = "process.wave.";
+        let keys = [
+            "supported_width",
+            "line_spacing",
+            "line_width",
+            "outer_perimeters",
+            "perimeter_overlap",
+            "min_area",
+            "min_new_area",
+            "max_fronts",
+            "flow_mm3_per_mm",
+            "speed",
+            "travel_speed",
+            "fan_percent",
+            "nozzle_temp",
+        ];
+        k.allow(wm, &keys, wp);
+        let supported_width = k.num(wm, "supported_width", wp);
+        let line_spacing = k.num(wm, "line_spacing", wp);
+        let line_width = k.num(wm, "line_width", wp);
+        let outer_perimeters = k.whole(wm, "outer_perimeters", wp);
+        let perimeter_overlap = k.num(wm, "perimeter_overlap", wp);
+        let min_area = k.num(wm, "min_area", wp);
+        let min_new_area = k.num(wm, "min_new_area", wp);
+        let max_fronts = k.whole(wm, "max_fronts", wp);
+        let flow = k.num(wm, "flow_mm3_per_mm", wp);
+        let speed = k.num(wm, "speed", wp);
+        let travel_speed = k.num(wm, "travel_speed", wp);
+        let fan = k.num(wm, "fan_percent", wp);
+        let nozzle_temp = k.num(wm, "nozzle_temp", wp);
+        for (v, n) in [(flow, "process.wave.flow_mm3_per_mm"), (speed, "process.wave.speed"), (travel_speed, "process.wave.travel_speed")] {
+            positive(k, v, n);
+        }
+        if let Some(f) = fan
+            && !(f.is_finite() && (0.0..=100.0).contains(&f))
+        {
+            k.bad.push("process.wave.fan_percent must be between 0 and 100".into());
+        }
+        if let (
+            Some(supported_width),
+            Some(line_spacing),
+            Some(line_width),
+            Some(outer_perimeters),
+            Some(perimeter_overlap),
+            Some(min_area),
+            Some(min_new_area),
+            Some(max_fronts),
+        ) = (supported_width, line_spacing, line_width, outer_perimeters, perimeter_overlap, min_area, min_new_area, max_fronts)
+        {
+            let w = Wave { supported_width, line_spacing, line_width, outer_perimeters, perimeter_overlap, min_area, min_new_area, max_fronts };
+            if let Err(err) = w.validate() {
+                k.bad.push(format!("process.{err}"));
+            }
+            wave = Some(w);
+        }
+        if let (Some(flow_mm3_per_mm), Some(speed), Some(travel_speed), Some(fan), Some(nozzle_temp)) = (flow, speed, travel_speed, fan, nozzle_temp) {
+            wave_params = Some(WaveParams { flow_mm3_per_mm, speed, travel_speed, fan: fan / 100.0, nozzle_temp });
+        }
+    }
     let mut overhang_speeds = Vec::new();
     match map.get("overhang_speeds") {
         None | Some(Value::Null) => {}
@@ -614,7 +679,7 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
             gap_fill,
             support,
             measure_overhangs: !overhang_speeds.is_empty(),
-            wave: None,
+            wave,
         },
         speeds: Speeds {
             perimeter: speed[0],
@@ -635,6 +700,7 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
         support: support_speeds,
         gap_fill_speed,
         overhang_speeds,
+        wave: wave_params,
     })
 }
 
@@ -829,7 +895,7 @@ pub fn run_job(job: &FffJob, base: &Path, store: &ProfileStore) -> Result<FffOut
         overhang_speeds: job.process.overhang_speeds.clone(),
         support: job.process.support,
         gap_fill_speed: job.process.gap_fill_speed,
-        wave: None,
+        wave: job.process.wave,
         speeds: job.process.speeds,
         temps: Temps {
             nozzle: filament.nozzle_temp,
@@ -899,6 +965,18 @@ pub fn run_job(job: &FffJob, base: &Path, store: &ProfileStore) -> Result<FffOut
     text.push_str(&format!("retractions: {}\n", report.retractions));
     if let Some(b) = print.bounds_xy() {
         text.push_str(&format!("xy bounds: X {:.2}..{:.2}  Y {:.2}..{:.2}; height {:.2} mm\n", b[0], b[2], b[1], b[3], print.model_height));
+    }
+    if !print.waves.is_empty() {
+        let fronts: usize = print.waves.iter().map(|w| w.fronts).sum();
+        let over: f64 = print.waves.iter().map(|w| w.overhang_area).sum();
+        let covered: f64 = print.waves.iter().map(|w| w.covered_area).sum();
+        let layers: std::collections::BTreeSet<usize> = print.waves.iter().map(|w| w.layer).collect();
+        let pct = if over > 0.0 { covered / over * 100.0 } else { 0.0 };
+        text.push_str(&format!(
+            "wave overhangs: {} region(s) on {} layer(s), {fronts} fronts; {covered:.1} of {over:.1} mm² covered ({pct:.0}%)\n",
+            print.waves.len(),
+            layers.len()
+        ));
     }
     text.push_str(&format!("checks: passed; read-back matched {matched} moves ({})\n", post.id));
     Ok(FffOutput { print, document, gcode, report: text, warnings })

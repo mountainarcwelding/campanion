@@ -21,6 +21,8 @@
 //!   lowers to the first layer. A first XY travel below the approach height is refused.
 //! - After the last extrusion the program must lift Z without moving XY, using a user-supplied
 //!   height.
+//! - With wave checks, wave overhang fronts stay inside the overhang, keep their spacing, start
+//!   next to earlier material and print in order (see [`crate::FffWaveCheck`]).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -57,6 +59,8 @@ pub struct FffVerifyOptions {
     /// Features printed with a varying bead (gap fill): filament per millimetre may lie anywhere
     /// in `(min, max)`, given for layer 0 and for later layers. Overrides `flow` for the feature.
     pub flow_range: BTreeMap<PrintFeature, ((f64, f64), (f64, f64))>,
+    /// Wave overhang checks, when the job has wave overhangs.
+    pub wave: Option<crate::FffWaveCheck>,
 }
 
 /// One rule broken by an extruder program. `block` is the index within its toolpath.
@@ -98,6 +102,8 @@ pub enum FffIssue {
     FirstApproachTooLow { toolpath: usize, block: usize, z: f64, approach: f64 },
     /// The program extrudes and never lifts Z after the last extrusion.
     MissingEndLift,
+    /// A wave overhang rule is broken.
+    Wave(crate::WaveIssue),
 }
 
 impl fmt::Display for FffIssue {
@@ -151,6 +157,7 @@ impl fmt::Display for FffIssue {
                 write!(f, "toolpath {toolpath} block {block}: first XY travel is at Z {z:.3}, below the approach height {approach:.3}")
             }
             Self::MissingEndLift => write!(f, "the program has no Z lift after the last extrusion"),
+            Self::Wave(issue) => write!(f, "{issue}"),
         }
     }
 }
@@ -224,6 +231,9 @@ pub fn verify_fff(program: &Program, options: &FffVerifyOptions) -> FffReport {
     }
     if !positive(options.approach_height) {
         report.issues.push(bad("approach_height"));
+    }
+    if options.wave.is_some_and(|w| !w.is_valid()) {
+        report.issues.push(bad("wave"));
     }
     if !report.issues.is_empty() {
         return report;
@@ -450,6 +460,11 @@ pub fn verify_fff(program: &Program, options: &FffVerifyOptions) -> FffReport {
     if report.extrude_moves > 0 && !lifted_after_extrude {
         push(&mut report, FffIssue::MissingEndLift);
     }
+    if let Some(c) = &options.wave {
+        for issue in crate::fff_wave::check_waves(program, c) {
+            push(&mut report, FffIssue::Wave(issue));
+        }
+    }
     report
 }
 
@@ -492,6 +507,7 @@ mod tests {
             approach_height: APPROACH,
             wipe_max: None,
             flow_range: BTreeMap::new(),
+            wave: None,
         }
     }
     fn program(blocks: Vec<ClBlock>) -> Program {
