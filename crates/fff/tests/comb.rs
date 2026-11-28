@@ -63,7 +63,7 @@ fn a_travel_across_a_hole_goes_round_it_and_a_clear_one_stays_straight() {
 }
 
 #[test]
-fn a_travel_between_islands_or_from_outside_is_not_routed() {
+fn a_travel_between_islands_or_from_outside_with_nothing_in_the_way_stays_straight() {
     let a = Island { outer: square(0.0, 0.0, 5.0, 5.0), holes: vec![] };
     let b = Island { outer: square(10.0, 0.0, 15.0, 5.0), holes: vec![] };
     let comb = Comb::new(&[a, b], 0.45).expect("comb");
