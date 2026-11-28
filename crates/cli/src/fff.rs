@@ -576,6 +576,8 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
             "travel_speed",
             "fan_percent",
             "nozzle_temp",
+            "park_retract",
+            "park_lift",
         ];
         k.allow(wm, &keys, wp);
         let supported_width = k.num(wm, "supported_width", wp);
@@ -591,8 +593,20 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
         let travel_speed = k.num(wm, "travel_speed", wp);
         let fan = k.num(wm, "fan_percent", wp);
         let nozzle_temp = k.num(wm, "nozzle_temp", wp);
-        for (v, n) in [(flow, "process.wave.flow_mm3_per_mm"), (speed, "process.wave.speed"), (travel_speed, "process.wave.travel_speed")] {
+        let park_retract = k.num(wm, "park_retract", wp);
+        let park_lift = k.opt_num(wm, "park_lift", wp);
+        for (v, n) in [
+            (flow, "process.wave.flow_mm3_per_mm"),
+            (speed, "process.wave.speed"),
+            (travel_speed, "process.wave.travel_speed"),
+            (park_retract, "process.wave.park_retract"),
+        ] {
             positive(k, v, n);
+        }
+        if let Some(h) = park_lift
+            && !(h.is_finite() && h > 0.0)
+        {
+            k.bad.push("process.wave.park_lift must be positive when set".into());
         }
         if let Some(f) = fan
             && !(f.is_finite() && (0.0..=100.0).contains(&f))
@@ -616,9 +630,10 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
             }
             wave = Some(w);
         }
-        if let (Some(flow_mm3_per_mm), Some(speed), Some(travel_speed), Some(fan), Some(nozzle_temp)) = (flow, speed, travel_speed, fan, nozzle_temp)
+        if let (Some(flow_mm3_per_mm), Some(speed), Some(travel_speed), Some(fan), Some(nozzle_temp), Some(park_retract)) =
+            (flow, speed, travel_speed, fan, nozzle_temp, park_retract)
         {
-            wave_params = Some(WaveParams { flow_mm3_per_mm, speed, travel_speed, fan: fan / 100.0, nozzle_temp });
+            wave_params = Some(WaveParams { flow_mm3_per_mm, speed, travel_speed, fan: fan / 100.0, nozzle_temp, park_retract, park_lift });
         }
     }
     let mut overhang_speeds = Vec::new();

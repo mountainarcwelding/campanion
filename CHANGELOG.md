@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## 0.37.2 — 2026-11-28
+
+**NOT yet printed.** Wave temperature parks retract by a required user amount and stay
+retracted through the wait.
+
+### Fixed
+
+- `process.wave.park_retract` (mm of filament, required, no default) is retracted at the
+  filament's retract speed before the nozzle lifts for a wave temperature wait, held through
+  the `M109 R` wait, and recovered only after lowering, just before printing resumes. The
+  nozzle does not drop onto the part, recover, and retract again. A short travel at park
+  height after that wait is not flagged as a needless travel retract: the retract is held
+  for the wait.
+- Optional `process.wave.park_lift` (mm): when set, the nozzle lifts by this height instead
+  of z-hop while it waits. The job is still refused when neither `park_lift`, z-hop, nor
+  approach height would raise the nozzle.
+- Verify requires the filament to be retracted by at least `park_retract` and Z to be lifted
+  at each wave `M109 R`.
+
 ## 0.37.1 — 2026-11-28
 
 **NOT yet printed.** The wave nozzle temperature change now waits until the target is reached,

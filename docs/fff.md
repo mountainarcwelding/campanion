@@ -138,16 +138,22 @@ refused. When the checks fail, no G-code is written.
   - `max_fronts` (1 to 100000): most fronts per overhang
   - `flow_mm3_per_mm` (mm³ of plastic per mm of front, independent of layer height; times the
     filament's `flow_multiplier`), `speed`, `travel_speed` (between fronts), `fan_percent`,
-    `nozzle_temp` (°C; the nozzle parks — it lifts by `zhop`, or to `approach_height` when
-    z-hop is unset and that height is above the layer — then waits with `M109 R` until the
+    `nozzle_temp` (°C)
+  - `park_retract` (mm of filament; required): retracted at the filament's retract speed before
+    the nozzle lifts for a wave temperature wait, held through the `M109 R` wait, and recovered
+    only after lowering, just before printing resumes
+  - `park_lift` (mm, optional, more than 0 when set): how far above the layer to lift while
+    waiting. When unset, `zhop` is used; if that is also unset and `approach_height` is above
+    the layer, the nozzle parks at the approach height. The job is refused when none of those
+    would raise the nozzle.
+
+    The nozzle parks — retract by `park_retract`, then lift — and waits with `M109 R` until the
     temperature is reached, including cooling, at the start of each run of fronts, and parks
     and waits the same way to restore the normal temperature after. `M109 R` is used because
     Marlin waits for cooling only with the R form
     (<https://marlinfw.org/docs/gcode/M109.html>); Prusa-Firmware treats S and R the same and
     always waits for both cool-down and heat-up
-    (<https://prusa3d.github.io/Prusa-Firmware-Doc/Prusa-Firmware/group__GCodes.html>). The
-    job is refused when neither z-hop nor approach height would raise the nozzle above the
-    layer.)
+    (<https://prusa3d.github.io/Prusa-Firmware-Doc/Prusa-Firmware/group__GCodes.html>).
 
   How it works (clean room, from the published method; see [fdm-plan.md](fdm-plan.md)): on every
   layer above the first, each island's overhang is the area inside the kept walls minus the layer
@@ -284,8 +290,8 @@ on the first layer, and no per-front dwell or end-of-line retract. See [fdm-plan
 - The time estimate uses programmed feeds only, with no acceleration, so the real print is longer.
 - Wave overhangs have not been printed. Fronts print slowly by design (the published method used
   about 2 mm/s), so a wave layer can take many minutes; waiting for the (usually lower) wave
-  temperature, and for the restore after, holds the nozzle at park height for as long as the
-  firmware needs to reach the target. The kept walls are laid after the
+  temperature, and for the restore after, holds the nozzle at park height with the wave
+  `park_retract` held, for as long as the firmware needs to reach the target. The kept walls are laid after the
   fronts, against the wave's outer edge, and are themselves over air there. A front piece that
   would not touch the one before is left out, which can leave a gap; an overhang without a
   supported edge gets no waves (it is reported). Strict front order means the nozzle travels

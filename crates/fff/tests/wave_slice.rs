@@ -35,7 +35,7 @@ fn wave() -> Wave {
 }
 
 fn wave_params() -> WaveParams {
-    WaveParams { flow_mm3_per_mm: 0.15, speed: 2.0, travel_speed: 30.0, fan: 1.0, nozzle_temp: 205.0 }
+    WaveParams { flow_mm3_per_mm: 0.15, speed: 2.0, travel_speed: 30.0, fan: 1.0, nozzle_temp: 205.0, park_retract: 1.0, park_lift: None }
 }
 
 fn sliced(tris: Vec<Triangle>, w: Option<Wave>, sp: Option<Support>) -> (SlicedPrint, SliceSettings) {
@@ -160,6 +160,45 @@ fn the_program_uses_the_wave_values_and_restores_the_normal_ones() {
         }
     }
     assert!(saw_set, "parked reach-wait");
+}
+
+#[test]
+fn park_lift_raises_by_that_height_instead_of_zhop() {
+    let (print, _) = sliced(ledge(), Some(wave()), None);
+    let mut p = with_wave();
+    if let Some(w) = p.wave.as_mut() {
+        w.park_lift = Some(0.6);
+    }
+    let program = build_program(&print, &p, None).expect("program");
+    let mut z = 0.0;
+    let mut layer_z = 0.0;
+    let mut in_wave = false;
+    let mut saw = false;
+    for b in program.toolpaths().iter().flat_map(|t| t.blocks()) {
+        match b {
+            ClBlock::Event(Event::Layer { z: next, .. }) => layer_z = *next,
+            ClBlock::Event(Event::Comment { text }) if text == WAVE_START => in_wave = true,
+            ClBlock::Event(Event::Heater { heater: Heater::Nozzle, wait: true, reach: true, .. }) if in_wave && !saw => {
+                assert!((z - (layer_z + 0.6)).abs() < 1e-9, "wait at park_lift Z {z}, want {}", layer_z + 0.6);
+                saw = true;
+            }
+            ClBlock::Motion(campanion_ir::ClMotion::Rapid { to, .. } | campanion_ir::ClMotion::Linear { to, .. }) => {
+                z = to.tip().z();
+            }
+            _ => {}
+        }
+    }
+    assert!(saw);
+}
+
+#[test]
+fn a_wave_job_is_refused_when_park_retract_is_missing_or_not_positive() {
+    let (print, _) = sliced(ledge(), Some(wave()), None);
+    let mut p = with_wave();
+    p.wave.as_mut().unwrap().park_retract = 0.0;
+    let err = build_program(&print, &p, None).expect_err("must refuse");
+    let msg = err.to_string();
+    assert!(msg.contains("park_retract"), "{msg}");
 }
 
 #[test]

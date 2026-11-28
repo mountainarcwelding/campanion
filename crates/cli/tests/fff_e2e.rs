@@ -661,7 +661,7 @@ fn v036_options_refuse_missing_or_bad_values() {
 fn wave_block() -> Value {
     json!({"supported_width": 0.2, "line_spacing": 0.35, "line_width": 0.45, "outer_perimeters": 1, "perimeter_overlap": 0.05,
            "min_area": 1.0, "min_new_area": 0.05, "max_fronts": 400, "flow_mm3_per_mm": 0.15, "speed": 2, "travel_speed": 30,
-           "fan_percent": 100, "nozzle_temp": 205})
+           "fan_percent": 100, "nozzle_temp": 205, "park_retract": 1.0, "park_lift": 0.6})
 }
 
 /// A small ledge: a 6 x 6 x 0.6 mm post under a 9 x 6 x 0.4 mm slab (3 mm overhang).
@@ -694,7 +694,15 @@ fn a_wave_ledge_matches_golden() {
     // Park (a Z lift) comes after START and before the wait, with no extrusion in between.
     let head = &gcode[start..start + wait];
     assert!(head.contains("G0 Z"), "lift to park before waiting");
+    assert!(head.contains("G1 E"), "park_retract before the lift and wait");
     assert!(!head.contains("\nG1 X") && !head.contains("\nG1 Y"), "no XY extrusion before the wait: {head}");
+    // Stay retracted through the wait: no recover between M109 R205 and the following Z lift or XY travel.
+    let after_wait = &gcode[start + wait + "M109 R205\n".len()..start + first_front];
+    let recover_before_travel = after_wait.split("G0 ").next().unwrap_or(after_wait);
+    assert!(
+        !recover_before_travel.contains("G1 E") || recover_before_travel.trim().is_empty(),
+        "must not recover before travelling at park Z: {after_wait}"
+    );
     let restore = gcode[start..].find("M109 R210\n").expect("restored temperature wait (M109 R)");
     let end = gcode[start..].find("; WAVE_OVERHANG_END\n").expect("end comment");
     assert!(first_front < restore && restore < end, "restore wait after the fronts and before the end comment");
@@ -733,6 +741,7 @@ fn wave_options_refuse_missing_or_bad_values() {
         "travel_speed",
         "fan_percent",
         "nozzle_temp",
+        "park_retract",
     ];
     for key in keys {
         let job = wave_job(&format!("f3-wave-no-{key}"), |j| {
@@ -748,6 +757,8 @@ fn wave_options_refuse_missing_or_bad_values() {
         ("f3-wave-speed", Box::new(|j| j["process"]["wave"]["speed"] = json!(0)), "process.wave.speed"),
         ("f3-wave-fronts", Box::new(|j| j["process"]["wave"]["max_fronts"] = json!(0)), "max_fronts"),
         ("f3-wave-unknown", Box::new(|j| j["process"]["wave"]["arc_mode"] = json!(true)), "arc_mode"),
+        ("f3-wave-park-retract", Box::new(|j| j["process"]["wave"]["park_retract"] = json!(0)), "process.wave.park_retract"),
+        ("f3-wave-park-lift", Box::new(|j| j["process"]["wave"]["park_lift"] = json!(0)), "process.wave.park_lift"),
     ];
     for (name, edit, needle) in bad {
         let job = wave_job(name, edit);

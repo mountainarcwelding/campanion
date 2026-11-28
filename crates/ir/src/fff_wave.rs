@@ -14,10 +14,11 @@
 //! - **Order**: within a layer, a region's front indices never go down, and front `K ≥ 1`
 //!   only prints after front `K − 1` of its region; every wave extrusion follows a front comment.
 //! - **Temperature wait**: when the wave nozzle temperature differs from the normal one, each
-//!   run of fronts must park (lift by the user's z-hop, or to the user's approach height when
-//!   that is above the layer and z-hop is unset) and wait until the wave temperature is reached
-//!   (`wait` and `reach`, posted as `M109 R`) before the first front, and park and wait the same
-//!   way to restore the normal temperature after the last front. The R form is used because
+//!   run of fronts must park (retract by `park_retract`, then lift by the user's `park_lift`,
+//!   or z-hop, or to the user's approach height when that is above the layer and neither lift
+//!   is set) and wait until the wave temperature is reached (`wait` and `reach`, posted as
+//!   `M109 R`) before the first front, and park and wait the same way to restore the normal
+//!   temperature after the last front. The filament stays retracted through the wait. The R form is used because
 //!   Marlin's `M109 S` waits only when heating
 //!   (<https://marlinfw.org/docs/gcode/M109.html>); Prusa-Firmware treats S and R the same and
 //!   always waits for both cool-down and heat-up
@@ -66,19 +67,29 @@ pub struct FffWaveTemp {
     pub wave: f64,
     /// Normal nozzle temperature to restore, degrees Celsius.
     pub restore: f64,
-    /// User z-hop, millimetres, when set.
+    /// User z-hop, millimetres, when set. Used to park when `park_lift` is unset.
     pub zhop: Option<f64>,
-    /// User approach height, millimetres. Used to park only when `zhop` is unset and this
-    /// height is above the layer.
+    /// User approach height, millimetres. Used to park only when `park_lift` and `zhop` are
+    /// unset and this height is above the layer.
     pub approach_height: f64,
+    /// Filament millimetres that must be retracted before the wait, and held until after
+    /// lowering.
+    pub park_retract: f64,
+    /// Optional extra lift above the layer, millimetres. When set, this is used instead of z-hop.
+    pub park_lift: Option<f64>,
 }
 
 /// Park Z while the nozzle waits for a wave temperature change: the layer plus the user's
-/// z-hop, or the user's approach height when z-hop is unset and that height is above the
-/// layer. `None` when neither would raise the nozzle (the job must be refused rather than
-/// invent a lift).
-pub fn wave_park_z(layer_z: f64, zhop: Option<f64>, approach_height: f64) -> Option<f64> {
-    if let Some(h) = zhop {
+/// `park_lift`, or z-hop when that is unset, or the user's approach height when neither lift
+/// is set and that height is above the layer. `None` when nothing would raise the nozzle
+/// (the job must be refused rather than invent a lift).
+pub fn wave_park_z(layer_z: f64, park_lift: Option<f64>, zhop: Option<f64>, approach_height: f64) -> Option<f64> {
+    let hop = match park_lift {
+        Some(h) if h.is_finite() && h > 0.0 => Some(h),
+        Some(_) => return None,
+        None => zhop,
+    };
+    if let Some(h) = hop {
         if h.is_finite() && h > 0.0 {
             let z = layer_z + h;
             return z.is_finite().then_some(z);
@@ -96,7 +107,13 @@ impl FffWaveCheck {
             None => true,
             Some(t) => {
                 let temp = |v: f64| v.is_finite() && (0.0..=1000.0).contains(&v);
-                temp(t.wave) && temp(t.restore) && t.approach_height.is_finite() && t.zhop.is_none_or(|h| h.is_finite() && h > 0.0)
+                temp(t.wave)
+                    && temp(t.restore)
+                    && t.approach_height.is_finite()
+                    && t.zhop.is_none_or(|h| h.is_finite() && h > 0.0)
+                    && t.park_retract.is_finite()
+                    && t.park_retract > 0.0
+                    && t.park_lift.is_none_or(|h| h.is_finite() && h > 0.0)
             }
         };
         nonneg(self.supported_width)
@@ -127,6 +144,8 @@ pub enum WaveIssue {
     TempNoWait { layer: u32, restore: bool },
     /// A wave temperature wait happened at a Z that was not parked above the layer.
     TempUnparked { layer: u32, z: f64, min_z: f64, restore: bool },
+    /// A wave temperature wait happened without the filament retracted by `park_retract`.
+    TempNotRetracted { layer: u32, retracted: f64, need: f64, restore: bool },
 }
 
 impl std::fmt::Display for WaveIssue {
@@ -158,7 +177,14 @@ impl std::fmt::Display for WaveIssue {
                 let which = if *restore { "restored" } else { "wave" };
                 write!(
                     f,
-                    "layer {layer}: the {which} temperature wait is at Z {z:.3} mm; the nozzle must first lift to at least {min_z:.3} mm (z-hop or approach height)"
+                    "layer {layer}: the {which} temperature wait is at Z {z:.3} mm; the nozzle must first lift to at least {min_z:.3} mm (park_lift, z-hop or approach height)"
+                )
+            }
+            Self::TempNotRetracted { layer, retracted, need, restore } => {
+                let which = if *restore { "restored" } else { "wave" };
+                write!(
+                    f,
+                    "layer {layer}: the {which} temperature wait has {retracted:.3} mm retracted; at least {need:.3} mm (park_retract) is required before the wait"
                 )
             }
         }
@@ -269,7 +295,8 @@ pub(crate) fn check_waves(program: &Program, c: &FffWaveCheck) -> Vec<WaveIssue>
     let mut layer_z = 0.0_f64;
     let mut layer_i = 0_u32;
     let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
-    let park_min = |layer_z: f64, t: &FffWaveTemp| wave_park_z(layer_z, t.zhop, t.approach_height);
+    let mut retracted = 0.0_f64;
+    let park_min = |layer_z: f64, t: &FffWaveTemp| wave_park_z(layer_z, t.park_lift, t.zhop, t.approach_height);
     let parked = |z: Option<f64>, min_z: f64| z.is_some_and(|z| z + 1e-6 >= min_z);
     let flag_no_wait = |issues: &mut Vec<WaveIssue>, layer: u32, restore: bool| {
         if !issues.iter().any(|i| matches!(i, WaveIssue::TempNoWait { layer: l, restore: r } if *l == layer && *r == restore)) {
@@ -316,24 +343,42 @@ pub(crate) fn check_waves(program: &Program, c: &FffWaveCheck) -> Vec<WaveIssue>
                     && in_wave_block
                 {
                     if *wait && *reach && close(*celsius, t.wave) && !had_wave_extrusion {
-                        match park_min(layer_z, &t) {
-                            Some(min_z) if parked(z, min_z) => saw_set = true,
+                        let z_ok = match park_min(layer_z, &t) {
+                            Some(min_z) if parked(z, min_z) => true,
                             Some(min_z) => {
-                                temp_issues.push(WaveIssue::TempUnparked { layer: layer_i, z: z.unwrap_or(layer_z), min_z, restore: false })
+                                temp_issues.push(WaveIssue::TempUnparked { layer: layer_i, z: z.unwrap_or(layer_z), min_z, restore: false });
+                                false
                             }
                             None => {
-                                temp_issues.push(WaveIssue::TempUnparked { layer: layer_i, z: z.unwrap_or(layer_z), min_z: layer_z, restore: false })
+                                temp_issues.push(WaveIssue::TempUnparked { layer: layer_i, z: z.unwrap_or(layer_z), min_z: layer_z, restore: false });
+                                false
                             }
+                        };
+                        let r_ok = retracted + 1e-9 >= t.park_retract;
+                        if !r_ok {
+                            temp_issues.push(WaveIssue::TempNotRetracted { layer: layer_i, retracted, need: t.park_retract, restore: false });
+                        }
+                        if z_ok && r_ok {
+                            saw_set = true;
                         }
                     } else if *wait && *reach && close(*celsius, t.restore) && had_wave_extrusion {
-                        match park_min(layer_z, &t) {
-                            Some(min_z) if parked(z, min_z) => saw_restore = true,
+                        let z_ok = match park_min(layer_z, &t) {
+                            Some(min_z) if parked(z, min_z) => true,
                             Some(min_z) => {
-                                temp_issues.push(WaveIssue::TempUnparked { layer: layer_i, z: z.unwrap_or(layer_z), min_z, restore: true })
+                                temp_issues.push(WaveIssue::TempUnparked { layer: layer_i, z: z.unwrap_or(layer_z), min_z, restore: true });
+                                false
                             }
                             None => {
-                                temp_issues.push(WaveIssue::TempUnparked { layer: layer_i, z: z.unwrap_or(layer_z), min_z: layer_z, restore: true })
+                                temp_issues.push(WaveIssue::TempUnparked { layer: layer_i, z: z.unwrap_or(layer_z), min_z: layer_z, restore: true });
+                                false
                             }
+                        };
+                        let r_ok = retracted + 1e-9 >= t.park_retract;
+                        if !r_ok {
+                            temp_issues.push(WaveIssue::TempNotRetracted { layer: layer_i, retracted, need: t.park_retract, restore: true });
+                        }
+                        if z_ok && r_ok {
+                            saw_restore = true;
                         }
                     }
                 }
@@ -367,6 +412,13 @@ pub(crate) fn check_waves(program: &Program, c: &FffWaveCheck) -> Vec<WaveIssue>
                 pos = Some(q);
                 let Some(a) = from else { continue };
                 let moved = seg_dist(q, a, a) > 1e-9;
+                if let Some(e) = extrude {
+                    if e < 0.0 {
+                        retracted += -e;
+                    } else if e > 0.0 && !moved {
+                        retracted = (retracted - e).max(0.0);
+                    }
+                }
                 let extruding = extrude.is_some_and(|e| e > 0.0) && moved;
                 if !extruding {
                     if moved {
@@ -501,7 +553,8 @@ mod tests {
     // Example geometry for tests only (not machine data).
     const CHECK: FffWaveCheck =
         FffWaveCheck { supported_width: 0.2, spacing: 0.5, line_width: 0.5, seed_reach: 1.5, end_margin: 1.0, tolerance: 0.02, temp: None };
-    const TEMP: FffWaveTemp = FffWaveTemp { wave: 205.0, restore: 210.0, zhop: Some(0.2), approach_height: 5.0 };
+    const TEMP: FffWaveTemp = FffWaveTemp { wave: 205.0, restore: 210.0, zhop: Some(0.2), approach_height: 5.0, park_retract: 1.0, park_lift: None };
+    const PARK_RETRACT: f64 = 1.0;
     fn check_temp() -> FffWaveCheck {
         FffWaveCheck { temp: Some(TEMP), ..CHECK }
     }
@@ -523,6 +576,7 @@ mod tests {
             print(0.25, 10.0, 0.2),
             ev(Event::Layer { index: 1, z: 0.4 }),
             start(),
+            retract(0.25, 10.0, 0.2, -PARK_RETRACT),
             rapid(0.25, 10.0, 0.6),
             heater(205.0, true, true),
             ev(Event::Feature { feature: PrintFeature::WaveOverhang }),
@@ -532,10 +586,15 @@ mod tests {
             b.push(front(0, *k));
             b.push(print(*x, 10.0, 0.4));
         }
-        b.push(rapid(x(fronts.last().map(|f| f.0).unwrap_or(0)), 10.0, 0.6));
+        let last_x = x(fronts.last().map(|f| f.0).unwrap_or(0));
+        b.push(retract(last_x, 10.0, 0.4, -PARK_RETRACT));
+        b.push(rapid(last_x, 10.0, 0.6));
         b.push(heater(210.0, true, true));
         b.push(end());
         b
+    }
+    fn retract(x: f64, y: f64, z: f64, e: f64) -> ClBlock {
+        ClBlock::Motion(ClMotion::Linear { to: pose(x, y, z), feed: 2100.0, role: MoveRole::Retract, power: None, extrude_mm: Some(e) })
     }
 
     fn pose(x: f64, y: f64, z: f64) -> Pose {
@@ -696,10 +755,22 @@ mod tests {
     }
 
     #[test]
-    fn wave_park_z_uses_zhop_or_approach_and_refuses_when_neither_would_raise() {
-        assert!((wave_park_z(0.8, Some(0.2), 5.0).expect("hop") - 1.0).abs() < 1e-12);
-        assert!((wave_park_z(0.8, None, 5.0).expect("approach") - 5.0).abs() < 1e-12);
-        assert!(wave_park_z(7.0, None, 5.0).is_none(), "cannot park down to approach");
-        assert!(wave_park_z(0.8, Some(0.0), 5.0).is_none(), "zhop must be a positive user value");
+    fn wave_park_z_uses_park_lift_or_zhop_or_approach_and_refuses_when_none_would_raise() {
+        assert!((wave_park_z(0.8, Some(0.6), Some(0.2), 5.0).expect("park_lift") - 1.4).abs() < 1e-12);
+        assert!((wave_park_z(0.8, None, Some(0.2), 5.0).expect("hop") - 1.0).abs() < 1e-12);
+        assert!((wave_park_z(0.8, None, None, 5.0).expect("approach") - 5.0).abs() < 1e-12);
+        assert!(wave_park_z(7.0, None, None, 5.0).is_none(), "cannot park down to approach");
+        assert!(wave_park_z(0.8, Some(0.0), Some(0.2), 5.0).is_none(), "park_lift must be a positive user value");
+        assert!(wave_park_z(0.8, None, Some(0.0), 5.0).is_none(), "zhop must be a positive user value");
+    }
+
+    #[test]
+    fn a_reach_wait_without_park_retract_is_flagged() {
+        let fronts: Vec<(u32, f64, f64)> = (0..5).map(|k| (k, x(k), 0.0)).collect();
+        let mut b = parked(&fronts);
+        b.retain(|blk| !matches!(blk, ClBlock::Motion(ClMotion::Linear { extrude_mm: Some(e), .. }) if *e < 0.0));
+        let issues = check_waves(&program(b), &check_temp());
+        assert!(issues.iter().any(|i| matches!(i, WaveIssue::TempNotRetracted { restore: false, .. })), "{issues:?}");
+        assert!(issues.iter().any(|i| matches!(i, WaveIssue::TempNotRetracted { restore: true, .. })), "{issues:?}");
     }
 }
