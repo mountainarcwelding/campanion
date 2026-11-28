@@ -25,6 +25,7 @@ use campanion_ir::{
     ClBlock, ClMotion, ClPath, CompensationMode, Event, Feeds, FffVerifyOptions, Heater, MoveRole, Pose, PrintFeature, Program, Vec3,
 };
 
+use crate::comb::Comb;
 use crate::error::{FffError, Result, invalid};
 use crate::plan::{PathKind, PrintPath, SlicedPrint};
 use crate::poly::{self, P2};
@@ -304,8 +305,9 @@ impl Builder<'_> {
         Ok(())
     }
 
-    /// Travel to `to` at layer height `z`.
-    fn travel(&mut self, to: P2, z: f64) -> Result<()> {
+    /// Travel to `to` at layer height `z`, routed inside the part through `comb` when both ends
+    /// are in one region.
+    fn travel(&mut self, to: P2, z: f64, comb: &Comb) -> Result<()> {
         let p = self.p;
         if self.pos.iter().any(Option::is_none) {
             // Start Z is unknown after the user's start G-code. Raise to the
@@ -316,7 +318,12 @@ impl Builder<'_> {
             return self.rapid([to[0], to[1], z], p.speeds.z, false, true);
         }
         let cur = self.tip()?;
-        let d = poly::dist([cur[0], cur[1]], to);
+        let from = [cur[0], cur[1]];
+        let via = comb.route(from, to).unwrap_or_default();
+        let mut route = vec![from];
+        route.extend(via.iter().copied());
+        route.push(to);
+        let d = poly::path_length(&route, false);
         let retract = d > p.retract_min_travel && p.retract_length > 0.0;
         if retract {
             self.filament(-p.retract_length, MoveRole::Retract)?;
@@ -324,7 +331,9 @@ impl Builder<'_> {
         let hop = if retract { p.zhop.unwrap_or(0.0) } else { 0.0 };
         let travel_z = z.max(cur[2]) + hop;
         self.rapid([cur[0], cur[1], travel_z], p.speeds.z, false, true)?;
-        self.rapid([to[0], to[1], travel_z], p.speeds.travel, true, false)?;
+        for q in via.iter().chain(std::iter::once(&to)) {
+            self.rapid([q[0], q[1], travel_z], p.speeds.travel, true, false)?;
+        }
         self.rapid([to[0], to[1], z], p.speeds.z, false, true)?;
         if retract {
             self.filament(p.retract_length, MoveRole::Plunge)?;
@@ -332,9 +341,9 @@ impl Builder<'_> {
         Ok(())
     }
 
-    fn path(&mut self, path: &PrintPath, z: f64, h: f64, feed_mm_s: f64) -> Result<()> {
+    fn path(&mut self, path: &PrintPath, z: f64, h: f64, feed_mm_s: f64, comb: &Comb) -> Result<()> {
         let Some(first) = path.points.first().copied() else { return Ok(()) };
-        self.travel(first, z)?;
+        self.travel(first, z, comb)?;
         if self.feature != Some(path.kind) {
             self.event(Event::Feature { feature: feature_of(path.kind) });
             self.feature = Some(path.kind);
@@ -426,7 +435,7 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
             if let Some(c) = p.cooling {
                 feed = feed.max(c.min_speed.min(base));
             }
-            b.path(path, layer.z, h, feed)?;
+            b.path(path, layer.z, h, feed, &layer.comb)?;
         }
     }
     let last = b.tip().map_err(|_| invalid("nothing to print: the slice has no paths"))?;

@@ -74,6 +74,8 @@ pub struct PrintLayer {
     pub height: f64,
     /// Paths in print order.
     pub paths: Vec<PrintPath>,
+    /// Travel routing regions: the inside of each island's external perimeter centre line.
+    pub comb: crate::comb::Comb,
 }
 
 /// Something the user should know about the slice. None of these stops the slice.
@@ -183,7 +185,16 @@ pub fn slice(mesh: &Mesh, settings: &SliceSettings, shift_xy: [f64; 2]) -> Resul
             }
         }
         order_parts(parts, index, &mut cursor, &mut last_seam, settings.seam, &mut paths);
-        layers.push(PrintLayer { index, z: top, height: h, paths });
+        let w_ext = crate::program::width_of(PathKind::ExternalPerimeter, index, settings);
+        let mut regions = Vec::new();
+        for island in islands {
+            // An island too thin to offset has no inside to route through; travels near it stay straight.
+            if let Ok(offs) = offset_island(island, w_ext / 2.0) {
+                regions.extend(offs);
+            }
+        }
+        let comb = crate::comb::Comb::new(&regions, w_ext / 2.0).unwrap_or_default();
+        layers.push(PrintLayer { index, z: top, height: h, paths, comb });
     }
     Ok(SlicedPrint { layers, warnings, model_height })
 }
