@@ -751,7 +751,7 @@ fn fff_program() -> Program {
     use crate::{ClBlock, ClMotion, ClPath, CompensationMode, Event, Heater, MoveRole, Pose, PrintFeature};
     let pose = |x: f64, y: f64, z: f64| Pose::new(Vec3::new(x, y, z).expect("tip"), Vec3::new(0.0, 0.0, 1.0).expect("axis")).expect("pose");
     let blocks = vec![
-        ClBlock::Event(Event::Heater { heater: Heater::Nozzle, celsius: 200.0, wait: true }),
+        ClBlock::Event(Event::Heater { heater: Heater::Nozzle, celsius: 200.0, wait: true, reach: false }),
         ClBlock::Event(Event::Fan { fraction: 0.5 }),
         ClBlock::Event(Event::Layer { index: 0, z: 0.2 }),
         ClBlock::Event(Event::Feature { feature: PrintFeature::ExternalPerimeter }),
@@ -800,7 +800,10 @@ fn extrude_length_must_be_finite_and_mill_programs_keep_their_tag() {
 #[test]
 fn heater_and_fan_ranges_are_checked() {
     use crate::{Event, Heater};
-    assert!(Event::Heater { heater: Heater::Bed, celsius: -1.0, wait: false }.check().is_err());
+    assert!(Event::Heater { heater: Heater::Bed, celsius: -1.0, wait: false, reach: false }.check().is_err());
+    assert!(Event::Heater { heater: Heater::Nozzle, celsius: 205.0, wait: false, reach: true }.check().is_err());
+    assert!(Event::Heater { heater: Heater::Bed, celsius: 60.0, wait: true, reach: true }.check().is_err());
+    assert!(Event::Heater { heater: Heater::Nozzle, celsius: 205.0, wait: true, reach: true }.check().is_ok());
     assert!(Event::Fan { fraction: 1.5 }.check().is_err());
     assert!(Event::Fan { fraction: 1.0 }.check().is_ok());
     assert!(Event::Layer { index: 3, z: f64::INFINITY }.check().is_err());

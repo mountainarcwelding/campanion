@@ -259,7 +259,7 @@ pub fn verify_fff(program: &Program, options: &FffVerifyOptions) -> FffReport {
         for (block, item) in path.blocks().iter().enumerate() {
             match item {
                 ClBlock::Event(event) => match event {
-                    Event::Heater { heater: Heater::Nozzle, celsius, wait } => {
+                    Event::Heater { heater: Heater::Nozzle, celsius, wait, .. } => {
                         if *celsius <= 0.0 {
                             heated = false;
                         } else if *wait {
@@ -525,7 +525,7 @@ mod tests {
     }
     fn heat() -> Vec<ClBlock> {
         vec![
-            ev(Event::Heater { heater: Heater::Nozzle, celsius: 200.0, wait: true }),
+            ev(Event::Heater { heater: Heater::Nozzle, celsius: 200.0, wait: true, reach: false }),
             ev(Event::Layer { index: 0, z: 0.2 }),
             ev(Event::Feature { feature: PrintFeature::Perimeter }),
         ]
@@ -597,7 +597,7 @@ mod tests {
         let report = verify_fff(&program(blocks), &options());
         assert!(matches!(report.issues.as_slice(), [FffIssue::ExtrusionMismatch { .. }]));
 
-        let mut blocks = vec![ev(Event::Heater { heater: Heater::Nozzle, celsius: 200.0, wait: true })];
+        let mut blocks = vec![ev(Event::Heater { heater: Heater::Nozzle, celsius: 200.0, wait: true, reach: false })];
         blocks.extend(first_approach(1.0, 1.0, 0.2));
         blocks.extend([print(2.0, 1.0, 0.2, FLOW), filament(2.0, 1.0, 0.2, -0.8), end_lift(2.0, 1.0)]);
         let report = verify_fff(&program(blocks), &options());

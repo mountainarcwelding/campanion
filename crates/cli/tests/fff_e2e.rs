@@ -686,8 +686,20 @@ fn a_wave_ledge_matches_golden() {
     assert!(stdout.contains("wave overhangs: 1 region(s) on 1 layer(s)"), "{stdout}");
     let gcode = std::fs::read_to_string(&out_path).unwrap();
     assert!(gcode.contains(";FEATURE wave_overhang\n"));
-    assert!(gcode.contains("; WAVE_OVERHANG_START\nM104 S205\n"), "wave temperature without waiting");
-    assert!(gcode.contains("M104 S210\n; WAVE_OVERHANG_END\n"), "normal temperature restored");
+    assert!(gcode.contains("; WAVE_OVERHANG_START\n"), "start comment");
+    let start = gcode.find("; WAVE_OVERHANG_START\n").expect("start");
+    let wait = gcode[start..].find("M109 R205\n").expect("wave temperature wait (M109 R)");
+    let first_front = gcode[start..].find("; WAVE_FRONT").expect("first front");
+    assert!(wait < first_front, "the wait must finish before the first front");
+    // Park (a Z lift) comes after START and before the wait, with no extrusion in between.
+    let head = &gcode[start..start + wait];
+    assert!(head.contains("G0 Z"), "lift to park before waiting");
+    assert!(!head.contains("\nG1 X") && !head.contains("\nG1 Y"), "no XY extrusion before the wait: {head}");
+    let restore = gcode[start..].find("M109 R210\n").expect("restored temperature wait (M109 R)");
+    let end = gcode[start..].find("; WAVE_OVERHANG_END\n").expect("end comment");
+    assert!(first_front < restore && restore < end, "restore wait after the fronts and before the end comment");
+    let before_restore = &gcode[start + first_front..start + restore];
+    assert!(before_restore.rfind("G0 Z").is_some(), "lift to park before the restore wait");
     assert!(gcode.contains("; WAVE_FRONT region=0 index=0\n"));
     check_golden("fff_wave_ledge.marlin_fff.gcode", &gcode);
 }

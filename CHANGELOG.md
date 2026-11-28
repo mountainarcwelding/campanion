@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## 0.37.1 — 2026-11-28
+
+**NOT yet printed.** The wave nozzle temperature change now waits until the target is reached,
+including cooling, and parks first.
+
+### Fixed
+
+- The change to the wave nozzle temperature, and the restore after, wait with `M109 R` until the
+  temperature is reached. Marlin waits for cooling only with the R form
+  (<https://marlinfw.org/docs/gcode/M109.html>); Prusa-Firmware treats S and R the same and always
+  waits for both cool-down and heat-up
+  (<https://prusa3d.github.io/Prusa-Firmware-Doc/Prusa-Firmware/group__GCodes.html>). `M104` (no
+  wait) and `M109 S` (Marlin waits only when heating) are not used for this change.
+- The nozzle parks before it waits: it lifts by the user's z-hop, or to the user's approach
+  height when z-hop is unset and that height is above the layer. The job is refused when neither
+  would raise the nozzle. If retraction is in use, the filament is retracted for the wait and
+  recovered after lowering.
+- Verify requires the parked reach-wait before the first front and before later moves after the
+  run. The IR heater event gains `reach` (schema `campanion-ir/3`).
+
 ## 0.37.0 — 2026-11-28
 
 **NOT yet printed.** FDM milestone F3 (`docs/fdm-plan.md`): wave overhangs, written clean room

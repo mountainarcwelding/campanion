@@ -38,10 +38,10 @@ fn ev(e: Event) -> ClBlock {
 /// A two-layer 10 mm square with one retracted travel. Example values for tests only.
 fn square_program() -> Program {
     let mut b = vec![
-        ev(Event::Heater { heater: Heater::Bed, celsius: 60.0, wait: false }),
-        ev(Event::Heater { heater: Heater::Nozzle, celsius: 215.0, wait: false }),
-        ev(Event::Heater { heater: Heater::Bed, celsius: 60.0, wait: true }),
-        ev(Event::Heater { heater: Heater::Nozzle, celsius: 215.0, wait: true }),
+        ev(Event::Heater { heater: Heater::Bed, celsius: 60.0, wait: false, reach: false }),
+        ev(Event::Heater { heater: Heater::Nozzle, celsius: 215.0, wait: false, reach: false }),
+        ev(Event::Heater { heater: Heater::Bed, celsius: 60.0, wait: true, reach: false }),
+        ev(Event::Heater { heater: Heater::Nozzle, celsius: 215.0, wait: true, reach: false }),
         ev(Event::Fan { fraction: 0.0 }),
     ];
     let per = 0.0332;
@@ -78,8 +78,8 @@ fn square_program() -> Program {
     b.push(line(19.5, 19.5, 0.4, -0.8, MoveRole::Retract));
     b.push(rapid_at(19.5, 19.5, 5.0, 600.0));
     b.push(ev(Event::Fan { fraction: 0.0 }));
-    b.push(ev(Event::Heater { heater: Heater::Nozzle, celsius: 0.0, wait: false }));
-    b.push(ev(Event::Heater { heater: Heater::Bed, celsius: 0.0, wait: false }));
+    b.push(ev(Event::Heater { heater: Heater::Nozzle, celsius: 0.0, wait: false, reach: false }));
+    b.push(ev(Event::Heater { heater: Heater::Bed, celsius: 0.0, wait: false, reach: false }));
     let feeds = Feeds::try_new(1200.0, None, None, None, None).expect("feeds");
     let path = ClPath::try_new(Some("square".into()), None, CompensationMode::Off, feeds, None, Vec::new(), b).expect("path");
     Program::try_new(Some("square".into()), Vec::new(), None, vec![path], Vec::new(), Vec::new(), None).expect("program")
@@ -165,7 +165,7 @@ fn a_mill_program_is_refused_by_fff_posts_and_an_fff_program_by_mill_posts() {
 fn arcs_are_refused() {
     let feeds = Feeds::try_new(600.0, None, None, None, None).expect("feeds");
     let blocks = vec![
-        ev(Event::Heater { heater: Heater::Nozzle, celsius: 215.0, wait: true }),
+        ev(Event::Heater { heater: Heater::Nozzle, celsius: 215.0, wait: true, reach: false }),
         rapid(0.0, 0.0, 0.2),
         line(1.0, 0.0, 0.2, 0.1, MoveRole::Cut),
         ClBlock::Motion(ClMotion::Arc {
@@ -187,7 +187,7 @@ fn arcs_are_refused() {
 /// Z raise, XY travel, Z down from an unknown start, then a short extrusion and an end lift.
 fn approach_program() -> Program {
     let b = vec![
-        ev(Event::Heater { heater: Heater::Nozzle, celsius: 215.0, wait: true }),
+        ev(Event::Heater { heater: Heater::Nozzle, celsius: 215.0, wait: true, reach: false }),
         ev(Event::Layer { index: 0, z: 0.2 }),
         ev(Event::Feature { feature: PrintFeature::ExternalPerimeter }),
         ClBlock::Motion(ClMotion::Rapid { to: pose(10.0, 10.0, 5.0), feed: Some(600.0) }),
@@ -197,7 +197,7 @@ fn approach_program() -> Program {
         line(20.0, 10.0, 0.2, -0.8, MoveRole::Retract),
         ClBlock::Motion(ClMotion::Rapid { to: pose(20.0, 10.0, 5.0), feed: Some(600.0) }),
         ev(Event::Fan { fraction: 0.0 }),
-        ev(Event::Heater { heater: Heater::Nozzle, celsius: 0.0, wait: false }),
+        ev(Event::Heater { heater: Heater::Nozzle, celsius: 0.0, wait: false, reach: false }),
     ];
     let feeds = Feeds::try_new(1200.0, None, None, None, None).expect("feeds");
     let path = ClPath::try_new(Some("approach".into()), None, CompensationMode::Off, feeds, None, Vec::new(), b).expect("path");
@@ -231,4 +231,25 @@ fn prusa_fff_also_splits_the_first_approach() {
     assert!(text.contains("G0 Z5 F600\nG0 X10 Y10 F9000\nG0 Z0.2 F600"), "{text}");
     let moves = read_back_fff(&text).expect("read-back");
     compare_fff(&approach_program(), &moves, &post).expect("compare");
+}
+
+#[test]
+fn a_reach_wait_is_written_as_m109_r() {
+    let feeds = Feeds::try_new(1200.0, None, None, None, None).expect("feeds");
+    let blocks = vec![
+        ev(Event::Heater { heater: Heater::Nozzle, celsius: 205.0, wait: true, reach: true }),
+        rapid_at(10.0, 10.0, 1.0, 600.0),
+        line(20.0, 10.0, 1.0, 0.3, MoveRole::Cut),
+        ev(Event::Heater { heater: Heater::Nozzle, celsius: 215.0, wait: true, reach: false }),
+    ];
+    let path = ClPath::try_new(Some("reach".into()), None, CompensationMode::Off, feeds, None, Vec::new(), blocks).expect("path");
+    let program = Program::try_new(Some("reach".into()), Vec::new(), None, vec![path], Vec::new(), Vec::new(), None).expect("program");
+    for id in ["marlin_fff", "prusa_fff"] {
+        let post = builtin_fff(id).expect("post");
+        let mode = if id == "prusa_fff" { EMode::Relative } else { EMode::Absolute };
+        let text = post_fff(&program, &post, &setup(mode)).expect("post");
+        assert!(text.contains("M109 R205"), "{id}: {text}");
+        assert!(text.contains("M109 S215"), "{id}: {text}");
+        assert!(!text.contains("M109 S205"), "{id}: {text}");
+    }
 }

@@ -105,7 +105,7 @@ mod wrap;
 
 pub use convert::Import;
 pub use fff_verify::{FffIssue, FffReport, FffVerifyOptions, verify_fff};
-pub use fff_wave::{FffWaveCheck, WAVE_END_COMMENT, WAVE_FRONT_COMMENT, WAVE_START_COMMENT, WaveIssue};
+pub use fff_wave::{FffWaveCheck, FffWaveTemp, WAVE_END_COMMENT, WAVE_FRONT_COMMENT, WAVE_START_COMMENT, WaveIssue, wave_park_z};
 pub use geom::{ArcSense, Plane, Pose, Vec3};
 pub use kinematics::{
     Carrier, Choice, DEFAULT_SINGULAR_CONE_DEG, FiveAxisSetup, Joints, Kinematics, LinkSolid, MAX_MODEL_LINKS, MachineLink, MachineModel, Rigid,

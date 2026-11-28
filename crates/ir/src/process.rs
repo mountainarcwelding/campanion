@@ -791,6 +791,20 @@ pub enum Event {
         celsius: f64,
         /// Wait for the target before the next move.
         wait: bool,
+        /// When `wait` is set, wait for cooling as well as heating. The nozzle post writes
+        /// `M109 R` instead of `M109 S`.
+        ///
+        /// Marlin: "If the temperature is set with `S` then `M109` waits only when heating.
+        /// If the temperature is set with `R` then `M109` will also wait for the temperature
+        /// to go down." <https://marlinfw.org/docs/gcode/M109.html>
+        ///
+        /// Prusa-Firmware: "Parameters S and R are treated identically. Command always waits
+        /// for both cool down and heat up."
+        /// <https://prusa3d.github.io/Prusa-Firmware-Doc/Prusa-Firmware/group__GCodes.html>
+        ///
+        /// Both firmwares therefore wait for cooling as well as heating with the R form.
+        #[serde(default)]
+        reach: bool,
     },
     /// Part-cooling fan level as a fraction of full, `0..=1`. Zero turns the fan off.
     Fan {
@@ -906,10 +920,16 @@ impl Event {
             Self::Dwell { seconds } => {
                 non_negative(*seconds, "dwell")?;
             }
-            Self::Heater { celsius, .. } => {
+            Self::Heater { heater, celsius, wait, reach } => {
                 non_negative(*celsius, "heater target")?;
                 if *celsius > 1000.0 {
                     return Err(check::invalid("heater target must be <= 1000 C"));
+                }
+                if *reach && !*wait {
+                    return Err(check::invalid("heater reach wait requires wait"));
+                }
+                if *reach && *heater != Heater::Nozzle {
+                    return Err(check::invalid("heater reach wait is only defined for the nozzle (M109 R)"));
                 }
             }
             Self::Fan { fraction } => {

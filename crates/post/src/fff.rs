@@ -241,14 +241,26 @@ impl Writer<'_> {
 
     fn event(&mut self, event: &Event) -> Result<()> {
         match event {
-            Event::Heater { heater, celsius, wait } => {
+            Event::Heater { heater, celsius, wait, reach } => {
+                if *reach && !*wait {
+                    return Err(invalid("heater reach wait requires wait"));
+                }
+                if *reach && *heater != Heater::Nozzle {
+                    return Err(invalid("M109 R is only written for the nozzle"));
+                }
                 let word = match (heater, wait) {
                     (Heater::Nozzle, false) => "M104",
                     (Heater::Nozzle, true) => "M109",
                     (Heater::Bed, false) => "M140",
                     (Heater::Bed, true) => "M190",
                 };
-                let text = format!("{word} S{}", Self::temp(*celsius));
+                // Marlin: M109 R waits for cooling as well as heating; M109 S waits only when
+                // heating. https://marlinfw.org/docs/gcode/M109.html
+                // Prusa-Firmware: S and R are identical; M109 always waits for both cool-down
+                // and heat-up. https://prusa3d.github.io/Prusa-Firmware-Doc/Prusa-Firmware/group__GCodes.html
+                // Both posts therefore use R when `reach` is set.
+                let param = if *reach { 'R' } else { 'S' };
+                let text = format!("{word} {param}{}", Self::temp(*celsius));
                 self.line(&text);
             }
             Event::Fan { fraction } => {
