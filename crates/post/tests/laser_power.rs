@@ -36,7 +36,7 @@ fn options() -> PostOptions {
 }
 
 fn feed(x: f64, y: f64, z: f64, power: Option<f64>) -> ClBlock {
-    ClBlock::Motion(ClMotion::Linear { to: pose(x, y, z), feed: 1000.0, role: MoveRole::Cut, power })
+    ClBlock::Motion(ClMotion::Linear { to: pose(x, y, z), feed: 1000.0, role: MoveRole::Cut, power, extrude_mm: None })
 }
 
 fn raster(powers: &[(f64, f64, Option<f64>)]) -> Program {

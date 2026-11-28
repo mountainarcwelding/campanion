@@ -179,6 +179,27 @@ pub struct MachineHead {
     pub shared_axes: Vec<String>,
     /// Head-change values for a job on more than one head (v3). `None` until the user enters them.
     pub head_change: Option<HeadChangeSetup>,
+    /// Extruder (FFF) values for a printing head (v2 and v3). `None` until the user enters them.
+    pub fff: Option<HeadFff>,
+}
+
+/// What a printing head needs for `campanion fff`. Every value is user-entered; none has a default.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeadFff {
+    /// Nozzle bore, millimetres.
+    pub nozzle_diameter: f64,
+    /// Filament diameter the head takes, millimetres.
+    pub filament_diameter: f64,
+    /// `absolute` (M82) or `relative` (M83) extrusion.
+    pub e_mode: String,
+    /// Start G-code lines, written verbatim after heating; must home the printer.
+    pub start_gcode: Vec<String>,
+    /// End G-code lines, written verbatim.
+    pub end_gcode: Vec<String>,
+    /// Melt-rate limit, cubic millimetres per second, when entered.
+    pub max_volumetric_speed: Option<f64>,
+    /// Printer model for the Prusa `M862.3` check, when entered.
+    pub printer_model: Option<String>,
 }
 
 /// How a head hands over to another head. Every line and number is user-entered; CAMpanion
@@ -872,6 +893,9 @@ fn head_to_json(head: &MachineHead, scale: f64) -> Value {
     if let Some(change) = &head.head_change {
         map.insert("head_change".to_string(), head_change_to_json(change, scale));
     }
+    if let Some(fff) = &head.fff {
+        map.insert("fff".to_string(), fff_to_json(fff, scale));
+    }
     Value::Object(map)
 }
 
@@ -1051,7 +1075,9 @@ fn parse_head(value: &Value, scale: f64, index: usize, version: Version) -> Resu
     let v1 = version == Version::V1;
     let allowed = match version {
         Version::V1 => ["id", "name", "process", "post", "materials"].as_slice(),
-        Version::V2 => ["id", "name", "kind", "process", "post", "offset", "safe_z", "max_power", "materials", "changer", "tool_change"].as_slice(),
+        Version::V2 => {
+            ["id", "name", "kind", "process", "post", "offset", "safe_z", "max_power", "materials", "changer", "tool_change", "fff"].as_slice()
+        }
         Version::V3 => [
             "id",
             "name",
@@ -1066,6 +1092,7 @@ fn parse_head(value: &Value, scale: f64, index: usize, version: Version) -> Resu
             "tool_change",
             "shared_axes",
             "head_change",
+            "fff",
         ]
         .as_slice(),
     };
@@ -1134,7 +1161,77 @@ fn parse_head(value: &Value, scale: f64, index: usize, version: Version) -> Resu
         Some(value) => Some(parse_head_change(value, scale, &id, &format!("{what}.head_change"))?),
         None => None,
     };
-    Ok(MachineHead { id, name, kind, process, post, offset, safe_z, max_power, materials, changer, tool_change, shared_axes, head_change })
+    let fff = match optional(map, "fff") {
+        Some(value) => Some(parse_head_fff(value, scale, &format!("{what}.fff"))?),
+        None => None,
+    };
+    Ok(MachineHead { id, name, kind, process, post, offset, safe_z, max_power, materials, changer, tool_change, shared_axes, head_change, fff })
+}
+
+/// `{ nozzle_diameter, filament_diameter, e_mode, start_gcode: [..], end_gcode: [..], max_volumetric_speed?, printer_model? }`.
+/// Every missing key is listed at once.
+fn parse_head_fff(value: &Value, scale: f64, what: &str) -> Result<HeadFff, String> {
+    let map = object(value, what).map_err(|err| err.to_string())?;
+    check_keys(map, &["nozzle_diameter", "filament_diameter", "e_mode", "start_gcode", "end_gcode", "max_volumetric_speed", "printer_model"], what)
+        .map_err(|err| err.to_string())?;
+    let missing: Vec<String> = ["nozzle_diameter", "filament_diameter", "e_mode", "start_gcode", "end_gcode"]
+        .iter()
+        .filter(|key| !map.contains_key(**key))
+        .map(|key| format!("{what}.{key}"))
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!("missing {}", missing.join(", ")));
+    }
+    let positive = |key: &str| -> Result<f64, String> {
+        let v = optional_length(map, key, scale).map_err(|err| format!("{what}.{err}"))?.ok_or_else(|| format!("missing {what}.{key}"))?;
+        if v > 0.0 { Ok(v) } else { Err(format!("{what}.{key} must be positive")) }
+    };
+    let nozzle_diameter = positive("nozzle_diameter")?;
+    let filament_diameter = positive("filament_diameter")?;
+    let e_mode = optional_string(map, "e_mode").map_err(|err| format!("{what}.{err}"))?.unwrap_or_default();
+    if e_mode != "absolute" && e_mode != "relative" {
+        return Err(format!("{what}.e_mode must be `absolute` or `relative`"));
+    }
+    let lines = |key: &str| -> Result<Vec<String>, String> {
+        let items = require(map, key)?.as_array().ok_or_else(|| format!("{what}.{key} must be an array of G-code lines"))?;
+        let mut out = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            let text = item.as_str().ok_or_else(|| format!("{what}.{key}[{index}] must be text"))?;
+            if text.contains('\n') || text.contains('\r') {
+                return Err(format!("{what}.{key}[{index}] has a line break; give one line per entry"));
+            }
+            out.push(text.to_string());
+        }
+        Ok(out)
+    };
+    let start_gcode = lines("start_gcode")?;
+    let end_gcode = lines("end_gcode")?;
+    let max_volumetric_speed = match optional_plain(map, "max_volumetric_speed").map_err(|err| format!("{what}.{err}"))? {
+        Some(v) if v > 0.0 => Some(v * scale * scale * scale),
+        Some(_) => return Err(format!("{what}.max_volumetric_speed must be positive")),
+        None => None,
+    };
+    let printer_model = optional_string(map, "printer_model").map_err(|err| format!("{what}.{err}"))?;
+    if printer_model.as_deref().is_some_and(|m| m.contains('"')) {
+        return Err(format!("{what}.printer_model must not contain quotes"));
+    }
+    Ok(HeadFff { nozzle_diameter, filament_diameter, e_mode, start_gcode, end_gcode, max_volumetric_speed, printer_model })
+}
+
+fn fff_to_json(fff: &HeadFff, scale: f64) -> Value {
+    let mut map = Map::new();
+    map.insert("nozzle_diameter".to_string(), json!(fff.nozzle_diameter / scale));
+    map.insert("filament_diameter".to_string(), json!(fff.filament_diameter / scale));
+    map.insert("e_mode".to_string(), json!(fff.e_mode));
+    map.insert("start_gcode".to_string(), json!(fff.start_gcode));
+    map.insert("end_gcode".to_string(), json!(fff.end_gcode));
+    if let Some(v) = fff.max_volumetric_speed {
+        map.insert("max_volumetric_speed".to_string(), json!(v / (scale * scale * scale)));
+    }
+    if let Some(model) = &fff.printer_model {
+        map.insert("printer_model".to_string(), json!(model));
+    }
+    Value::Object(map)
 }
 
 /// `{ "retract_z"?, "corridor"?: [{x, y}], "park"?: [..], "activate"?: [..], "offset"?: [..] }`.
@@ -1710,6 +1807,7 @@ impl MachineFile {
                 changer: None,
                 tool_change: None,
                 head_change: None,
+                fff: None,
                 shared_axes: Vec::new(),
             }],
             kinematics: None,

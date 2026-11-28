@@ -9,6 +9,7 @@
 pub mod app;
 pub mod crash;
 pub mod edit;
+pub mod fdm_ui;
 pub mod fields;
 pub mod files;
 pub mod machines;

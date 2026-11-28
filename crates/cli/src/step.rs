@@ -118,6 +118,29 @@ pub fn face_to_dxf(cli: &Path, step: &Path, face: [f64; 3], up: UpAxis) -> Resul
     read_dxf(&dxf)
 }
 
+/// Largest STL accepted back from `solidcraft-cli`.
+const MAX_STL_BYTES: usize = 512 * 1024 * 1024;
+
+/// Converts `step` to binary STL bytes with SolidCraft's documented `file.export_stl` command
+/// (fine mesh quality), run as `solidcraft-cli run <script> --in <step> --quiet`. The part keeps
+/// the STEP file's axes.
+pub fn step_to_stl(cli: &Path, step: &Path) -> Result<Vec<u8>, CliError> {
+    let temp = TempDir::create()?;
+    let script = temp.path.join("script.json");
+    let stl = temp.path.join("part.stl");
+    let Some(stl_path) = stl.to_str() else {
+        return Err(CliError::run(format!("temp path {} is not utf-8", stl.display())));
+    };
+    let commands = serde_json::json!([{ "command": "file.export_stl", "params": { "path": stl_path, "quality": "fine" } }]);
+    write_json(&script, &commands)?;
+    run_cli(cli, &script, step, temp.path(), CliMode::Import { step })?;
+    let bytes = fs::read(&stl).map_err(|err| CliError::run(format!("solidcraft-cli wrote no STL for {}: {err}", step.display())))?;
+    if bytes.len() > MAX_STL_BYTES {
+        return Err(CliError::run("the STL from solidcraft-cli is too large"));
+    }
+    Ok(bytes)
+}
+
 /// The error used when the CLI is missing.
 #[allow(dead_code)]
 pub fn missing_cli_error() -> CliError {

@@ -238,7 +238,7 @@ fn remap_motion(
             }
         }
         ClMotion::Linear { feed, role, power, .. } => {
-            blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose(dest, axis)?, feed: *feed, role: *role, power: *power }));
+            blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose(dest, axis)?, feed: *feed, role: *role, power: *power, extrude_mm: None }));
         }
         ClMotion::Arc { to, plane, center, sense, feed, role, power } => {
             if *plane != Plane::Xy {
@@ -317,7 +317,7 @@ fn linearise_arc(
         let tx = radius * (ang.cos() - prev_ang.cos());
         let ty = radius * (ang.sin() - prev_ang.sin());
         let axis = kerf_axis(tx, ty, waste_left, tilt.lead_deg(), tilt.head_taper_deg())?;
-        blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose(tip, axis)?, feed, role, power }));
+        blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose(tip, axis)?, feed, role, power, extrude_mm: None }));
     }
     Ok(blocks)
 }
@@ -413,7 +413,7 @@ fn reorient_feeds(here: Vec3, from: Vec3, to: Vec3, feed: f64) -> Result<Vec<ClB
     for step in 1..=steps {
         let t = step as f64 / steps as f64;
         let axis = slerp_axis(from, to, t)?;
-        blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose(here, axis)?, feed, role: MoveRole::Cut, power: None }));
+        blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose(here, axis)?, feed, role: MoveRole::Cut, power: None, extrude_mm: None }));
     }
     Ok(blocks)
 }

@@ -126,7 +126,7 @@ fn map_block(block: &ClBlock, frame: &ViewFrame, chord_mm: f64, cursor: &mut Opt
         ClBlock::Motion(ClMotion::Linear { to, feed, role, .. }) => {
             let mapped = map_pose(frame, *to)?;
             *cursor = Some(to.tip());
-            Ok(vec![ClBlock::Motion(ClMotion::Linear { to: mapped, feed: *feed, role: *role, power: None })])
+            Ok(vec![ClBlock::Motion(ClMotion::Linear { to: mapped, feed: *feed, role: *role, power: None, extrude_mm: None })])
         }
         ClBlock::Motion(ClMotion::Thread { to, lead }) => {
             let mapped = map_pose(frame, *to)?;
@@ -208,7 +208,7 @@ fn linearize_curve(
         } else {
             Pose::new(frame.to_part_point(*sample)?, frame.z).map_err(CliError::from)?
         };
-        blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose, feed, role, power: None }));
+        blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose, feed, role, power: None, extrude_mm: None }));
     }
     *cursor = Some(to.tip());
     Ok(blocks)
@@ -428,11 +428,18 @@ mod tests {
     fn link_frames_inserts_the_two_rapids() {
         let side = side_frame();
         let safe = 8.0;
-        let left =
-            path_of(vec![ClBlock::Motion(ClMotion::Linear { to: pose_at(vec(1.0, 2.0, 3.0)), feed: 100.0, role: MoveRole::Cut, power: None })]);
+        let left = path_of(vec![ClBlock::Motion(ClMotion::Linear {
+            to: pose_at(vec(1.0, 2.0, 3.0)),
+            feed: 100.0,
+            role: MoveRole::Cut,
+            power: None,
+            extrude_mm: None,
+        })]);
         let hole = must(side.to_part_point(vec(4.0, 5.0, -2.0)), "hole");
-        let right = path_of(vec![ClBlock::Motion(ClMotion::Linear { to: pose_at(hole), feed: 100.0, role: MoveRole::Cut, power: None })]);
-        let same = path_of(vec![ClBlock::Motion(ClMotion::Linear { to: pose_at(hole), feed: 100.0, role: MoveRole::Cut, power: None })]);
+        let right =
+            path_of(vec![ClBlock::Motion(ClMotion::Linear { to: pose_at(hole), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None })]);
+        let same =
+            path_of(vec![ClBlock::Motion(ClMotion::Linear { to: pose_at(hole), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None })]);
         let linked = must(link_frames(vec![(None, vec![left]), (Some(side), vec![right]), (Some(side), vec![same])], safe), "link");
         assert_eq!(linked.len(), 3);
         let retract = motion_pose(linked[0].blocks().last().expect("retract")).expect("retract pose");
@@ -446,7 +453,8 @@ mod tests {
         assert_eq!(linked[1].blocks().len(), 2);
         assert_eq!(linked[2].blocks().len(), 1, "same frame must not add a rapid");
 
-        let alone = path_of(vec![ClBlock::Motion(ClMotion::Linear { to: pose_at(hole), feed: 100.0, role: MoveRole::Cut, power: None })]);
+        let alone =
+            path_of(vec![ClBlock::Motion(ClMotion::Linear { to: pose_at(hole), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None })]);
         let first = must(link_frames(vec![(Some(side), vec![alone])], safe), "first");
         assert_eq!(first[0].blocks().len(), 2);
         assert!(matches!(first[0].blocks().first(), Some(ClBlock::Motion(ClMotion::Rapid { .. }))));

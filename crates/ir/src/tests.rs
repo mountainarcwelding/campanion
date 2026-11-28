@@ -19,14 +19,14 @@ use crate::{FORMAT_MAJOR, FORMAT_TAG, FORMAT_TAG_V1, FiveAxisSetup, IrError, Kin
 fn ir_constants_and_error_display() {
     assert_eq!(FORMAT_TAG, "campanion-ir/2");
     assert_eq!(FORMAT_TAG_V1, "campanion-ir/1");
-    assert_eq!(FORMAT_MAJOR, 2);
+    assert_eq!(FORMAT_MAJOR, 3);
     const {
         assert!(MAX_AXES >= 13);
         assert!(MAX_AXES == 16);
     }
     assert_eq!(IrError::NotSupported("gcode".into()).to_string(), "not supported yet: gcode");
     assert_eq!(IrError::InvalidInput("axis".into()).to_string(), "invalid input: axis");
-    assert_eq!(IrError::UnsupportedVersion { found: 3, supported: 2 }.to_string(), "unsupported IR major version 3; this build reads majors 1 to 2");
+    assert_eq!(IrError::UnsupportedVersion { found: 4, supported: 3 }.to_string(), "unsupported IR major version 4; this build reads majors 1 to 3");
     assert_eq!(IrError::UnknownFormat("nope".into()).to_string(), "unrecognised format tag `nope`");
 }
 
@@ -50,17 +50,18 @@ fn json_round_trip_is_unchanged() {
 
 #[test]
 fn format_tag_is_checked_on_load() {
-    let err = Document::from_json(r#"{"format":"campanion-ir/3"}"#).expect_err("major 3");
-    assert_eq!(err, IrError::UnsupportedVersion { found: 3, supported: FORMAT_MAJOR });
-    let err = Document::from_json(r#"{"format":"campanion-ir/3.0","program":{}}"#).expect_err("major 3.0");
-    assert_eq!(err, IrError::UnsupportedVersion { found: 3, supported: FORMAT_MAJOR });
+    let err = Document::from_json(r#"{"format":"campanion-ir/4"}"#).expect_err("major 4");
+    assert_eq!(err, IrError::UnsupportedVersion { found: 4, supported: FORMAT_MAJOR });
+    let err = Document::from_json(r#"{"format":"campanion-ir/4.0","program":{}}"#).expect_err("major 4.0");
+    assert_eq!(err, IrError::UnsupportedVersion { found: 4, supported: FORMAT_MAJOR });
     let err = Document::from_json(r#"{"format":"campanion-ir/0"}"#).expect_err("major 0");
     assert_eq!(err, IrError::UnsupportedVersion { found: 0, supported: FORMAT_MAJOR });
     assert_eq!(Document::from_json(r#"{"format":"nope"}"#).expect_err("tag"), IrError::UnknownFormat("nope".into()));
     assert!(Document::from_json(r#"{"format":"campanion-ir/"}"#).is_err());
     assert!(Document::from_json(r#"{"format":"campanion-ir/01"}"#).is_err());
     assert!(check_format("campanion-ir/1.2.3").is_ok());
-    assert!(matches!(check_format("campanion-ir/3"), Err(IrError::UnsupportedVersion { found: 3, supported: 2 })));
+    assert!(matches!(check_format("campanion-ir/4"), Err(IrError::UnsupportedVersion { found: 4, supported: 3 })));
+    assert!(check_format("campanion-ir/3").is_ok());
     assert!(check_format("campanion-ir/2").is_ok());
     assert!(check_format("campanion-ir/1").is_ok());
     assert!(Document::from_json("{}").is_err());
@@ -294,14 +295,14 @@ fn profile_converts_to_ir() {
 
 #[test]
 fn committed_schema_matches_generated_schema() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/schema/campanion-ir-2.schema.json");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/schema/campanion-ir-3.schema.json");
     let generated = json_schema().expect("schema");
     let mut pretty = serde_json::to_string_pretty(&generated).expect("pretty");
     pretty.push('\n');
     if std::env::var("UPDATE_IR_SCHEMA").ok().as_deref() == Some("1") {
         std::fs::write(&path, &pretty).expect("write schema");
     }
-    let committed_text = std::fs::read_to_string(&path).expect("docs/schema/campanion-ir-2.schema.json");
+    let committed_text = std::fs::read_to_string(&path).expect("docs/schema/campanion-ir-3.schema.json");
     let committed: serde_json::Value = serde_json::from_str(&committed_text).unwrap_or(serde_json::Value::Null);
     if committed != generated {
         panic!("schema mismatch for {}. generated schema follows\n{pretty}", path.display());
@@ -595,7 +596,7 @@ fn thirteen_axis_sample() -> Document {
     let blocks = vec![
         ClBlock::Motion(ClMotion::Rapid { to: pose(0.0, 0.0, 5.0), feed: None }),
         ClBlock::Event(Event::ProcessOn { process: ProcessKind::Spindle, params: params.clone() }),
-        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 5.0), feed: 1000.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 5.0), feed: 1000.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ClBlock::Motion(ClMotion::Arc {
             to: pose(10.0, 10.0, 5.0),
             plane: Plane::Xy,
@@ -744,4 +745,63 @@ fn ir_1_still_reads_and_cannot_hold_a_head_change() {
     assert!(err.to_string().contains("needs campanion-ir/2"), "{err}");
     let same = Event::HeadChange { from: Some("laser".into()), to: "laser".into() };
     assert!(same.check().is_err());
+}
+
+fn fff_program() -> Program {
+    use crate::{ClBlock, ClMotion, ClPath, CompensationMode, Event, Heater, MoveRole, Pose, PrintFeature};
+    let pose = |x: f64, y: f64, z: f64| Pose::new(Vec3::new(x, y, z).expect("tip"), Vec3::new(0.0, 0.0, 1.0).expect("axis")).expect("pose");
+    let blocks = vec![
+        ClBlock::Event(Event::Heater { heater: Heater::Nozzle, celsius: 200.0, wait: true }),
+        ClBlock::Event(Event::Fan { fraction: 0.5 }),
+        ClBlock::Event(Event::Layer { index: 0, z: 0.2 }),
+        ClBlock::Event(Event::Feature { feature: PrintFeature::ExternalPerimeter }),
+        ClBlock::Motion(ClMotion::Rapid { to: pose(0.0, 0.0, 0.2), feed: None }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 0.2), feed: 1200.0, role: MoveRole::Cut, power: None, extrude_mm: Some(0.4) }),
+        ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 0.2), feed: 1800.0, role: MoveRole::Retract, power: None, extrude_mm: Some(-0.8) }),
+    ];
+    let path = ClPath::try_new(
+        None,
+        None,
+        CompensationMode::Computed,
+        Feeds::try_new(1200.0, None, None, None, None).expect("feeds"),
+        None,
+        Vec::new(),
+        blocks,
+    )
+    .expect("path");
+    Program::try_new(None, Vec::new(), None, vec![path], Vec::new(), Vec::new(), None).expect("program")
+}
+
+#[test]
+fn extruder_program_is_tagged_v3_and_round_trips() {
+    let doc = Document::new(fff_program()).expect("doc");
+    assert_eq!(doc.format(), crate::FORMAT_TAG_V3);
+    let json = doc.to_json().expect("json");
+    assert!(json.contains("\"extrude_mm\":0.4"));
+    assert!(json.contains("\"type\":\"heater\""));
+    assert!(json.contains("\"feature\":\"external_perimeter\""));
+    round_trip(&doc);
+    // An older tag cannot carry extrusion.
+    let old = json.replacen("campanion-ir/3", "campanion-ir/2", 1);
+    assert!(Document::from_json(&old).is_err());
+}
+
+#[test]
+fn extrude_length_must_be_finite_and_mill_programs_keep_their_tag() {
+    use crate::{ClMotion, MoveRole, Pose};
+    let pose = Pose::new(Vec3::new(0.0, 0.0, 0.0).expect("tip"), Vec3::new(0.0, 0.0, 1.0).expect("axis")).expect("pose");
+    let bad = ClMotion::Linear { to: pose, feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: Some(f64::NAN) };
+    assert!(bad.check().is_err());
+    let mill = thirteen_axis_sample();
+    assert_ne!(mill.format(), crate::FORMAT_TAG_V3);
+    assert!(!mill.to_json().expect("json").contains("extrude_mm"));
+}
+
+#[test]
+fn heater_and_fan_ranges_are_checked() {
+    use crate::{Event, Heater};
+    assert!(Event::Heater { heater: Heater::Bed, celsius: -1.0, wait: false }.check().is_err());
+    assert!(Event::Fan { fraction: 1.5 }.check().is_err());
+    assert!(Event::Fan { fraction: 1.0 }.check().is_ok());
+    assert!(Event::Layer { index: 3, z: f64::INFINITY }.check().is_err());
 }

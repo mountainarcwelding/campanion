@@ -710,7 +710,7 @@ mod tests {
         let surface = DropCutter::new(&mesh, Cutter::new_flat(1.0).expect("flat")).expect("index").tip_z(0.0, 0.0).expect("contact");
         let blocks = vec![
             ClBlock::Motion(ClMotion::Rapid { to: pose(0.0, 0.0, surface), feed: None }),
-            ClBlock::Motion(ClMotion::Linear { to: pose(0.2, 0.0, surface - 0.1), feed: 100.0, role: MoveRole::Cut, power: None }),
+            ClBlock::Motion(ClMotion::Linear { to: pose(0.2, 0.0, surface - 0.1), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ];
         let notes = ok(check_program(&program("dome", blocks), &mesh, Cutter::new_flat(1.0).expect("flat"), 0.01));
         let worst = notes.first().expect("gouge");
@@ -796,7 +796,7 @@ mod tests {
     fn cut_at(z: f64) -> Vec<ClBlock> {
         vec![
             ClBlock::Motion(ClMotion::Rapid { to: pose(0.0, 0.0, z), feed: None }),
-            ClBlock::Motion(ClMotion::Linear { to: pose(1.0, 0.0, z), feed: 100.0, role: MoveRole::Cut, power: None }),
+            ClBlock::Motion(ClMotion::Linear { to: pose(1.0, 0.0, z), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ]
     }
 
@@ -840,7 +840,7 @@ mod tests {
     }
 
     fn cut_block(to: Pose) -> ClBlock {
-        ClBlock::Motion(ClMotion::Linear { to, feed: 100.0, role: MoveRole::Cut, power: None })
+        ClBlock::Motion(ClMotion::Linear { to, feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None })
     }
 
     /// A square bar's corner swings above the flat faces. A rotate at the face height gouges only

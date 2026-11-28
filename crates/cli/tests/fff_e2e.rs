@@ -1,0 +1,239 @@
+//! `campanion fff` end to end: golden G-code for both extruder posts, read-back, refusals.
+//! Every printer, filament and process value here is an example value for tests only. Nothing
+//! here has been printed.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::{Value, json};
+
+fn tmp(name: &str) -> PathBuf {
+    let dir = std::env::var_os("CARGO_TARGET_TMPDIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("fff_e2e").join(name);
+    std::fs::create_dir_all(&dir).expect("tmp dir");
+    dir
+}
+
+fn examples() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/fff")
+}
+
+fn run(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_campanion")).args(args).env("CAMPANION_CONFIG_DIR", tmp("config")).output().expect("run campanion")
+}
+
+fn text(out: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+}
+
+/// Binary STL of an axis-aligned box.
+fn box_stl(path: &Path, size: [f32; 3]) {
+    let [x, y, z] = size;
+    let v = [[0.0, 0.0, 0.0], [x, 0.0, 0.0], [x, y, 0.0], [0.0, y, 0.0], [0.0, 0.0, z], [x, 0.0, z], [x, y, z], [0.0, y, z]];
+    let faces = [(0, 3, 2), (0, 2, 1), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)];
+    let mut bytes = vec![0u8; 80];
+    bytes.extend_from_slice(&(faces.len() as u32).to_le_bytes());
+    for (a, b, c) in faces {
+        bytes.extend_from_slice(&[0u8; 12]);
+        for i in [a, b, c] {
+            for coord in v[i] {
+                bytes.extend_from_slice(&f32::to_le_bytes(coord));
+            }
+        }
+        bytes.extend_from_slice(&[0u8; 2]);
+    }
+    std::fs::write(path, bytes).expect("write stl");
+}
+
+fn read_json(path: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(path).expect("read")).expect("json")
+}
+
+/// A 10 x 10 x 1 mm box job on the example printer. Returns the job path.
+fn cube_job(dir: &Path, post: &str, edit: impl FnOnce(&mut Value, &mut Value, &mut Value)) -> PathBuf {
+    box_stl(&dir.join("cube10.stl"), [10.0, 10.0, 1.0]);
+    let mut job = read_json(&examples().join("example.fff.json"));
+    let mut machine = read_json(&examples().join("example_printer.machine.json"));
+    let mut filament = read_json(&examples().join("example_pla.filament.json"));
+    job["model"] = json!("cube10.stl");
+    job["name"] = json!("cube10");
+    job["post"] = json!(post);
+    job["machine"] = json!({ "path": "printer.machine.json", "head": "e0" });
+    job["filament"] = json!("pla.filament.json");
+    edit(&mut job, &mut machine, &mut filament);
+    std::fs::write(dir.join("printer.machine.json"), serde_json::to_string_pretty(&machine).unwrap()).unwrap();
+    std::fs::write(dir.join("pla.filament.json"), serde_json::to_string_pretty(&filament).unwrap()).unwrap();
+    let path = dir.join("cube.fff.json");
+    std::fs::write(&path, serde_json::to_string_pretty(&job).unwrap()).unwrap();
+    path
+}
+
+fn golden(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join(name)
+}
+
+fn check_golden(name: &str, gcode: &str) {
+    let normalized = gcode.replace(env!("CARGO_PKG_VERSION"), "{version}");
+    let path = golden(name);
+    if std::env::var("UPDATE_GOLDEN").ok().as_deref() == Some("1") {
+        std::fs::write(&path, &normalized).unwrap();
+    } else {
+        let want = std::fs::read_to_string(&path).expect("golden file (UPDATE_GOLDEN=1 creates it)");
+        assert_eq!(normalized, want, "{name} differs from its golden file (UPDATE_GOLDEN=1 to regenerate after review)");
+    }
+}
+
+#[test]
+fn marlin_absolute_e_matches_golden_and_writes_ir_v3() {
+    let dir = tmp("marlin");
+    let job = cube_job(&dir, "marlin_fff", |_, _, _| {});
+    let out_path = dir.join("cube.gcode");
+    let ir_path = dir.join("cube.ir.json");
+    let out = run(&["fff", job.to_str().unwrap(), "-o", out_path.to_str().unwrap(), "--ir", ir_path.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
+    let report = String::from_utf8_lossy(&out.stdout);
+    assert!(report.contains("layers: 5"), "{report}");
+    assert!(report.contains("checks: passed"), "{report}");
+    let gcode = std::fs::read_to_string(&out_path).unwrap();
+    assert!(gcode.contains("M82\n") && !gcode.contains("M83\n"));
+    assert!(gcode.contains("not yet proven on a printer"));
+    check_golden("fff_cube10.marlin_fff.gcode", &gcode);
+    let ir = std::fs::read_to_string(&ir_path).unwrap();
+    assert!(ir.contains("\"campanion-ir/3\""));
+    assert!(ir.contains("\"extrude_mm\""));
+}
+
+#[test]
+fn prusa_relative_e_with_printer_checks_matches_golden() {
+    let dir = tmp("prusa");
+    let job = cube_job(&dir, "prusa_fff", |_, machine, _| {
+        machine["heads"][0]["fff"]["e_mode"] = json!("relative");
+        machine["heads"][0]["post"] = json!("prusa_fff");
+    });
+    let out = run(&["fff", job.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
+    let gcode = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("checks: passed"));
+    assert!(gcode.contains("M83\n"));
+    assert!(gcode.contains("M862.3 P\"EXAMPLE\"\nM862.1 P0.4\n"));
+    assert!(gcode.contains("M73 P0 R"));
+    check_golden("fff_cube10.prusa_fff.gcode", &gcode);
+}
+
+#[test]
+fn run_dispatches_an_fff_job() {
+    let dir = tmp("run");
+    let job = cube_job(&dir, "marlin_fff", |_, _, _| {});
+    let out_path = dir.join("run.gcode");
+    let out = run(&["run", job.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(std::fs::read_to_string(&out_path).unwrap().contains(";LAYER 4 Z 1"));
+}
+
+#[test]
+fn every_missing_value_is_listed_at_once() {
+    let dir = tmp("missing");
+    let job = cube_job(&dir, "marlin_fff", |job, _, _| {
+        let p = job["process"].as_object_mut().unwrap();
+        p.remove("layer_height");
+        p.remove("seam");
+        p["speeds"].as_object_mut().unwrap().remove("travel");
+        job.as_object_mut().unwrap().remove("placement");
+    });
+    let out = run(&["fff", job.to_str().unwrap()]);
+    assert!(!out.status.success());
+    let msg = text(&out);
+    for key in ["process.layer_height", "process.seam", "process.speeds.travel", "placement", "no defaults are used"] {
+        assert!(msg.contains(key), "{key} not in: {msg}");
+    }
+    let dir = tmp("missing-filament");
+    let job = cube_job(&dir, "marlin_fff", |_, _, filament| {
+        let f = filament.as_object_mut().unwrap();
+        f.remove("retract");
+        f.remove("nozzle_temp");
+    });
+    let out = run(&["fff", job.to_str().unwrap()]);
+    assert!(!out.status.success());
+    let msg = text(&out);
+    assert!(msg.contains("retract") && msg.contains("nozzle_temp"), "{msg}");
+}
+
+#[test]
+fn machine_and_filament_mismatches_are_refused() {
+    let dir = tmp("diameter");
+    let job = cube_job(&dir, "marlin_fff", |_, _, filament| filament["diameter"] = json!(2.85));
+    let msg = text(&run(&["fff", job.to_str().unwrap()]));
+    assert!(msg.contains("takes 1.75 mm filament"), "{msg}");
+
+    let dir = tmp("no-fff-block");
+    let job = cube_job(&dir, "marlin_fff", |_, machine, _| {
+        machine["heads"][0].as_object_mut().unwrap().remove("fff");
+    });
+    let msg = text(&run(&["fff", job.to_str().unwrap()]));
+    assert!(msg.contains("has no `fff` block"), "{msg}");
+
+    let dir = tmp("no-z-max");
+    let job = cube_job(&dir, "marlin_fff", |_, machine, _| {
+        machine["work_area"].as_object_mut().unwrap().remove("z_max");
+    });
+    let msg = text(&run(&["fff", job.to_str().unwrap()]));
+    assert!(msg.contains("work_area.z_max"), "{msg}");
+
+    let dir = tmp("mill-post");
+    let job = cube_job(&dir, "linuxcnc", |_, _, _| {});
+    let msg = text(&run(&["fff", job.to_str().unwrap()]));
+    assert!(msg.contains("is not an extruder post"), "{msg}");
+}
+
+#[test]
+fn a_part_off_the_bed_is_refused_and_nothing_is_written() {
+    let dir = tmp("off-bed");
+    let job = cube_job(&dir, "marlin_fff", |job, _, _| job["placement"] = json!({ "x": 2.0, "y": 110.0 }));
+    let out_path = dir.join("never.gcode");
+    let out = run(&["fff", job.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(!out.status.success());
+    let msg = text(&out);
+    assert!(msg.contains("FFF checks failed") && msg.contains("outside the bed"), "{msg}");
+    assert!(!out_path.exists());
+}
+
+#[test]
+fn fahrenheit_temperatures_are_converted_exactly() {
+    let dir = tmp("fahrenheit");
+    let job = cube_job(&dir, "marlin_fff", |_, _, filament| {
+        filament["temp_unit"] = json!("F");
+        filament["nozzle_temp"] = json!(410);
+        filament["nozzle_temp_first_layer"] = json!(419);
+        filament["bed_temp"] = json!(140);
+        filament["bed_temp_first_layer"] = json!(140);
+    });
+    let out = run(&["fff", job.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
+    let gcode = String::from_utf8_lossy(&out.stdout);
+    assert!(gcode.contains("M109 S215\n") && gcode.contains("M190 S60\n") && gcode.contains("M104 S210\n"), "{gcode}");
+}
+
+#[test]
+fn step_input_needs_solidcraft() {
+    let dir = tmp("step");
+    let job = cube_job(&dir, "marlin_fff", |job, _, _| job["model"] = json!("part.step"));
+    std::fs::write(dir.join("part.step"), "ISO-10303-21;\nEND-ISO-10303-21;\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_campanion"))
+        .args(["fff", job.to_str().unwrap()])
+        .env("CAMPANION_CONFIG_DIR", tmp("config"))
+        .env("CAMPANION_SOLIDCRAFT_CLI", dir.join("missing-solidcraft-cli"))
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(text(&out).contains("solidcraft-cli"), "{}", text(&out));
+}
+
+#[test]
+fn the_shipped_example_job_slices_and_checks_clean() {
+    let out = run(&["fff", examples().join("example.fff.json").to_str().unwrap(), "-o", tmp("example").join("example.gcode").to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
+    let report = String::from_utf8_lossy(&out.stdout);
+    assert!(report.contains("layers: 50") && report.contains("checks: passed"), "{report}");
+}

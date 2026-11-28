@@ -89,7 +89,7 @@ fn rapid(x: f64, z: f64) -> ClBlock {
 }
 
 fn linear(x: f64, z: f64, feed: f64) -> ClBlock {
-    ClBlock::Motion(ClMotion::Linear { to: xz(x, z), feed, role: MoveRole::Cut, power: None })
+    ClBlock::Motion(ClMotion::Linear { to: xz(x, z), feed, role: MoveRole::Cut, power: None, extrude_mm: None })
 }
 
 /// Quarter-circle in ZX. Start (10, 0), centre (5, 0), end (5, -5), counter-clockwise, radius 5.
@@ -634,7 +634,7 @@ fn rapid_c(x: f64, z: f64, c: f64) -> ClBlock {
 }
 
 fn linear_c(x: f64, z: f64, c: f64, feed: f64) -> ClBlock {
-    ClBlock::Motion(ClMotion::Linear { to: c_pose(x, z, c), feed, role: MoveRole::Cut, power: None })
+    ClBlock::Motion(ClMotion::Linear { to: c_pose(x, z, c), feed, role: MoveRole::Cut, power: None, extrude_mm: None })
 }
 
 fn millturn_setup() -> TurningSetup {
@@ -730,9 +730,9 @@ fn haas_y_axis_writes_g19_y_and_restores_g18() {
         ClBlock::Motion(ClMotion::Rapid { to: radial_pose(20.0, 0.0, 2.0, 90.0), feed: None }),
         ClBlock::Event(Event::SpindleBrake { spindle: "main".into(), clamp: true }),
         ClBlock::Event(Event::LiveToolOn { rpm: 1_500.0, direction: LiveDirection::Forward }),
-        ClBlock::Motion(ClMotion::Linear { to: radial_pose(20.0, -5.0, 2.0, 90.0), feed: 100.0, role: MoveRole::Cut, power: None }),
-        ClBlock::Motion(ClMotion::Linear { to: radial_pose(18.0, -5.0, 2.0, 90.0), feed: 100.0, role: MoveRole::Cut, power: None }),
-        ClBlock::Motion(ClMotion::Linear { to: radial_pose(18.0, 5.0, -4.0, 90.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: radial_pose(20.0, -5.0, 2.0, 90.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
+        ClBlock::Motion(ClMotion::Linear { to: radial_pose(18.0, -5.0, 2.0, 90.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
+        ClBlock::Motion(ClMotion::Linear { to: radial_pose(18.0, 5.0, -4.0, 90.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ClBlock::Event(Event::LiveToolOff),
         ClBlock::Event(Event::SpindleBrake { spindle: "main".into(), clamp: false }),
         ClBlock::Event(Event::CAxis { spindle: "main".into(), engage: false }),
@@ -764,7 +764,7 @@ fn haas_axial_xy_arc_writes_g17_and_reads_back() {
             power: None,
         }),
         // X changes after G17. Diameter mode still doubles it; face interpolation would not.
-        ClBlock::Motion(ClMotion::Linear { to: axial_pose(8.0, 10.0, -5.0, 0.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: axial_pose(8.0, 10.0, -5.0, 0.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ClBlock::Event(Event::CAxis { spindle: "main".into(), engage: false }),
     ];
     let program = millturn_y_program(blocks);
@@ -784,7 +784,7 @@ fn c_and_y_cannot_change_in_one_move() {
     let line = millturn_y_program(vec![
         ClBlock::Event(Event::CAxis { spindle: "main".into(), engage: true }),
         ClBlock::Motion(ClMotion::Rapid { to: radial_pose(20.0, 0.0, 0.0, 0.0), feed: None }),
-        ClBlock::Motion(ClMotion::Linear { to: radial_pose(20.0, 4.0, 0.0, 45.0), feed: 80.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: radial_pose(20.0, 4.0, 0.0, 45.0), feed: 80.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
     ]);
     let err = post_program(&line, &haas_lathe(), &options()).expect_err("line");
     assert!(err.to_string().contains("C and Y in one move"), "{err}");
@@ -810,7 +810,7 @@ fn c_and_y_cannot_change_in_one_move() {
 fn fanuc_lathe_has_no_y_axis() {
     let blocks = vec![
         ClBlock::Event(Event::CAxis { spindle: "main".into(), engage: true }),
-        ClBlock::Motion(ClMotion::Linear { to: radial_pose(20.0, 3.0, 0.0, 0.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: radial_pose(20.0, 3.0, 0.0, 0.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
     ];
     let err = post_program(&millturn_y_program(blocks), &builtin("fanuc_lathe").expect("fanuc"), &options()).expect_err("y");
     assert!(err.to_string().contains("post `fanuc_lathe` has no Y axis"), "{err}");
@@ -985,7 +985,7 @@ const FACE_Z: f64 = -1.0;
 /// A centre at (10, 0) would put the left side on x = 0 and cross the spindle axis.
 /// Bounds are x = 2..22, y = -10..10. The path starts at (4, -10) and walks counter-clockwise.
 fn face_square() -> Vec<ClBlock> {
-    let line = |x, y| ClBlock::Motion(ClMotion::Linear { to: yz(x, y, FACE_Z), feed: 100.0, role: MoveRole::Cut, power: None });
+    let line = |x, y| ClBlock::Motion(ClMotion::Linear { to: yz(x, y, FACE_Z), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None });
     let arc = |x, y, cx, cy| {
         ClBlock::Motion(ClMotion::Arc {
             to: yz(x, y, FACE_Z),
@@ -1075,8 +1075,8 @@ fn haas_cylinder_interpolation_writes_g107_and_reads_back() {
         ClBlock::Event(Event::CAxis { spindle: "main".into(), engage: true }),
         ClBlock::Event(Event::CylinderInterpolation { radius: Some(20.0) }),
         ClBlock::Motion(ClMotion::Rapid { to: yz(20.0, -5.0, -10.0), feed: None }),
-        ClBlock::Motion(ClMotion::Linear { to: yz(20.0, 5.0, -10.0), feed: 100.0, role: MoveRole::Cut, power: None }),
-        ClBlock::Motion(ClMotion::Linear { to: yz(20.0, 5.0, -20.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: yz(20.0, 5.0, -10.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
+        ClBlock::Motion(ClMotion::Linear { to: yz(20.0, 5.0, -20.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ClBlock::Event(Event::CylinderInterpolation { radius: None }),
         ClBlock::Event(Event::CAxis { spindle: "main".into(), engage: false }),
     ];
@@ -1115,7 +1115,7 @@ fn face_fallback_writes_continuous_c_and_a_centre_crossing_errors() {
         ClBlock::Event(Event::CAxis { spindle: "main".into(), engage: true }),
         ClBlock::Event(Event::FaceInterpolation { on: true }),
         ClBlock::Motion(ClMotion::Rapid { to: yz(5.0, 0.0, FACE_Z), feed: None }),
-        ClBlock::Motion(ClMotion::Linear { to: yz(-5.0, 0.0, FACE_Z), feed: 80.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: yz(-5.0, 0.0, FACE_Z), feed: 80.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
     ]);
     let message = "face path crosses the spindle centre; split it or use a post with face interpolation";
     let native = post_program(&crossing, &haas_lathe(), &options()).expect_err("native centre");
@@ -1229,8 +1229,8 @@ fn linuxcnc_cylinder_fallback_writes_inverse_time_and_reads_back() {
         ClBlock::Event(Event::CAxis { spindle: "main".into(), engage: true }),
         ClBlock::Event(Event::CylinderInterpolation { radius: Some(20.0) }),
         ClBlock::Motion(ClMotion::Rapid { to: yz(20.0, -5.0, -10.0), feed: None }),
-        ClBlock::Motion(ClMotion::Linear { to: yz(20.0, 5.0, -10.0), feed: 100.0, role: MoveRole::Cut, power: None }),
-        ClBlock::Motion(ClMotion::Linear { to: yz(20.0, 5.0, -20.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: yz(20.0, 5.0, -10.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
+        ClBlock::Motion(ClMotion::Linear { to: yz(20.0, 5.0, -20.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ClBlock::Event(Event::CylinderInterpolation { radius: None }),
         ClBlock::Event(Event::CAxis { spindle: "main".into(), engage: false }),
     ];
@@ -1253,9 +1253,9 @@ fn linuxcnc_y_axis_writes_g19_and_live_spindle() {
         ClBlock::Motion(ClMotion::Rapid { to: radial_pose(20.0, 0.0, 2.0, 90.0), feed: None }),
         ClBlock::Event(Event::SpindleBrake { spindle: "main".into(), clamp: true }),
         ClBlock::Event(Event::LiveToolOn { rpm: 1_500.0, direction: LiveDirection::Forward }),
-        ClBlock::Motion(ClMotion::Linear { to: radial_pose(20.0, -5.0, 2.0, 90.0), feed: 100.0, role: MoveRole::Cut, power: None }),
-        ClBlock::Motion(ClMotion::Linear { to: radial_pose(18.0, -5.0, 2.0, 90.0), feed: 100.0, role: MoveRole::Cut, power: None }),
-        ClBlock::Motion(ClMotion::Linear { to: radial_pose(18.0, 5.0, -4.0, 90.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+        ClBlock::Motion(ClMotion::Linear { to: radial_pose(20.0, -5.0, 2.0, 90.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
+        ClBlock::Motion(ClMotion::Linear { to: radial_pose(18.0, -5.0, 2.0, 90.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
+        ClBlock::Motion(ClMotion::Linear { to: radial_pose(18.0, 5.0, -4.0, 90.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ClBlock::Event(Event::LiveToolOff),
         ClBlock::Event(Event::SpindleBrake { spindle: "main".into(), clamp: false }),
         ClBlock::Event(Event::CAxis { spindle: "main".into(), engage: false }),

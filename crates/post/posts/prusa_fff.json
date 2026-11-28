@@ -1,0 +1,12 @@
+{
+  "id": "prusa_fff",
+  "name": "Prusa firmware (FFF)",
+  "description": "Extruder G-code for Prusa firmware printers: the Marlin-style words (G0/G1 X Y Z E F, M82/M83, G92 E0, M104/M109, M140/M190, M106/M107) plus M73 print progress at each layer and, when the machine head names them, the M862.3 printer model and M862.1 nozzle diameter checks. Arcs are not written: a program with an arc is refused. Heating is written before the user's start G-code; that start G-code must home the printer.",
+  "references": [
+    "https://prusa3d.github.io/Prusa-Firmware-Doc/Prusa-Firmware/group__GCodes.html"
+  ],
+  "dialect": "prusa",
+  "decimals": { "xyz": 3, "e": 5, "feed": 0 },
+  "progress": true,
+  "printer_check": true
+}

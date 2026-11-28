@@ -334,6 +334,11 @@ impl Writer {
             Event::ToolChange { tool_id, .. } => self.line(&format!("T{tool_id} M6")),
             Event::HeadChange { to, .. } => self.line(&format!("(head change to {})", strip_parens(to))),
             Event::Comment { text } => self.line(&format!("({})", strip_parens(text))),
+            Event::Heater { .. } | Event::Fan { .. } => {
+                return Err(invalid("the test-sink NGC writer cannot write heater or fan events; post an extruder program with an FFF post"));
+            }
+            Event::Layer { index, z } => self.line(&format!("(layer {index} z {z})")),
+            Event::Feature { feature } => self.line(&format!("(feature {})", feature.as_str())),
             Event::Coolant { mode } => self.line(&format!("(coolant {})", coolant_label(*mode))),
             Event::Probe { .. } => self.line("(probe)"),
             Event::Custom { name, .. } => {
@@ -668,7 +673,7 @@ mod tests {
     }
 
     fn linear(x: f64, y: f64, z: f64, feed: f64) -> ClBlock {
-        ClBlock::Motion(ClMotion::Linear { to: pose(x, y, z), feed, role: MoveRole::Cut, power: None })
+        ClBlock::Motion(ClMotion::Linear { to: pose(x, y, z), feed, role: MoveRole::Cut, power: None, extrude_mm: None })
     }
 
     fn rapid(x: f64, y: f64, z: f64, feed: Option<f64>) -> ClBlock {

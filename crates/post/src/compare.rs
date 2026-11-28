@@ -1065,7 +1065,7 @@ mod tests {
             ClBlock::Motion(ClMotion::Rapid { to: start, feed: None }),
             ClBlock::Motion(arc.clone()),
             ClBlock::Motion(arc),
-            ClBlock::Motion(ClMotion::Linear { to: tip(15.0, 0.0, 0.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+            ClBlock::Motion(ClMotion::Linear { to: tip(15.0, 0.0, 0.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ])
     }
 
@@ -1092,7 +1092,7 @@ mod tests {
                 role: MoveRole::Cut,
                 power: None,
             }),
-            ClBlock::Motion(ClMotion::Linear { to: tip(20.0, 10.0, 0.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+            ClBlock::Motion(ClMotion::Linear { to: tip(20.0, 10.0, 0.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ]);
         let post = linux();
         let text = post_program(&program, &post, &options()).expect("post");
@@ -1125,7 +1125,7 @@ mod tests {
                 role: MoveRole::Cut,
                 power: None,
             }),
-            ClBlock::Motion(ClMotion::Linear { to: tip(10.0, 10.0, 0.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+            ClBlock::Motion(ClMotion::Linear { to: tip(10.0, 10.0, 0.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ]);
         for id in ["linuxcnc", "fanuc"] {
             let post = builtin(id).expect(id);
@@ -1179,7 +1179,7 @@ mod tests {
                 role: MoveRole::Cut,
                 power: None,
             }),
-            ClBlock::Motion(ClMotion::Linear { to: tip(end_x + 5.0, end_y, 0.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+            ClBlock::Motion(ClMotion::Linear { to: tip(end_x + 5.0, end_y, 0.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ]);
         let post = linux();
         let text = post_program(&program, &post, &options()).expect("post");
@@ -1207,7 +1207,7 @@ mod tests {
                 role: MoveRole::Cut,
                 power: None,
             }),
-            ClBlock::Motion(ClMotion::Linear { to: tip(end_x + 5.0, end_y, 0.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+            ClBlock::Motion(ClMotion::Linear { to: tip(end_x + 5.0, end_y, 0.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ]);
         let post = linux();
         let text = post_program(&program, &post, &options()).expect("post");
@@ -1239,7 +1239,7 @@ mod tests {
                 role: MoveRole::Cut,
                 power: None,
             }),
-            ClBlock::Motion(ClMotion::Linear { to: tip(end_x + 5.0, end_y, 0.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+            ClBlock::Motion(ClMotion::Linear { to: tip(end_x + 5.0, end_y, 0.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
         ]);
         let post = linux();
         let text = post_program(&program, &post, &options()).expect("post");

@@ -1,0 +1,168 @@
+//! Slicing settings. Every number is supplied by the caller from the user's process data; this
+//! crate has no defaults.
+
+use crate::error::{Result, invalid};
+
+/// Extrusion widths, millimetres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Widths {
+    /// Outermost wall.
+    pub external_perimeter: f64,
+    /// Inner walls.
+    pub perimeter: f64,
+    /// Sparse infill.
+    pub infill: f64,
+    /// Solid infill and bottom skins.
+    pub solid: f64,
+    /// Top skins.
+    pub top: f64,
+    /// Every extrusion on the first layer, skirt and brim included.
+    pub first_layer: f64,
+}
+
+/// Where a closed loop starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seam {
+    /// The sharpest concave corner; on a loop with none, the point nearest the previous seam.
+    Aligned,
+    /// The point with the largest Y (the back of the bed).
+    Rear,
+}
+
+/// Skirt: loops around everything on the first layer, not touching the part.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Skirt {
+    /// Loops, at least one.
+    pub loops: u32,
+    /// Gap between the part and the inner edge of the skirt, millimetres.
+    pub distance: f64,
+}
+
+/// Brim: loops around each first-layer island, touching it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Brim {
+    /// Loops, at least one.
+    pub loops: u32,
+}
+
+/// Everything the slicer needs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SliceSettings {
+    /// Layer height above the first layer, millimetres.
+    pub layer_height: f64,
+    /// First layer height, millimetres.
+    pub first_layer_height: f64,
+    /// Extrusion widths.
+    pub widths: Widths,
+    /// Walls per island, at least one.
+    pub perimeters: u32,
+    /// Solid layers under an exposed top.
+    pub top_layers: u32,
+    /// Solid layers over an exposed bottom.
+    pub bottom_layers: u32,
+    /// Sparse infill density as a fraction, `0..=1`. Zero leaves the inside hollow.
+    pub infill_density: f64,
+    /// Infill angle, degrees from +X. Alternate layers add 90°.
+    pub infill_angle_deg: f64,
+    /// Optional skirt.
+    pub skirt: Option<Skirt>,
+    /// Optional brim.
+    pub brim: Option<Brim>,
+    /// Seam placement.
+    pub seam: Seam,
+}
+
+/// Most layers in one print.
+pub const MAX_LAYERS: usize = 100_000;
+/// Most walls per island.
+pub const MAX_PERIMETERS: u32 = 64;
+/// Most skin layers.
+pub const MAX_SKIN_LAYERS: u32 = 256;
+/// Most skirt or brim loops.
+pub const MAX_LOOPS: u32 = 256;
+
+impl SliceSettings {
+    /// Check ranges. A width below the layer height is refused: the bead model needs `w >= h`.
+    pub fn validate(&self) -> Result<()> {
+        let pos = |v: f64, name: &str| if v.is_finite() && v > 0.0 { Ok(()) } else { Err(invalid(format!("{name} must be a positive number"))) };
+        pos(self.layer_height, "layer_height")?;
+        pos(self.first_layer_height, "first_layer_height")?;
+        let w = &self.widths;
+        for (v, name) in [
+            (w.external_perimeter, "line_width.external_perimeter"),
+            (w.perimeter, "line_width.perimeter"),
+            (w.infill, "line_width.infill"),
+            (w.solid, "line_width.solid"),
+            (w.top, "line_width.top"),
+        ] {
+            pos(v, name)?;
+            if v < self.layer_height {
+                return Err(invalid(format!(
+                    "{name} ({v} mm) is below layer_height ({} mm); the bead model needs width >= height",
+                    self.layer_height
+                )));
+            }
+        }
+        pos(w.first_layer, "line_width.first_layer")?;
+        if w.first_layer < self.first_layer_height {
+            return Err(invalid(format!(
+                "line_width.first_layer ({} mm) is below first_layer_height ({} mm); the bead model needs width >= height",
+                w.first_layer, self.first_layer_height
+            )));
+        }
+        if self.perimeters == 0 || self.perimeters > MAX_PERIMETERS {
+            return Err(invalid(format!("perimeters must be 1 to {MAX_PERIMETERS}")));
+        }
+        if self.top_layers > MAX_SKIN_LAYERS || self.bottom_layers > MAX_SKIN_LAYERS {
+            return Err(invalid(format!("top_layers and bottom_layers must be at most {MAX_SKIN_LAYERS}")));
+        }
+        if !(self.infill_density.is_finite() && (0.0..=1.0).contains(&self.infill_density)) {
+            return Err(invalid("infill.density must be between 0 and 1"));
+        }
+        if !self.infill_angle_deg.is_finite() {
+            return Err(invalid("infill.angle_deg must be a number"));
+        }
+        if let Some(skirt) = self.skirt {
+            if skirt.loops == 0 || skirt.loops > MAX_LOOPS {
+                return Err(invalid(format!("skirt.loops must be 1 to {MAX_LOOPS}")));
+            }
+            if !(skirt.distance.is_finite() && skirt.distance >= 0.0) {
+                return Err(invalid("skirt.distance must be zero or more"));
+            }
+        }
+        if let Some(brim) = self.brim
+            && (brim.loops == 0 || brim.loops > MAX_LOOPS)
+        {
+            return Err(invalid(format!("brim.loops must be 1 to {MAX_LOOPS}")));
+        }
+        Ok(())
+    }
+}
+
+/// Centre-line spacing of neighbouring beads `width` wide and `height` tall.
+///
+/// A bead is modelled as a rectangle with semicircular sides, area `(w - h)·h + π·h²/4`. Beads
+/// laid side by side fill the layer exactly when their spacing is that area divided by `h`:
+/// `w - h·(1 - π/4)`.
+pub fn bead_spacing(width: f64, height: f64) -> f64 {
+    width - height * (1.0 - std::f64::consts::FRAC_PI_4)
+}
+
+/// Bead cross-section, square millimetres, for the same model.
+pub fn bead_area(width: f64, height: f64) -> f64 {
+    (width - height) * height + std::f64::consts::FRAC_PI_4 * height * height
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bead_model_is_consistent() {
+        // Example values for tests only.
+        let (w, h) = (0.45, 0.2);
+        assert!((bead_area(w, h) - bead_spacing(w, h) * h).abs() < 1e-12);
+        // A round bead (w == h) is a circle.
+        assert!((bead_area(0.4, 0.4) - std::f64::consts::PI * 0.04).abs() < 1e-12);
+    }
+}

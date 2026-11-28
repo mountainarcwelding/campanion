@@ -157,6 +157,8 @@ struct App {
     resin: ResinSession,
     resin_undo: Vec<ResinSnapshot>,
     resin_view3d: View3d,
+    fdm: crate::fdm_ui::FdmSession,
+    fdm_view3d: View3d,
     resin_generate: ResinGenerateJob,
     orient_drag: Option<OrientDrag>,
     /// True between the start and end of a paint drag, so one stroke is one undo step.
@@ -221,6 +223,8 @@ impl App {
             resin: ResinSession::default(),
             resin_undo: Vec::new(),
             resin_view3d: View3d::default(),
+            fdm: crate::fdm_ui::FdmSession::default(),
+            fdm_view3d: View3d::default(),
             resin_generate: ResinGenerateJob::default(),
             orient_drag: None,
             resin_paint_stroke: false,
@@ -234,6 +238,10 @@ impl App {
         let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
         if is_part_ext(ext) {
             self.import_part(path);
+            return;
+        }
+        if ext.eq_ignore_ascii_case("json") && std::fs::read_to_string(path).is_ok_and(|text| campanion_cli::fff::is_fff_job(&text)) {
+            self.open_fff_job(path);
             return;
         }
         if path_looks_like_job(path) {
@@ -927,7 +935,17 @@ impl App {
         let p1_set = set == Some("p1") || dir_name == Some("gui-shots-p1");
         let heads_set = set == Some("heads") || dir_name == Some("gui-shots-heads");
         let l2_set = set == Some("l2") || dir_name == Some("gui-shots-l2");
-        let plan = if l2_set {
+        let fdm_set = set == Some("fdm") || dir_name == Some("gui-shots-fdm");
+        let plan = if fdm_set {
+            // The example FFF job (example values for tests only), sliced with `campanion fff`'s code.
+            vec![
+                (Workspace::Fdm, ModeTab::Slice, "fdm-slice-all-layers.png".to_string()),
+                (Workspace::Fdm, ModeTab::Slice, "fdm-slice-layer-25-infill.png".to_string()),
+                (Workspace::Fdm, ModeTab::Slice, "fdm-slice-first-layer-top.png".to_string()),
+                (Workspace::Fdm, ModeTab::Slice, "fdm-slice-top-skin.png".to_string()),
+                (Workspace::Fdm, ModeTab::Export, "fdm-export-gcode.png".to_string()),
+            ]
+        } else if l2_set {
             // The opened FILE as posted: Export (generic-output warning on a job without a
             // machine profile) and Simulate (head-change marks on the timeline).
             vec![
@@ -1022,6 +1040,10 @@ impl App {
             return;
         }
         if name.is_some_and(|name| name.starts_with("l2-")) {
+            return;
+        }
+        if let Some(name) = name.filter(|name| name.starts_with("fdm-")) {
+            self.prepare_fdm_screenshot(name);
             return;
         }
         if name.is_some_and(|name| name.starts_with("resin-p1-")) {
@@ -2584,8 +2606,11 @@ impl App {
                     });
                 } else if self.state.workspace == Workspace::Fdm {
                     ribbon_group(ui, "Export", |ui| {
-                        if ribbon_command(ui, "Export File", false).clicked() {
-                            self.export_gcode();
+                        if ribbon_command(ui, "Export File", false)
+                            .on_hover_text("Write the sliced FDM G-code (same output as `campanion fff`).")
+                            .clicked()
+                        {
+                            self.export_fdm();
                         }
                     });
                 } else {
@@ -2923,9 +2948,13 @@ impl App {
     }
 
     fn body(&mut self, ui: &mut egui::Ui) {
-        let show_tree =
-            self.state.show_tree && self.state.tab != ModeTab::Run && self.state.tab != ModeTab::Slice && self.state.tab != ModeTab::Simulate;
-        let show_props = self.state.show_properties && self.state.tab != ModeTab::Slice;
+        let fdm_export = self.state.workspace == Workspace::Fdm && self.state.tab == ModeTab::Export;
+        let show_tree = self.state.show_tree
+            && self.state.tab != ModeTab::Run
+            && self.state.tab != ModeTab::Slice
+            && self.state.tab != ModeTab::Simulate
+            && !fdm_export;
+        let show_props = self.state.show_properties && self.state.tab != ModeTab::Slice && !fdm_export;
         if show_tree {
             egui::Panel::left("tree").resizable(true).default_size(240.0).frame(panel_frame()).show(ui, |ui| {
                 self.process_tree(ui);
@@ -2959,8 +2988,10 @@ impl App {
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::WINDOW).inner_margin(8.0)).show(ui, |ui| match self.state.tab {
             ModeTab::Process => self.process_tab(ui),
-            ModeTab::Slice if self.state.workspace == Workspace::Resin || self.state.workspace == Workspace::Fdm => self.slice_tab(ui),
+            ModeTab::Slice if self.state.workspace == Workspace::Fdm => self.fdm_slice_tab(ui),
+            ModeTab::Slice if self.state.workspace == Workspace::Resin => self.slice_tab(ui),
             ModeTab::Export if self.state.workspace == Workspace::Resin => self.resin_export_center(ui),
+            ModeTab::Export if self.state.workspace == Workspace::Fdm => self.fdm_export_center(ui),
             ModeTab::Export => self.cutting_export_center(ui),
             ModeTab::Simulate => self.viewport_panel(ui, "Simulate"),
             ModeTab::Supports => self.supports_center(ui),
@@ -4114,6 +4145,160 @@ impl App {
         {
             ui.label(RichText::new(format!("#{index}: ({:.3}, {:.3}, {:.3}) mm", point.x, point.y, point.contact_z)).size(12.0));
         }
+    }
+
+    fn prepare_fdm_screenshot(&mut self, name: &str) {
+        if !self.fdm.sliced() {
+            let Some(path) = screenshot_part_path("fff/example.fff.json") else {
+                self.state.status = "examples/fff/example.fff.json not found".to_string();
+                return;
+            };
+            self.open_fff_job(&path);
+            self.slice_fdm();
+        }
+        let last = self.fdm.layers.len().saturating_sub(1);
+        self.fdm.single = false;
+        self.fdm.travels = false;
+        let standard = if name.contains("first-layer") {
+            self.fdm.layer = 0;
+            self.fdm.single = true;
+            self.fdm.travels = true;
+            campanion_view::StandardView::Top
+        } else if name.contains("layer-25") {
+            self.fdm.layer = 24.min(last);
+            self.fdm.travels = true;
+            campanion_view::StandardView::Iso
+        } else if name.contains("top-skin") {
+            self.fdm.layer = last;
+            self.fdm.single = true;
+            campanion_view::StandardView::Top
+        } else {
+            self.fdm.layer = last;
+            campanion_view::StandardView::Iso
+        };
+        self.fdm_view3d = View3d::default();
+        self.fdm_view3d.set_standard(standard);
+        self.fdm_view3d.user_adjusted = false;
+        if name.contains("export") {
+            self.state.set_workspace(Workspace::Fdm);
+            let _ = self.state.set_tab(ModeTab::Export);
+        }
+    }
+
+    fn open_fff_job(&mut self, path: &Path) {
+        self.fdm.open(path);
+        self.state.set_workspace(Workspace::Fdm);
+        let _ = self.state.set_tab(ModeTab::Slice);
+        self.state.remember_open(path.to_path_buf());
+        if self.state.export_name.is_empty()
+            && let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+        {
+            self.state.export_name = stem.trim_end_matches(".fff").to_string();
+        }
+        self.state.status = format!("Opened FDM job {} — press Slice", path.display());
+        self.file_dialog = None;
+    }
+
+    fn slice_fdm(&mut self) {
+        self.fdm.slice(&self.profile_store);
+        self.fdm_view3d = View3d::default();
+        self.fdm_view3d.set_standard(campanion_view::StandardView::Iso);
+        self.fdm_view3d.user_adjusted = false;
+        self.state.status = match &self.fdm.error {
+            Some(err) => format!("Slice failed: {err}"),
+            None => format!("Sliced {} layer(s)", self.fdm.layers.len()),
+        };
+    }
+
+    fn export_fdm(&mut self) {
+        if self.fdm.gcode.is_empty() {
+            self.state.status = "Slice the FDM job before exporting".to_string();
+            return;
+        }
+        match export_destination(&self.state.export_path, &self.state.export_name, ".gcode") {
+            Ok(path) => {
+                self.state.status = match write_gcode(&path, &self.fdm.gcode) {
+                    Ok(()) => format!("Wrote {}", path.display()),
+                    Err(err) => err,
+                };
+            }
+            Err(err) => self.state.status = err,
+        }
+    }
+
+    fn fdm_slice_tab(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let reason = if self.fdm.job_path.is_none() { Some("Open a campanion-fff/1 job first (File → Open job…)") } else { None };
+            if resin_ui::primary_button(ui, "Slice", reason) {
+                self.slice_fdm();
+            }
+            ui.add_space(8.0);
+            if let Some(path) = &self.fdm.job_path {
+                ui.label(RichText::new(format!("Job: {}", path.display())).size(12.0));
+            }
+        });
+        ui.label(RichText::new(crate::session::GUI_PREVIEW_NOTICE).color(theme::MUTED).size(11.0));
+        if self.fdm.sliced() && !ui.ctx().egui_wants_keyboard_input() {
+            if ui.input(|input| input.key_pressed(egui::Key::ArrowUp)) {
+                self.fdm.step(1);
+            }
+            if ui.input(|input| input.key_pressed(egui::Key::ArrowDown)) {
+                self.fdm.step(-1);
+            }
+        }
+        ui.add_space(4.0);
+        let avail = ui.available_size();
+        ui.horizontal_top(|ui| {
+            let side = 230.0f32;
+            ui.vertical(|ui| {
+                ui.set_width((avail.x - side - 16.0).max(200.0));
+                ui.set_height(avail.y);
+                if self.fdm.sliced() {
+                    let scene = self.fdm.scene();
+                    let _ = view3d::show_with_controls(ui, &mut self.fdm_view3d, &scene, "Layer preview (feature colours; lower layers dimmed)");
+                } else {
+                    placeholder_pane(ui, "Slice to see the paths layer by layer.");
+                }
+            });
+            ui.vertical(|ui| {
+                ui.set_width(side);
+                egui::ScrollArea::vertical().id_salt("fdm-side").show(ui, |ui| {
+                    ui.vertical_centered(|ui| crate::fdm_ui::layer_controls(ui, &mut self.fdm));
+                    ui.separator();
+                    crate::fdm_ui::legend(ui);
+                    ui.separator();
+                    crate::fdm_ui::report(ui, &self.fdm);
+                });
+            });
+        });
+    }
+
+    fn fdm_export_center(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Exported G-code").strong().size(14.0));
+        ui.label(RichText::new(crate::session::GUI_PREVIEW_NOTICE).color(theme::MUTED).size(11.0));
+        crate::fdm_ui::report(ui, &self.fdm);
+        if self.fdm.gcode.is_empty() {
+            placeholder_pane(ui, "Slice the job on the Slice tab to see its G-code here.");
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label("Save to");
+            ui.add(egui::TextEdit::singleline(&mut self.state.export_path).desired_width(260.0).hint_text("folder"));
+            ui.label("File name");
+            ui.add(egui::TextEdit::singleline(&mut self.state.export_name).desired_width(140.0));
+            ui.label(".gcode");
+            if ui.button("Export File").clicked() {
+                self.export_fdm();
+            }
+            ui.label(RichText::new(format!("{} lines", self.fdm.gcode.lines().count())).color(theme::MUTED).size(11.0));
+        });
+        egui::ScrollArea::vertical().id_salt("fdm-gcode").auto_shrink([false, false]).show(ui, |ui| {
+            let shown: String = self.fdm.gcode.lines().take(400).collect::<Vec<_>>().join("\n");
+            ui.label(RichText::new(shown).monospace().size(11.0));
+            if self.fdm.gcode.lines().count() > 400 {
+                ui.label(RichText::new("… (first 400 lines shown; Export File writes all of it)").color(theme::MUTED).size(11.0));
+            }
+        });
     }
 
     fn slice_tab(&mut self, ui: &mut egui::Ui) {

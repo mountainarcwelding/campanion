@@ -33,10 +33,12 @@
 
 use campanion_ir::{ArcSense, ClBlock, ClMotion, Document, Event, Plane, RotaryAxisKind, RotarySetup, SpindleSpeed, TurningSetup};
 
+mod fff;
 mod sim;
 mod stock;
 mod view3d;
 
+pub use fff::{FffLayerView, FffRun, FffSceneOptions, feature_color, feature_label, fff_layers, fff_scene};
 pub use sim::{MachineSim, SimHit, SimSample, SimSolid, tessellate_box, tessellate_cylinder};
 pub use stock::{StockDraw, StockLine, StockMovie, StockTri, StockViewKind, stock_bounds, tessellate_stock};
 pub use view3d::{
@@ -2594,7 +2596,7 @@ mod tests {
         let blocks = vec![
             ClBlock::Motion(ClMotion::Rapid { to: pose(0.0, 0.0, 20.0), feed: None }),
             ClBlock::Motion(ClMotion::Rapid { to: pose(0.0, 0.0, 0.0), feed: None }),
-            ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 2.0), feed: 100.0, role: MoveRole::Cut, power: None }),
+            ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 2.0), feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }),
             ClBlock::Motion(ClMotion::Arc {
                 to: pose(0.0, 10.0, 4.0),
                 plane: Plane::Xy,
@@ -2614,7 +2616,7 @@ mod tests {
                 role: MoveRole::Cut,
                 power: None,
             }),
-            ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 5.0), feed: 100.0, role: MoveRole::Plunge, power: None }),
+            ClBlock::Motion(ClMotion::Linear { to: pose(10.0, 0.0, 5.0), feed: 100.0, role: MoveRole::Plunge, power: None, extrude_mm: None }),
         ];
         let path = ClPath::try_new(Some("curves".to_string()), None, CompensationMode::Off, feeds, None, Vec::new(), blocks).expect("path");
         let program = Program::try_new(None, Vec::new(), None, vec![path], Vec::new(), Vec::new(), None).expect("program");
@@ -2865,11 +2867,23 @@ mod tests {
         let feeds = Feeds::try_new(1000.0, None, None, Some(300.0), None).expect("feeds");
         let face0 = vec![
             ClBlock::Motion(ClMotion::Rapid { to: rotary_tip(&setup, 0.0, 0.0, 5.0, 0.0), feed: None }),
-            ClBlock::Motion(ClMotion::Linear { to: rotary_tip(&setup, 20.0, 0.0, 5.0, 0.0), feed: 1000.0, role: MoveRole::Cut, power: None }),
+            ClBlock::Motion(ClMotion::Linear {
+                to: rotary_tip(&setup, 20.0, 0.0, 5.0, 0.0),
+                feed: 1000.0,
+                role: MoveRole::Cut,
+                power: None,
+                extrude_mm: None,
+            }),
         ];
         let face90 = vec![
             ClBlock::Motion(ClMotion::Rapid { to: rotary_tip(&setup, 20.0, 8.0, 5.0, 90.0), feed: None }),
-            ClBlock::Motion(ClMotion::Linear { to: rotary_tip(&setup, 0.0, 8.0, 5.0, 90.0), feed: 1000.0, role: MoveRole::Cut, power: None }),
+            ClBlock::Motion(ClMotion::Linear {
+                to: rotary_tip(&setup, 0.0, 8.0, 5.0, 90.0),
+                feed: 1000.0,
+                role: MoveRole::Cut,
+                power: None,
+                extrude_mm: None,
+            }),
         ];
         let path =
             |name: &str, blocks| ClPath::try_new(Some(name.to_string()), None, CompensationMode::Off, feeds, None, Vec::new(), blocks).expect("path");
@@ -2925,7 +2939,13 @@ mod tests {
         let feeds = Feeds::try_new(800.0, None, None, None, None).expect("feeds");
         let blocks = vec![
             ClBlock::Motion(ClMotion::Rapid { to: rotary_tip(&setup, 0.0, 0.0, 0.0, 10.0), feed: None }),
-            ClBlock::Motion(ClMotion::Linear { to: rotary_tip(&setup, 0.0, 10.0, 0.0, 190.0), feed: 800.0, role: MoveRole::Cut, power: None }),
+            ClBlock::Motion(ClMotion::Linear {
+                to: rotary_tip(&setup, 0.0, 10.0, 0.0, 190.0),
+                feed: 800.0,
+                role: MoveRole::Cut,
+                power: None,
+                extrude_mm: None,
+            }),
         ];
         let path = ClPath::try_new(Some("wrap".into()), None, CompensationMode::Off, feeds, None, Vec::new(), blocks).expect("path");
         let program = Program::try_new(None, Vec::new(), None, vec![path], Vec::new(), Vec::new(), Some(setup)).expect("program");
@@ -3180,7 +3200,7 @@ mod tests {
         let path =
             |name: &str, blocks| ClPath::try_new(Some(name.to_string()), None, CompensationMode::Off, feeds, None, Vec::new(), blocks).expect("path");
         let rapid = |x, z| ClBlock::Motion(ClMotion::Rapid { to: pose(x, 0.0, z), feed: None });
-        let cut = |x, z| ClBlock::Motion(ClMotion::Linear { to: pose(x, 0.0, z), feed: 80.0, role: MoveRole::Cut, power: None });
+        let cut = |x, z| ClBlock::Motion(ClMotion::Linear { to: pose(x, 0.0, z), feed: 80.0, role: MoveRole::Cut, power: None, extrude_mm: None });
         let on = ClBlock::Event(Event::ProcessOn { process: ProcessKind::Spindle, params: ProcessParams::new() });
         let off = ClBlock::Event(Event::ProcessOff { process: ProcessKind::Spindle });
         let clamp = |spindle: &str, closed| ClBlock::Event(Event::ChuckClamp { spindle: spindle.to_string(), clamp: closed });

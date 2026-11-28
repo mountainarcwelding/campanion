@@ -247,6 +247,35 @@ assumed: the bed, offsets and power are left for you to enter.
 }
 ```
 
+### FFF block (`fff`)
+
+An extruder head that prints with `campanion fff` has an `fff` block (allowed in v2 and v3
+profiles). It is separate from the nozzle crib, which FFF slicing does not read. Every number is
+yours; none is shipped. See [fff.md](fff.md). Not yet printed.
+
+| Key | Meaning |
+| --- | --- |
+| `nozzle_diameter` | required, profile units; drives the width and layer-height warnings and `M862.1` |
+| `filament_diameter` | required, profile units; a filament file of another diameter is refused |
+| `e_mode` | required, `absolute` or `relative`, matching your firmware |
+| `start_gcode`, `end_gcode` | required arrays, one G-code line per entry, written verbatim with `{placeholders}` filled; the start lines must home the printer and should leave the nozzle raised |
+| `max_volumetric_speed` | optional, mm³/s (profile units cubed); checked, never used to pick speeds |
+| `printer_model` | optional; `prusa_fff` writes `M862.3 P"model"` when it is set |
+
+An FFF job also needs `work_area` `x_min`, `x_max`, `y_min`, `y_max` and `z_max`.
+
+```json
+"fff": {
+  "nozzle_diameter": 0.4,
+  "filament_diameter": 1.75,
+  "e_mode": "absolute",
+  "start_gcode": ["G28", "G1 Z5 F600"],
+  "end_gcode": ["G91", "G1 Z5 F600", "G90", "M84"]
+}
+```
+
+The numbers above are example values for illustration only.
+
 ### Head change (`head_change`)
 
 On a machine with more than one head, each head may have a `head_change` block. A job that runs

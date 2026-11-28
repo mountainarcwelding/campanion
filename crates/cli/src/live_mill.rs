@@ -512,7 +512,7 @@ fn emit_step(spec: &MillSpec, step: Step, prev: Uv) -> Result<ClMotion, CliError
         Step::Rapid { u, v, d } => rapid(spec, u, v, d),
         Step::Linear { u, v, d, role } => {
             let to = pose_at(spec, u, v, d)?;
-            Ok(ClMotion::Linear { to, feed: spec.feed, role, power: None })
+            Ok(ClMotion::Linear { to, feed: spec.feed, role, power: None, extrude_mm: None })
         }
         Step::Arc { u, v, d, cu, cv, cd, ccw, role } => {
             if matches!(spec.frame, MillFrame::Front { .. } | MillFrame::FrontY { .. }) {

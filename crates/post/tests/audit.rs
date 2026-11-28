@@ -195,7 +195,7 @@ fn motion_from(pos: [f64; 3], cut: &Cut) -> Option<(ClMotion, [f64; 3])> {
     match cut.kind {
         CutKind::Line { x, y, z } => {
             let end = [x, y, z];
-            let motion = ClMotion::Linear { to: pose_at(x, y, z)?, feed: cut.feed, role: MoveRole::Cut, power: None };
+            let motion = ClMotion::Linear { to: pose_at(x, y, z)?, feed: cut.feed, role: MoveRole::Cut, power: None, extrude_mm: None };
             Some((motion, end))
         }
         CutKind::Arc { plane, radius, sweep, ccw, axial } => arc_motion(pos, plane, radius, sweep, ccw, axial, cut.feed, false),
@@ -991,12 +991,14 @@ fn rotary_program(spec: &RotarySpec) -> Option<Program> {
             feed: spec.feed,
             role: MoveRole::Cut,
             power: None,
+            extrude_mm: None,
         }),
         ClBlock::Motion(ClMotion::Linear {
             to: turned(setup, spec.x + spec.distance + 10.0, spec.y, spec.z, spec.angle)?,
             feed: spec.feed,
             role: MoveRole::Cut,
             power: None,
+            extrude_mm: None,
         }),
         ClBlock::Event(Event::ProcessOff { process: ProcessKind::Spindle }),
     ];

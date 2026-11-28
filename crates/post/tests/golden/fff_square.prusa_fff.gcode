@@ -1,0 +1,59 @@
+; example program for tests only
+; post: prusa_fff (Prusa firmware (FFF))
+G21
+G90
+M83
+M862.3 P"EXAMPLE"
+M862.1 P0.4
+M140 S60
+M104 S215
+M190 S60
+M109 S215
+M107
+; start_gcode begin
+G28 ; home
+M109 S215
+; braces {kept}
+; start_gcode end
+G90
+M83
+G92 E0
+;LAYER 0 Z 0.2
+M73 P0 R1
+G0 X10 Y10 Z0.4 F9000
+G0 Z0.2
+;FEATURE external_perimeter
+G1 X20 E0.332 F1200
+G1 Y20 E0.332
+G1 X10 E0.332
+G1 Y10 E0.332
+;FEATURE infill
+G0 X10.5 Y10.5 F9000
+G1 X19.5 Y19.5 E0.42257 F1200
+G1 E-0.8 F2100
+G0 X30 Y30 F9000
+;LAYER 1 Z 0.4
+M73 P48 R1
+M106 S128
+G1 E-0.8 F2100
+G0 X10 Y10 Z0.6 F9000
+G0 Z0.4
+G1 E0.8 F2100
+;FEATURE external_perimeter
+G1 X20 E0.332 F1200
+G1 Y20 E0.332
+G1 X10 E0.332
+G1 Y10 E0.332
+;FEATURE infill
+G0 X10.5 Y10.5 F9000
+G1 X19.5 Y19.5 E0.42256 F1200
+G1 E-0.8 F2100
+M107
+M104 S0
+M140 S0
+; end_gcode begin
+G91
+G1 Z10 F600
+G90
+M84
+; end_gcode end

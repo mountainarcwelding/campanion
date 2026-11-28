@@ -1,0 +1,29 @@
+//! Planar FFF (fused-filament fabrication) slicing.
+//!
+//! A triangle mesh is cut into layers ([`slice`]), each layer's islands get walls, skins and
+//! infill, and everything is put in print order. The output is feature-tagged paths per layer
+//! with no machine knowledge: speeds, temperatures, retraction and G-code are added by the
+//! caller (the CLI builds an IR program from it). Every number comes from [`SliceSettings`],
+//! which has no defaults.
+//!
+//! Clean room: written from public descriptions of how slicers behave. No slicer source was
+//! read or copied.
+
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
+mod error;
+mod plan;
+pub mod poly;
+mod program;
+pub mod region;
+pub mod scan;
+mod settings;
+pub mod slice;
+
+pub use error::{FffError, Result};
+pub use plan::{PathKind, PrintLayer, PrintPath, SliceWarning, SlicedPrint, plan_layers, slice};
+pub use program::{
+    ALL_KINDS, Cooling, FanPlan, PrintParams, Speeds, Temps, build_program, feature_of, filament_area, filament_per_mm, verify_options, width_of,
+};
+pub use settings::{Brim, MAX_LAYERS, Seam, Skirt, SliceSettings, Widths, bead_area, bead_spacing};
+pub use slice::{Island, WeldedMesh};

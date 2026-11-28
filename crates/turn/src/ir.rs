@@ -50,7 +50,7 @@ fn cl_block(motion: TurnMove, cut_feed: f64) -> Result<ClBlock> {
 fn cl_move(motion: TurnMove, cut_feed: f64) -> Result<ClMotion> {
     Ok(match motion {
         TurnMove::Rapid { z, x } => ClMotion::Rapid { to: pose_at(z, x)?, feed: None },
-        TurnMove::Feed { z, x } => ClMotion::Linear { to: pose_at(z, x)?, feed: cut_feed, role: MoveRole::Cut, power: None },
+        TurnMove::Feed { z, x } => ClMotion::Linear { to: pose_at(z, x)?, feed: cut_feed, role: MoveRole::Cut, power: None, extrude_mm: None },
         TurnMove::Arc { z, x, cz, cx, ccw } => ClMotion::Arc {
             to: pose_at(z, x)?,
             plane: Plane::Zx,

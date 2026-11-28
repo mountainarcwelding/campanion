@@ -1,0 +1,3179 @@
+{
+  "$defs": {
+    "ArcSense": {
+      "description": "Clockwise or counter-clockwise when looking along the plane normal (+Z for XY, +Y for ZX, +X for YZ).",
+      "oneOf": [
+        {
+          "const": "cw",
+          "description": "Clockwise.",
+          "type": "string"
+        },
+        {
+          "const": "ccw",
+          "description": "Counter-clockwise.",
+          "type": "string"
+        }
+      ]
+    },
+    "AssemblySegment": {
+      "additionalProperties": false,
+      "description": "One cylinder in a holder stack. Diameter and length are millimetres.",
+      "properties": {
+        "diameter": {
+          "format": "double",
+          "type": "number"
+        },
+        "length": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "diameter",
+        "length"
+      ],
+      "type": "object"
+    },
+    "Axis": {
+      "additionalProperties": false,
+      "description": "One joint.",
+      "properties": {
+        "chain": {
+          "$ref": "#/$defs/KinematicNode"
+        },
+        "id": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/AxisKind"
+        },
+        "limits": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AxisLimits"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "name": {
+          "$ref": "#/$defs/AxisName"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "chain"
+      ],
+      "type": "object"
+    },
+    "AxisBlock": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AxisMotion",
+          "description": "Joint move."
+        },
+        {
+          "$ref": "#/$defs/Event",
+          "description": "The same events a tool-space path can carry."
+        }
+      ],
+      "description": "One axis-space step."
+    },
+    "AxisIndex": {
+      "additionalProperties": false,
+      "description": "Zero-based index of an axis past the nine letters. Valid values are `9..MAX_AXES`.",
+      "properties": {
+        "index": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "index"
+      ],
+      "type": "object"
+    },
+    "AxisKind": {
+      "description": "Linear travel or rotation.",
+      "oneOf": [
+        {
+          "const": "linear",
+          "description": "Millimetres along the kinematic direction.",
+          "type": "string"
+        },
+        {
+          "const": "rotary",
+          "description": "Radians about the kinematic direction, right-handed.",
+          "type": "string"
+        }
+      ]
+    },
+    "AxisLetter": {
+      "description": "X Y Z A B C U V W, in that order. Further axes use an index.",
+      "oneOf": [
+        {
+          "const": "X",
+          "description": "Linear X.",
+          "type": "string"
+        },
+        {
+          "const": "Y",
+          "description": "Linear Y.",
+          "type": "string"
+        },
+        {
+          "const": "Z",
+          "description": "Linear Z.",
+          "type": "string"
+        },
+        {
+          "const": "A",
+          "description": "Rotary about X.",
+          "type": "string"
+        },
+        {
+          "const": "B",
+          "description": "Rotary about Y.",
+          "type": "string"
+        },
+        {
+          "const": "C",
+          "description": "Rotary about Z.",
+          "type": "string"
+        },
+        {
+          "const": "U",
+          "description": "Secondary linear parallel to X.",
+          "type": "string"
+        },
+        {
+          "const": "V",
+          "description": "Secondary linear parallel to Y.",
+          "type": "string"
+        },
+        {
+          "const": "W",
+          "description": "Secondary linear parallel to Z.",
+          "type": "string"
+        }
+      ]
+    },
+    "AxisLimits": {
+      "additionalProperties": false,
+      "description": "Inclusive travel limits. Millimetres when linear, radians when rotary.",
+      "properties": {
+        "max": {
+          "format": "double",
+          "type": "number"
+        },
+        "min": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "min",
+        "max"
+      ],
+      "type": "object"
+    },
+    "AxisMotion": {
+      "description": "Axis-space motion. Targets are joint values at the end of the move.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Joint rapid.",
+          "properties": {
+            "feed": {
+              "default": null,
+              "description": "Optional rapid feed.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "targets": {
+              "description": "End joint values.",
+              "items": {
+                "$ref": "#/$defs/AxisTarget"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "rapid",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "targets"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Joint linear feed.",
+          "properties": {
+            "feed": {
+              "description": "Feed.",
+              "format": "double",
+              "type": "number"
+            },
+            "targets": {
+              "description": "End joint values.",
+              "items": {
+                "$ref": "#/$defs/AxisTarget"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "linear",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "targets",
+            "feed"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Arc expressed in the machine base frame, with joint values at the end.",
+          "properties": {
+            "center": {
+              "$ref": "#/$defs/Vec3",
+              "description": "Arc centre in the base frame, millimetres."
+            },
+            "feed": {
+              "description": "Feed.",
+              "format": "double",
+              "type": "number"
+            },
+            "plane": {
+              "$ref": "#/$defs/Plane",
+              "description": "Plane."
+            },
+            "sense": {
+              "$ref": "#/$defs/ArcSense",
+              "description": "Clockwise or counter-clockwise."
+            },
+            "targets": {
+              "description": "End joint values.",
+              "items": {
+                "$ref": "#/$defs/AxisTarget"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "arc",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "targets",
+            "plane",
+            "center",
+            "sense",
+            "feed"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Helix in the machine base frame, with joint values at the end.",
+          "properties": {
+            "center": {
+              "$ref": "#/$defs/Vec3",
+              "description": "A point on the helix axis, millimetres."
+            },
+            "feed": {
+              "description": "Feed.",
+              "format": "double",
+              "type": "number"
+            },
+            "plane": {
+              "$ref": "#/$defs/Plane",
+              "description": "Plane."
+            },
+            "sense": {
+              "$ref": "#/$defs/ArcSense",
+              "description": "Clockwise or counter-clockwise."
+            },
+            "sweep": {
+              "description": "Absolute sweep in radians.",
+              "format": "double",
+              "type": "number"
+            },
+            "targets": {
+              "description": "End joint values.",
+              "items": {
+                "$ref": "#/$defs/AxisTarget"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "helix",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "targets",
+            "plane",
+            "center",
+            "sense",
+            "sweep",
+            "feed"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "AxisName": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AxisLetter",
+          "description": "One of X Y Z A B C U V W."
+        },
+        {
+          "$ref": "#/$defs/AxisIndex",
+          "description": "Indexed extra. The index is the zero-based ordinal, from 9 upward."
+        }
+      ],
+      "description": "Letter or index that names an axis."
+    },
+    "AxisTarget": {
+      "additionalProperties": false,
+      "description": "One joint position at the end of an axis-space move.",
+      "properties": {
+        "axis": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "value": {
+          "description": "Millimetres or radians, matching the axis kind.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "axis",
+        "value"
+      ],
+      "type": "object"
+    },
+    "Carrier": {
+      "description": "Which slide carries a rotary joint.",
+      "oneOf": [
+        {
+          "const": "table",
+          "description": "The joint moves the work. Its pivot is in machine coordinates at zero angles.",
+          "type": "string"
+        },
+        {
+          "const": "head",
+          "description": "The joint moves the tool. Its pivot is relative to the gauge point at zero head angles.",
+          "type": "string"
+        }
+      ]
+    },
+    "Channel": {
+      "additionalProperties": false,
+      "description": "A group of axes that move together: one head, spindle or turret.",
+      "properties": {
+        "axes": {
+          "items": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "id": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "axes"
+      ],
+      "type": "object"
+    },
+    "ChannelProgram": {
+      "additionalProperties": false,
+      "description": "Motion for one channel.",
+      "properties": {
+        "blocks": {
+          "items": {
+            "$ref": "#/$defs/AxisBlock"
+          },
+          "type": "array"
+        },
+        "channel": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "channel",
+        "blocks"
+      ],
+      "type": "object"
+    },
+    "ClBlock": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ClMotion",
+          "description": "Geometric move."
+        },
+        {
+          "$ref": "#/$defs/Event",
+          "description": "Process, dwell, tool change or other event."
+        }
+      ],
+      "description": "One tool-space step: a motion or an event."
+    },
+    "ClMotion": {
+      "description": "Tool-space motion. `feed` is millimetres per minute. Rapid feed is `None` for a machine rapid.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Non-cutting positioning move.",
+          "properties": {
+            "feed": {
+              "default": null,
+              "description": "Optional rapid feed.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "to": {
+              "$ref": "#/$defs/Pose",
+              "description": "End pose."
+            },
+            "type": {
+              "const": "rapid",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Straight feed.",
+          "properties": {
+            "extrude_mm": {
+              "description": "Filament length, in millimetres, pushed (positive) or pulled back (negative) during\nthis move. Only extruder programs carry it; it is omitted on disk when absent, so\nevery other program is unchanged. A move whose end equals its start and that carries\na negative length is a retraction; a positive one with no travel is the recovery.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "feed": {
+              "description": "Feed.",
+              "format": "double",
+              "type": "number"
+            },
+            "power": {
+              "description": "Optional process power on this feed, the same quantity as process-on power.\nLaser posts scale 0..1 onto the S word. Ordinary cuts omit it.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "role": {
+              "$ref": "#/$defs/MoveRole",
+              "description": "Cut, lead, plunge or retract."
+            },
+            "to": {
+              "$ref": "#/$defs/Pose",
+              "description": "End pose."
+            },
+            "type": {
+              "const": "linear",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "to",
+            "feed",
+            "role"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Circular feed of at most one full turn. The sense and the endpoints pick the sweep.",
+          "properties": {
+            "center": {
+              "$ref": "#/$defs/Vec3",
+              "description": "Arc centre, millimetres."
+            },
+            "feed": {
+              "description": "Feed.",
+              "format": "double",
+              "type": "number"
+            },
+            "plane": {
+              "$ref": "#/$defs/Plane",
+              "description": "Plane."
+            },
+            "power": {
+              "description": "Optional process power on this feed, the same quantity as process-on power.\nLaser posts scale 0..1 onto the S word. Ordinary cuts omit it.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "role": {
+              "$ref": "#/$defs/MoveRole",
+              "description": "Cut, lead, plunge or retract."
+            },
+            "sense": {
+              "$ref": "#/$defs/ArcSense",
+              "description": "Clockwise or counter-clockwise."
+            },
+            "to": {
+              "$ref": "#/$defs/Pose",
+              "description": "End pose."
+            },
+            "type": {
+              "const": "arc",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "to",
+            "plane",
+            "center",
+            "sense",
+            "feed",
+            "role"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Circular feed plus travel along the plane normal. `sweep` is radians and may exceed one turn.",
+          "properties": {
+            "center": {
+              "$ref": "#/$defs/Vec3",
+              "description": "A point on the helix axis, millimetres."
+            },
+            "feed": {
+              "description": "Feed.",
+              "format": "double",
+              "type": "number"
+            },
+            "plane": {
+              "$ref": "#/$defs/Plane",
+              "description": "Plane."
+            },
+            "power": {
+              "description": "Optional process power on this feed, the same quantity as process-on power.\nLaser posts scale 0..1 onto the S word. Ordinary cuts omit it.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "role": {
+              "$ref": "#/$defs/MoveRole",
+              "description": "Cut, lead, plunge or retract."
+            },
+            "sense": {
+              "$ref": "#/$defs/ArcSense",
+              "description": "Clockwise or counter-clockwise."
+            },
+            "sweep": {
+              "description": "Absolute sweep in radians. One full turn is `2π`.",
+              "format": "double",
+              "type": "number"
+            },
+            "to": {
+              "$ref": "#/$defs/Pose",
+              "description": "End pose."
+            },
+            "type": {
+              "const": "helix",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "to",
+            "plane",
+            "center",
+            "sense",
+            "sweep",
+            "feed",
+            "role"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Spindle-synchronised straight feed (single-point threading). `lead` is millimetres per spindle revolution. Turning programs only.",
+          "properties": {
+            "lead": {
+              "description": "Lead, millimetres per spindle revolution.",
+              "format": "double",
+              "type": "number"
+            },
+            "to": {
+              "$ref": "#/$defs/Pose",
+              "description": "End pose."
+            },
+            "type": {
+              "const": "thread",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "to",
+            "lead"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ClPath": {
+      "additionalProperties": false,
+      "description": "A cutter-location path: what an operation produces before kinematics.",
+      "properties": {
+        "blocks": {
+          "items": {
+            "$ref": "#/$defs/ClBlock"
+          },
+          "type": "array"
+        },
+        "compensation": {
+          "$ref": "#/$defs/CompensationMode"
+        },
+        "continuous": {
+          "description": "Continuous five-axis motion. False keeps the toolpath on one indexed tool axis.\n\nOmitted on disk when false, so a file written before this flag still loads.",
+          "type": "boolean"
+        },
+        "feeds": {
+          "$ref": "#/$defs/Feeds"
+        },
+        "name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pierce": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Vec3"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where the process turns on, when the source operation recorded it."
+        },
+        "singular_cone_deg": {
+          "description": "Half-angle of the singular cone, in degrees.\n\nThe value is in `(0, 10]`. The default is 1. Omitted on disk when it is the default,\nso a file written before this setting still loads. [`crate::solve_path`] holds the\nprimary rotary while the tool axis lies inside this cone of the singular direction.",
+          "format": "double",
+          "type": "number"
+        },
+        "tabs": {
+          "items": {
+            "$ref": "#/$defs/ProfileTab"
+          },
+          "type": "array"
+        },
+        "tool_id": {
+          "default": null,
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "compensation",
+        "feeds",
+        "tabs",
+        "blocks"
+      ],
+      "type": "object"
+    },
+    "CompensationMode": {
+      "description": "Where compensation was applied.",
+      "oneOf": [
+        {
+          "const": "computed",
+          "description": "The path is already offset by the tool radius or half the kerf.",
+          "type": "string"
+        },
+        {
+          "const": "controller_left",
+          "description": "A later post should keep the tool to the left of travel.",
+          "type": "string"
+        },
+        {
+          "const": "controller_right",
+          "description": "A later post should keep the tool to the right of travel.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "No radius compensation.",
+          "type": "string"
+        }
+      ]
+    },
+    "CoolantMode": {
+      "description": "Coolant, air or process assist.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "Coolant off.",
+          "type": "string"
+        },
+        {
+          "const": "flood",
+          "description": "Flood coolant.",
+          "type": "string"
+        },
+        {
+          "const": "mist",
+          "description": "Mist coolant.",
+          "type": "string"
+        },
+        {
+          "const": "air",
+          "description": "Air blast.",
+          "type": "string"
+        },
+        {
+          "const": "through_tool",
+          "description": "Through-tool coolant.",
+          "type": "string"
+        },
+        {
+          "const": "assist",
+          "description": "Gas or air assist for a laser, plasma or similar process.",
+          "type": "string"
+        }
+      ]
+    },
+    "CutterSense": {
+      "description": "Helix sense of a rotating router cutter.\n\nStored on a diameter tool. Omitted, compensation stays the flat diameter offset. Sense is\ndata for the job and the verifier; it does not change the 2D offset.",
+      "oneOf": [
+        {
+          "const": "upcut",
+          "description": "Chips climb the flute toward the shank.",
+          "type": "string"
+        },
+        {
+          "const": "downcut",
+          "description": "Chips are pushed toward the tip.",
+          "type": "string"
+        },
+        {
+          "const": "compression",
+          "description": "Upcut at the tip, downcut above that. Requires [`Tool`]'s `upcut_length`.",
+          "type": "string"
+        }
+      ]
+    },
+    "Event": {
+      "description": "One non-motion step.\n\nIn a turning program [`Event::CAxis`] engages a spindle as a positioning C axis and\n[`Event::SpindleBrake`] clamps that spindle. [`Event::LiveToolOn`] starts the driven tool.\n[`Event::FaceInterpolation`] and [`Event::CylinderInterpolation`] select a Cartesian face frame\nor an unrolled cylinder frame; both require the C axis to be engaged when a post writes them.\n`Pose::rotary` on a motion in that program is the C angle in degrees: finite, absolute value\nat most 99999. A live-tool event does not require a turning setup.\n[`Event::SpindleOrient`] turns a spindle to an angle in `0..360` degrees. A secondary-spindle\norient is written while that spindle is not selected.\n[`Event::ChuckClamp`], [`Event::SpindleSync`], [`Event::SpindleRun`] and [`Event::SpindleMove`]\nhand a part between spindles. `SpindleRun` runs a spindle that is not the active binding's spindle.\n[`Event::HeadIndex`] sets the named head's B angle. The tool axis of the moves that follow is\n`(cos b_deg, 0, sin b_deg)`. [`Event::Tailstock`] advances or retracts the tailstock. Hold\nforce and travel are machine settings; the event carries no position.\n[`Event::SteadyRest`] clamps or unclamps the steady rest. The rest is positioned in setup;\nthe event carries no position.\n[`Event::PartsCatcher`] moves the parts catcher into position to catch a part, or out of the\nwork envelope. [`Event::BarFeed`] commands a bar feeder. Optional lengths are one-line\noverrides in millimetres: part length plus cutoff and facing allowance, and minimum clamping\nlength.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Turn a process on. `params` includes pierce and post timing.",
+          "properties": {
+            "params": {
+              "$ref": "#/$defs/ProcessParams",
+              "description": "Speeds, delays and toggles."
+            },
+            "process": {
+              "$ref": "#/$defs/ProcessKind",
+              "description": "Which process."
+            },
+            "type": {
+              "const": "process_on",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "process",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Turn a process off.",
+          "properties": {
+            "process": {
+              "$ref": "#/$defs/ProcessKind",
+              "description": "Which process."
+            },
+            "type": {
+              "const": "process_off",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "process"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Pause, in seconds. The tool does not move.",
+          "properties": {
+            "seconds": {
+              "description": "Seconds. Zero is allowed.",
+              "format": "double",
+              "type": "number"
+            },
+            "type": {
+              "const": "dwell",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "seconds"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Select a tool by its id.",
+          "properties": {
+            "head": {
+              "description": "Head that holds the tool, on a multi-head program (`campanion-ir/2`). Absent on a\nsingle-head program, which keeps its `/1` bytes.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tool_id": {
+              "description": "Tool id.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "tool_change",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tool_id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Hand the work to another head on the same machine (`campanion-ir/2`).\n\n`from` is the head that was working, or `None` at the start of the program. The event\ncarries no machine values: the retract, corridor, park, activate and offset lines come\nfrom the user's machine profile when the program is posted.",
+          "properties": {
+            "from": {
+              "description": "Head that was working. `None` selects the first head of the program.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "to": {
+              "description": "Head that takes over.",
+              "type": "string"
+            },
+            "type": {
+              "const": "head_change",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Coolant or assist.",
+          "properties": {
+            "mode": {
+              "$ref": "#/$defs/CoolantMode",
+              "description": "Mode."
+            },
+            "type": {
+              "const": "coolant",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "mode"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Probe. `toward` is the expected contact pose when the path states one.",
+          "properties": {
+            "feed": {
+              "default": null,
+              "description": "Probe feed, millimetres per minute.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "toward": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Pose"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Expected contact, when known."
+            },
+            "type": {
+              "const": "probe",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Human-readable note. Posts may emit it as a comment.",
+          "properties": {
+            "text": {
+              "description": "Note text.",
+              "type": "string"
+            },
+            "type": {
+              "const": "comment",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Named extension point. `name` is not a machine code.",
+          "properties": {
+            "name": {
+              "description": "Event name.",
+              "type": "string"
+            },
+            "params": {
+              "additionalProperties": {
+                "$ref": "#/$defs/ParamValue"
+              },
+              "description": "Named parameters.",
+              "type": "object"
+            },
+            "type": {
+              "const": "custom",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Named program stop. A post template may write a cited code; otherwise this is a comment.",
+          "properties": {
+            "name": {
+              "description": "Stop name, for example `wire_stop`.",
+              "type": "string"
+            },
+            "type": {
+              "const": "program_stop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Wait until every channel listed on this sync id arrives.",
+          "properties": {
+            "id": {
+              "description": "Sync point id.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "sync",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Use the named spindle as a positioning C axis (`engage: true`) or return it to turning (`false`).",
+          "properties": {
+            "engage": {
+              "description": "`true` engages the C axis. `false` returns the spindle to turning.",
+              "type": "boolean"
+            },
+            "spindle": {
+              "description": "Spindle name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "c_axis",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "spindle",
+            "engage"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Clamp (`true`) or release (`false`) the named spindle's brake while the C axis holds position.\n\nSpindle `sub` is the secondary caliper brake and does not need a C axis. Any other spindle\nmust have one.",
+          "properties": {
+            "clamp": {
+              "description": "`true` clamps the brake. `false` releases it.",
+              "type": "boolean"
+            },
+            "spindle": {
+              "description": "Spindle name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "spindle_brake",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "spindle",
+            "clamp"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Orient the named spindle. `angle_deg` is finite and in `0..360`.\n\nThe post writes a secondary-spindle orient while that spindle is not selected.",
+          "properties": {
+            "angle_deg": {
+              "description": "Angle in degrees, from 0 inclusive to 360 exclusive.",
+              "format": "double",
+              "type": "number"
+            },
+            "spindle": {
+              "description": "Spindle name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "spindle_orient",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "spindle",
+            "angle_deg"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Start the live (driven) tool. `rpm` > 0, finite, at most 100000.",
+          "properties": {
+            "direction": {
+              "$ref": "#/$defs/LiveDirection",
+              "description": "Forward or reverse."
+            },
+            "rpm": {
+              "description": "Revolutions per minute.",
+              "format": "double",
+              "type": "number"
+            },
+            "type": {
+              "const": "live_tool_on",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "rpm",
+            "direction"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Stop the live tool.",
+          "properties": {
+            "type": {
+              "const": "live_tool_off",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Cartesian face interpolation. While on, a pose tip (x, y, z) is a point on the part face\nframe: x, y Cartesian about the spindle axis, z axial. Poses carry no rotary. Arcs may use\n[`crate::Plane::Xy`].",
+          "properties": {
+            "on": {
+              "description": "`true` selects the face frame. `false` leaves it.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "face_interpolation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "on"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Cylinder interpolation. While on (`radius` Some, > 0), tip.x is the radius of the tool tip,\ntip.y is the distance unrolled along the circumference at `radius` (C degrees = y / radius\nin radians), z axial. Arcs may use [`crate::Plane::Yz`]. `None` turns it off.",
+          "properties": {
+            "radius": {
+              "default": null,
+              "description": "Mapping radius in millimetres. Absent or `None` leaves cylinder interpolation.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "cylinder_interpolation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Clamp (`true`) or unclamp (`false`) the named chuck.",
+          "properties": {
+            "clamp": {
+              "description": "`true` clamps. `false` unclamps.",
+              "type": "boolean"
+            },
+            "spindle": {
+              "description": "Spindle name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "chuck_clamp",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "spindle",
+            "clamp"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Engage or cancel synchronous spindle control.\n\n`phase_deg` is only allowed when `engage` is true. It is finite and in `0..360`.",
+          "properties": {
+            "engage": {
+              "description": "`true` engages sync. `false` cancels it.",
+              "type": "boolean"
+            },
+            "phase_deg": {
+              "description": "Phase in degrees. Absent when sync has no phase, and when sync is cancelled.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "spindle_sync",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "engage"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Run or stop a spindle that is not the active binding's spindle.\n\n`rpm` 0 stops the spindle. `reverse` selects the reverse direction when `rpm` is above 0.",
+          "properties": {
+            "reverse": {
+              "description": "`true` runs reverse. Ignored when `rpm` is 0.",
+              "type": "boolean"
+            },
+            "rpm": {
+              "description": "Revolutions per minute. Zero stops the spindle.",
+              "format": "double",
+              "type": "number"
+            },
+            "spindle": {
+              "description": "Spindle name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "spindle_run",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "spindle",
+            "rpm",
+            "reverse"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move a spindle housing along Z.\n\n`feed` absent is a rapid. `machine` selects machine coordinates.",
+          "properties": {
+            "feed": {
+              "description": "Feed, millimetres per minute. Absent is a rapid.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "machine": {
+              "description": "`true` is a machine-coordinate move.",
+              "type": "boolean"
+            },
+            "spindle": {
+              "description": "Spindle name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "spindle_move",
+              "type": "string"
+            },
+            "z": {
+              "description": "Housing position along Z, millimetres.",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "spindle",
+            "z",
+            "machine"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Index the named head's B axis, in degrees.\n\n`b_deg` is finite. The tool axis from the tip toward the pivot is `(cos b_deg, 0, sin b_deg)`.",
+          "properties": {
+            "b_deg": {
+              "description": "Head angle, degrees.",
+              "format": "double",
+              "type": "number"
+            },
+            "head": {
+              "description": "Head name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "head_index",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "head",
+            "b_deg"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Advance (`engage: true`) or retract (`false`) the lathe tailstock. Hold force and\ntravel are machine settings; the event carries no position.",
+          "properties": {
+            "engage": {
+              "description": "`true` advances the tailstock. `false` retracts it.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "tailstock",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "engage"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Clamp (`clamp: true`) or unclamp (`false`) the lathe steady rest. The rest is\npositioned in setup; the event carries no position.",
+          "properties": {
+            "clamp": {
+              "description": "`true` clamps the steady rest. `false` unclamps it.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "steady_rest",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "clamp"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move the parts catcher into position to catch a part (`extend: true`) or out of the\nwork envelope (`false`).",
+          "properties": {
+            "extend": {
+              "description": "`true` moves the catcher in to catch a part. `false` moves it out of the work envelope.",
+              "type": "boolean"
+            },
+            "type": {
+              "const": "parts_catcher",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "extend"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Bar feed (Haas G105) with optional one-line overrides in millimetres: part length plus\ncutoff and facing allowance, and minimum clamping length.",
+          "properties": {
+            "min_clamp": {
+              "description": "Minimum clamping length, millimetres.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "part_length": {
+              "description": "Part length plus cutoff and facing allowance, millimetres.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "bar_feed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Set a heater target in degrees Celsius. `wait` holds motion until the target is reached.\nExtruder programs only; the value comes from the user's filament data.",
+          "properties": {
+            "celsius": {
+              "description": "Target, degrees Celsius. Zero turns the heater off.",
+              "format": "double",
+              "type": "number"
+            },
+            "heater": {
+              "$ref": "#/$defs/Heater",
+              "description": "Which heater."
+            },
+            "type": {
+              "const": "heater",
+              "type": "string"
+            },
+            "wait": {
+              "description": "Wait for the target before the next move.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "heater",
+            "celsius",
+            "wait"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Part-cooling fan level as a fraction of full, `0..=1`. Zero turns the fan off.",
+          "properties": {
+            "fraction": {
+              "description": "Fraction of full speed.",
+              "format": "double",
+              "type": "number"
+            },
+            "type": {
+              "const": "fan",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "fraction"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Start of a printed layer. `index` counts from 0; `z` is the layer top, millimetres.",
+          "properties": {
+            "index": {
+              "description": "Zero-based layer number.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "layer",
+              "type": "string"
+            },
+            "z": {
+              "description": "Layer top Z, millimetres.",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "index",
+            "z"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "What the deposited moves that follow are, until the next feature event.",
+          "properties": {
+            "feature": {
+              "$ref": "#/$defs/PrintFeature",
+              "description": "Printed feature."
+            },
+            "type": {
+              "const": "feature",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "feature"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Feeds": {
+      "additionalProperties": false,
+      "description": "Operation feeds, millimetres per minute.\n\nEach cutting move also stores its own feed. Role-specific fields override `cut` when a path\nis converted. `None` means \"use `cut`\".",
+      "properties": {
+        "cut": {
+          "format": "double",
+          "type": "number"
+        },
+        "lead_in": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "lead_out": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "plunge": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "retract": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "cut"
+      ],
+      "type": "object"
+    },
+    "FiveAxisSetup": {
+      "additionalProperties": false,
+      "description": "Kinematics and the rule that picks one inverse solution.\n\nPosts run the inverse. The part-frame toolpaths do not store joint angles.",
+      "properties": {
+        "kinematics": {
+          "$ref": "#/$defs/Kinematics",
+          "description": "One or two rotary joints and the spindle direction."
+        },
+        "policy": {
+          "$ref": "#/$defs/SolutionPolicy",
+          "description": "How to pick one inverse solution."
+        }
+      },
+      "required": [
+        "kinematics",
+        "policy"
+      ],
+      "type": "object"
+    },
+    "Fixture": {
+      "additionalProperties": false,
+      "description": "Named obstacle in the part frame. An STL fixture is a path and a hash, not the mesh bytes.",
+      "properties": {
+        "box": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FixtureBox"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "FixtureBox": {
+      "additionalProperties": false,
+      "description": "Axis-aligned box in the part frame. `min` is not above `max` on any axis.",
+      "properties": {
+        "max": {
+          "$ref": "#/$defs/Vec3"
+        },
+        "min": {
+          "$ref": "#/$defs/Vec3"
+        }
+      },
+      "required": [
+        "min",
+        "max"
+      ],
+      "type": "object"
+    },
+    "Hand": {
+      "description": "Which way the cutting edge faces along the spindle.",
+      "oneOf": [
+        {
+          "const": "left",
+          "description": "Left-hand insert.",
+          "type": "string"
+        },
+        {
+          "const": "right",
+          "description": "Right-hand insert.",
+          "type": "string"
+        },
+        {
+          "const": "neutral",
+          "description": "Symmetric insert, such as a groove or a round.",
+          "type": "string"
+        }
+      ]
+    },
+    "Head": {
+      "additionalProperties": false,
+      "description": "A turret or a tilting B head.\n\n`stations` is the number of tool pockets, from 1 to 256. `live_tooling` is true when the\nhead can drive a spinning tool. Axes always include X and Z. Y and B are optional. The same\nstruct is a plain turret today and a Y/B live head later.",
+      "properties": {
+        "axes": {
+          "items": {
+            "$ref": "#/$defs/HeadAxis"
+          },
+          "type": "array"
+        },
+        "live_tooling": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "stations": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "axes",
+        "stations",
+        "live_tooling"
+      ],
+      "type": "object"
+    },
+    "HeadAxis": {
+      "description": "Axis a turning head can carry.\n\nX and Z are required. Y and B are optional, so a later live-tool or tilting B head uses this\nsame enum.",
+      "oneOf": [
+        {
+          "const": "x",
+          "description": "Radial axis. Toolpaths store this as a radius.",
+          "type": "string"
+        },
+        {
+          "const": "y",
+          "description": "Optional cross axis.",
+          "type": "string"
+        },
+        {
+          "const": "z",
+          "description": "Spindle axis.",
+          "type": "string"
+        },
+        {
+          "const": "b",
+          "description": "Optional head rotation.",
+          "type": "string"
+        }
+      ]
+    },
+    "Heater": {
+      "description": "A heater on an extruder machine.",
+      "oneOf": [
+        {
+          "const": "nozzle",
+          "description": "The active nozzle (hot end).",
+          "type": "string"
+        },
+        {
+          "const": "bed",
+          "description": "The heated bed.",
+          "type": "string"
+        }
+      ]
+    },
+    "Insert": {
+      "additionalProperties": false,
+      "description": "One turning insert.\n\n`orientation_deg` is the angle in the XZ plane, in degrees, from +Z toward +X, of the\ninsert's bisector. The bisector points from the nose into the holder. `hand` records which\nway the edge faces; it does not change [`Self::tip_offset`].",
+      "properties": {
+        "hand": {
+          "$ref": "#/$defs/Hand"
+        },
+        "nose_radius": {
+          "description": "Nose radius, millimetres. Zero is a sharp corner. A round insert must be greater than zero.",
+          "format": "double",
+          "type": "number"
+        },
+        "orientation_deg": {
+          "description": "Bisector from the nose into the holder, degrees in the XZ plane, from +Z toward +X.",
+          "format": "double",
+          "type": "number"
+        },
+        "shape": {
+          "$ref": "#/$defs/InsertShape"
+        },
+        "width": {
+          "description": "Insert width, millimetres. Required for a groove insert. Positive when set.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "shape",
+        "nose_radius",
+        "hand",
+        "orientation_deg"
+      ],
+      "type": "object"
+    },
+    "InsertShape": {
+      "description": "ISO insert shape. The number is the included angle in degrees, when the shape has one.",
+      "oneOf": [
+        {
+          "const": "c80",
+          "description": "80° rhombic.",
+          "type": "string"
+        },
+        {
+          "const": "d55",
+          "description": "55° rhombic.",
+          "type": "string"
+        },
+        {
+          "const": "v35",
+          "description": "35° rhombic.",
+          "type": "string"
+        },
+        {
+          "const": "w80",
+          "description": "80° trigon.",
+          "type": "string"
+        },
+        {
+          "const": "t60",
+          "description": "60° triangular.",
+          "type": "string"
+        },
+        {
+          "const": "s90",
+          "description": "90° square.",
+          "type": "string"
+        },
+        {
+          "const": "r",
+          "description": "Round. No single included angle.",
+          "type": "string"
+        },
+        {
+          "const": "groove",
+          "description": "Parting or grooving insert. No included angle.",
+          "type": "string"
+        },
+        {
+          "const": "thread",
+          "description": "Threading insert. Included angle 60°.",
+          "type": "string"
+        }
+      ]
+    },
+    "KinematicNode": {
+      "additionalProperties": false,
+      "description": "Where a joint sits on its parent.\n\n`direction` is the positive linear travel, or the rotary axis, in the parent frame.\n`offset` is the joint origin relative to the parent origin, in millimetres.\n`parent` is `None` when the joint is mounted on the machine base.",
+      "properties": {
+        "direction": {
+          "$ref": "#/$defs/Vec3"
+        },
+        "offset": {
+          "$ref": "#/$defs/Vec3"
+        },
+        "parent": {
+          "default": null,
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "direction",
+        "offset"
+      ],
+      "type": "object"
+    },
+    "Kinematics": {
+      "additionalProperties": false,
+      "description": "One or two rotary joints and the spindle direction at zero head angles.",
+      "properties": {
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MachineModel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional link solids. Absent on a kinematics file that only names joints."
+        },
+        "name": {
+          "description": "Non-empty name. It is quoted in validation errors.",
+          "type": "string"
+        },
+        "rotaries": {
+          "description": "Outer joint first within each [`Carrier`]. One or two entries.",
+          "items": {
+            "$ref": "#/$defs/RotaryJoint"
+          },
+          "type": "array"
+        },
+        "spindle_axis": {
+          "$ref": "#/$defs/Vec3",
+          "default": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": 1.0
+          },
+          "description": "Tool axis at zero head angles. Defaults to +Z. Normalised on load."
+        }
+      },
+      "required": [
+        "name",
+        "rotaries"
+      ],
+      "type": "object"
+    },
+    "LinkSolid": {
+      "description": "A box or a finite cylinder. The cylinder axis is normalised on load.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Axis-aligned box. `min` is strictly less than `max` on every axis.",
+          "properties": {
+            "box": {
+              "additionalProperties": false,
+              "properties": {
+                "max": {
+                  "$ref": "#/$defs/Vec3"
+                },
+                "min": {
+                  "$ref": "#/$defs/Vec3"
+                }
+              },
+              "required": [
+                "min",
+                "max"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "box"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Finite cylinder. `base` is one cap centre. `axis` points toward the other cap.",
+          "properties": {
+            "cylinder": {
+              "additionalProperties": false,
+              "properties": {
+                "axis": {
+                  "$ref": "#/$defs/Vec3"
+                },
+                "base": {
+                  "$ref": "#/$defs/Vec3"
+                },
+                "length": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "radius": {
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "base",
+                "axis",
+                "radius",
+                "length"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "cylinder"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LiveDirection": {
+      "description": "Direction of a live (driven) tool.",
+      "oneOf": [
+        {
+          "const": "forward",
+          "description": "Tool spins in the forward direction.",
+          "type": "string"
+        },
+        {
+          "const": "reverse",
+          "description": "Tool spins in the reverse direction.",
+          "type": "string"
+        }
+      ]
+    },
+    "Machine": {
+      "additionalProperties": false,
+      "description": "The joints of one machine and the channels that group them.",
+      "properties": {
+        "axes": {
+          "items": {
+            "$ref": "#/$defs/Axis"
+          },
+          "type": "array"
+        },
+        "channels": {
+          "items": {
+            "$ref": "#/$defs/Channel"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "axes",
+        "channels"
+      ],
+      "type": "object"
+    },
+    "MachineLink": {
+      "additionalProperties": false,
+      "description": "One solid and the joint that carries it.",
+      "properties": {
+        "carrier": {
+          "description": "`base`, `table`, `head`, or a rotary letter (`A`, `B` or `C`) on this machine.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Non-empty name, unique in the model. Quoted in collision text.",
+          "type": "string"
+        },
+        "solid": {
+          "$ref": "#/$defs/LinkSolid",
+          "description": "Solid in the link home frame."
+        }
+      },
+      "required": [
+        "name",
+        "carrier",
+        "solid"
+      ],
+      "type": "object"
+    },
+    "MachineModel": {
+      "additionalProperties": false,
+      "description": "Boxes and cylinders that move with the machine. Coordinates are in each link's home frame\n(every joint at zero). This is a sketch of the links, not a CAD model of a machine.",
+      "properties": {
+        "links": {
+          "description": "At most [`MAX_MODEL_LINKS`] solids. Names are unique.",
+          "items": {
+            "$ref": "#/$defs/MachineLink"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "links"
+      ],
+      "type": "object"
+    },
+    "MoveRole": {
+      "description": "Why a feed move exists. Rapids have no role.",
+      "oneOf": [
+        {
+          "const": "cut",
+          "description": "Cutting feed.",
+          "type": "string"
+        },
+        {
+          "const": "lead_in",
+          "description": "Approach onto the profile.",
+          "type": "string"
+        },
+        {
+          "const": "lead_out",
+          "description": "Departure off the profile.",
+          "type": "string"
+        },
+        {
+          "const": "plunge",
+          "description": "Vertical entry.",
+          "type": "string"
+        },
+        {
+          "const": "retract",
+          "description": "Vertical exit.",
+          "type": "string"
+        }
+      ]
+    },
+    "ParamValue": {
+      "anyOf": [
+        {
+          "description": "Boolean.",
+          "type": "boolean"
+        },
+        {
+          "description": "Finite number.",
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "description": "Text.",
+          "type": "string"
+        }
+      ],
+      "description": "A JSON parameter: a bool, a finite number, or text."
+    },
+    "Plane": {
+      "description": "Plane of a circular arc or helix, named by its two axes.",
+      "oneOf": [
+        {
+          "const": "xy",
+          "description": "XY, viewed from +Z. The usual flat work plane.",
+          "type": "string"
+        },
+        {
+          "const": "zx",
+          "description": "ZX, viewed from +Y.",
+          "type": "string"
+        },
+        {
+          "const": "yz",
+          "description": "YZ, viewed from +X.",
+          "type": "string"
+        }
+      ]
+    },
+    "Pose": {
+      "additionalProperties": false,
+      "description": "Tool pose in the part frame.\n\n`tip` is the tool tip. `axis` points from the tip toward the spindle (or along the process\ndirection). It is stored as given; a unit vector is the convention.\n\n`rotary` is the machine A/B angle in degrees when the program has a [`crate::RotarySetup`].\nIt may exceed 360 for multi-turn motion. In a turning program it is the C angle in degrees:\nfinite, and at most 99999 in absolute value. A pose with no rotary angle does not command\nthat axis.",
+      "properties": {
+        "axis": {
+          "$ref": "#/$defs/Vec3"
+        },
+        "rotary": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "tip": {
+          "$ref": "#/$defs/Vec3"
+        }
+      },
+      "required": [
+        "tip",
+        "axis"
+      ],
+      "type": "object"
+    },
+    "PrintFeature": {
+      "description": "A printed feature, for the preview, the report and per-feature checks.",
+      "oneOf": [
+        {
+          "const": "external_perimeter",
+          "description": "Outermost wall.",
+          "type": "string"
+        },
+        {
+          "const": "perimeter",
+          "description": "Inner wall.",
+          "type": "string"
+        },
+        {
+          "const": "infill",
+          "description": "Sparse infill.",
+          "type": "string"
+        },
+        {
+          "const": "solid",
+          "description": "Solid infill between top and bottom skins.",
+          "type": "string"
+        },
+        {
+          "const": "top",
+          "description": "Top skin.",
+          "type": "string"
+        },
+        {
+          "const": "bottom",
+          "description": "Bottom skin.",
+          "type": "string"
+        },
+        {
+          "const": "skirt",
+          "description": "Skirt around the part.",
+          "type": "string"
+        },
+        {
+          "const": "brim",
+          "description": "Brim attached to the part.",
+          "type": "string"
+        }
+      ]
+    },
+    "ProcessKind": {
+      "description": "What a process-on event turns on.",
+      "oneOf": [
+        {
+          "const": "spindle",
+          "description": "Rotating cutter.",
+          "type": "string"
+        },
+        {
+          "const": "torch",
+          "description": "Plasma or fuel torch.",
+          "type": "string"
+        },
+        {
+          "const": "laser",
+          "description": "Laser.",
+          "type": "string"
+        },
+        {
+          "const": "extruder",
+          "description": "Filament or paste extruder.",
+          "type": "string"
+        },
+        {
+          "const": "knife",
+          "description": "Drag knife.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Any later process. The string is a short name, not a machine id.",
+          "properties": {
+            "other": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "other"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ProcessParams": {
+      "additionalProperties": false,
+      "description": "Parameters stored with a process-on event.\n\nDelays are seconds. Heights are absolute Z in millimetres. `pierce_process_on_during_delay`\ndefaults to true and `post_process_on_during_delay` defaults to false, matching\n`campanion_path::ProcessTiming`.",
+      "properties": {
+        "cut_height": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "extra": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ParamValue"
+          },
+          "type": "object"
+        },
+        "pierce_delay_s": {
+          "format": "double",
+          "type": "number"
+        },
+        "pierce_height": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "pierce_process_on_during_delay": {
+          "type": "boolean"
+        },
+        "post_delay_s": {
+          "format": "double",
+          "type": "number"
+        },
+        "post_process_on_during_delay": {
+          "type": "boolean"
+        },
+        "power": {
+          "default": null,
+          "description": "Process power. The unit depends on the process (watts, a fraction, a current).",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "speed": {
+          "default": null,
+          "description": "Spindle revolutions per minute, or a process-defined rate.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "pierce_delay_s",
+        "pierce_process_on_during_delay",
+        "post_delay_s",
+        "post_process_on_during_delay",
+        "extra"
+      ],
+      "type": "object"
+    },
+    "ProfileTab": {
+      "additionalProperties": false,
+      "description": "One tab left uncut along a profile. Lengths are millimetres along the path. Height is a lift in Z.",
+      "properties": {
+        "height": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "start": {
+          "format": "double",
+          "type": "number"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "start",
+        "width"
+      ],
+      "type": "object"
+    },
+    "Program": {
+      "additionalProperties": false,
+      "description": "Tools, machine, toolpaths and channel programs.",
+      "properties": {
+        "channel_programs": {
+          "items": {
+            "$ref": "#/$defs/ChannelProgram"
+          },
+          "type": "array"
+        },
+        "five_axis": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FiveAxisSetup"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Five-axis kinematics. Absent on a 3-axis or rotary-table program."
+        },
+        "fixtures": {
+          "description": "Part-frame obstacles. Omitted when empty, so a program without fixtures is unchanged.",
+          "items": {
+            "$ref": "#/$defs/Fixture"
+          },
+          "type": "array"
+        },
+        "machine": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Machine"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "max_axis_step_deg": {
+          "description": "Largest tool-axis change, in degrees, on one feed of a continuous toolpath.\n\nThe value is in `(0, 90]`. The default is 5. Omitted on disk when it is the default,\nso a file written before this setting still loads.",
+          "format": "double",
+          "type": "number"
+        },
+        "name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rotary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RotarySetup"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "syncs": {
+          "items": {
+            "$ref": "#/$defs/SyncPoint"
+          },
+          "type": "array"
+        },
+        "toolpaths": {
+          "items": {
+            "$ref": "#/$defs/ClPath"
+          },
+          "type": "array"
+        },
+        "tools": {
+          "items": {
+            "$ref": "#/$defs/Tool"
+          },
+          "type": "array"
+        },
+        "turning": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurningSetup"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "tools",
+        "toolpaths",
+        "channel_programs",
+        "syncs"
+      ],
+      "type": "object"
+    },
+    "RotaryAxisKind": {
+      "description": "A or B table axis, named in the part frame.",
+      "oneOf": [
+        {
+          "const": "a",
+          "description": "Rotation about the part X axis.",
+          "type": "string"
+        },
+        {
+          "const": "b",
+          "description": "Rotation about the part Y axis.",
+          "type": "string"
+        }
+      ]
+    },
+    "RotaryDirection": {
+      "description": "Sign applied to the machine A/B angle before a right-hand rotation about the axis.",
+      "oneOf": [
+        {
+          "const": "positive",
+          "description": "The machine angle is used as the right-hand rotation angle.",
+          "type": "string"
+        },
+        {
+          "const": "negative",
+          "description": "The machine angle is negated before the right-hand rotation.",
+          "type": "string"
+        }
+      ]
+    },
+    "RotaryJoint": {
+      "additionalProperties": false,
+      "description": "One rotary joint. `letter` is `A`, `B` or `C`.\n\n`axis` is normalised on load. Rotation is right-handed about it. `pivot` is a point on the\naxis line. See the module docs for which frame that point is written in.",
+      "properties": {
+        "axis": {
+          "$ref": "#/$defs/Vec3",
+          "description": "Rotation axis. Stored as a unit vector after [`Kinematics::from_json`]."
+        },
+        "carrier": {
+          "$ref": "#/$defs/Carrier",
+          "description": "Table (work) or head (tool)."
+        },
+        "letter": {
+          "description": "`A`, `B` or `C`.",
+          "maxLength": 1,
+          "minLength": 1,
+          "type": "string"
+        },
+        "limits": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RotaryLimits"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Inclusive travel limits in degrees. Absent means the joint is unlimited."
+        },
+        "pivot": {
+          "$ref": "#/$defs/Vec3",
+          "description": "A point on the axis line. See the module docs for the frame."
+        }
+      },
+      "required": [
+        "letter",
+        "carrier",
+        "axis",
+        "pivot"
+      ],
+      "type": "object"
+    },
+    "RotaryLimits": {
+      "additionalProperties": false,
+      "description": "Inclusive travel limits for a machine A/B angle, in degrees. `min_deg` is strictly less than\n`max_deg`. Stored angles may exceed 360; the limits apply to that stored value.",
+      "properties": {
+        "max_deg": {
+          "format": "double",
+          "type": "number"
+        },
+        "min_deg": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "min_deg",
+        "max_deg"
+      ],
+      "type": "object"
+    },
+    "RotarySetup": {
+      "additionalProperties": false,
+      "description": "Fourth-axis table setup in the part frame.\n\n`center` is a point on the rotary axis line, in millimetres. The axis direction is part +X for\n[`RotaryAxisKind::A`] and part +Y for [`RotaryAxisKind::B`]. [`RotaryDirection`] is the sign\napplied to the machine angle before a right-hand rotation about that direction.",
+      "properties": {
+        "axis": {
+          "$ref": "#/$defs/RotaryAxisKind"
+        },
+        "center": {
+          "$ref": "#/$defs/Vec3"
+        },
+        "direction": {
+          "$ref": "#/$defs/RotaryDirection"
+        },
+        "limits": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RotaryLimits"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "axis",
+        "center",
+        "direction"
+      ],
+      "type": "object"
+    },
+    "SolutionPolicy": {
+      "description": "Which inverse solution a five-axis program keeps.\n\n[`Self::choice`] turns the policy into the [`Choice`] [`Kinematics::choose`] takes.",
+      "oneOf": [
+        {
+          "const": "nearest",
+          "description": "[`Choice::Nearest`] using the previous joint angles.",
+          "type": "string"
+        },
+        {
+          "const": "first_positive",
+          "description": "[`Choice::FirstPositive`].",
+          "type": "string"
+        },
+        {
+          "const": "first_negative",
+          "description": "[`Choice::FirstNegative`].",
+          "type": "string"
+        }
+      ]
+    },
+    "Spindle": {
+      "additionalProperties": false,
+      "description": "One lathe spindle.\n\n`name` is unique on the setup (`main`, and further names such as `sub`). `c_axis` is that spindle's\nC axis as a machine axis id, when the machine has one. `work_zero_z` is the work-zero offset\nalong Z, in millimetres. Stock Z is measured from that zero.",
+      "properties": {
+        "c_axis": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_rpm": {
+          "description": "Fastest programmed speed, revolutions per minute.",
+          "format": "double",
+          "type": "number"
+        },
+        "name": {
+          "type": "string"
+        },
+        "reversed": {
+          "default": false,
+          "description": "Positive rotation is opposite the default when true.",
+          "type": "boolean"
+        },
+        "work_zero_z": {
+          "description": "Work-zero offset along Z, millimetres.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "name",
+        "work_zero_z",
+        "max_rpm"
+      ],
+      "type": "object"
+    },
+    "SpindleSpeed": {
+      "description": "Spindle speed for a turning pass: constant surface speed, or a direct rpm.\n\nStored on [`TurnBinding`] when that toolpath names a speed. A binding with no speed leaves\nthe number to the process-on parameter.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Constant surface speed. `surface_m_per_min` is metres per minute. `max_rpm` caps the speed.",
+          "properties": {
+            "max_rpm": {
+              "description": "Spindle cap for this pass, revolutions per minute.",
+              "format": "double",
+              "type": "number"
+            },
+            "mode": {
+              "const": "css",
+              "type": "string"
+            },
+            "surface_m_per_min": {
+              "description": "Cutting speed, metres per minute.",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "mode",
+            "surface_m_per_min",
+            "max_rpm"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Direct spindle speed, revolutions per minute.",
+          "properties": {
+            "mode": {
+              "const": "rpm",
+              "type": "string"
+            },
+            "rpm": {
+              "description": "Revolutions per minute.",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "mode",
+            "rpm"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "SyncPoint": {
+      "additionalProperties": false,
+      "description": "Channels that must arrive together. A sync event waits on this id.",
+      "properties": {
+        "channels": {
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "id": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "channels"
+      ],
+      "type": "object"
+    },
+    "Tool": {
+      "additionalProperties": false,
+      "description": "A cutter or a kerf-only process.",
+      "properties": {
+        "assembly": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolAssembly"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Holder and head envelope. Absent on a tool that does not name one, so older files stay unchanged."
+        },
+        "cutter_sense": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CutterSense"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Router flute helix. Omitted from JSON when absent, so older files stay unchanged."
+        },
+        "diameter": {
+          "default": null,
+          "description": "Rotating tool diameter, millimetres.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "id": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kerf": {
+          "default": null,
+          "description": "Kerf width, millimetres. Set for a process that has no rotating cutter.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "shape": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolShape"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Cutter profile. Absent means unknown; older IR remains valid."
+        },
+        "upcut_length": {
+          "description": "Upcut length at the tip, millimetres. Only with [`CutterSense::Compression`].",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "ToolAssembly": {
+      "additionalProperties": false,
+      "description": "Mill tool envelope from the tip toward the spindle. Lengths are millimetres.\n\n`flute_length` and `shank_diameter` are omitted from JSON when absent. A reader then uses\n`stickout` for the flute and the tool diameter for the shank.",
+      "properties": {
+        "flute_length": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "head": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssemblySegment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "holder": {
+          "items": {
+            "$ref": "#/$defs/AssemblySegment"
+          },
+          "type": "array"
+        },
+        "shank_diameter": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "stickout": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "stickout",
+        "holder"
+      ],
+      "type": "object"
+    },
+    "ToolShape": {
+      "description": "Rotating cutter profile. Absence on a tool means unknown, not flat.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Flat end mill.",
+          "properties": {
+            "type": {
+              "const": "flat",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Ball nose with radius equal to half the tool diameter.",
+          "properties": {
+            "type": {
+              "const": "ball",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Bull nose with a positive corner radius smaller than the tool radius.",
+          "properties": {
+            "corner_radius": {
+              "description": "Millimetres.",
+              "format": "double",
+              "type": "number"
+            },
+            "type": {
+              "const": "bull",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "corner_radius"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "V-bit geometry; carrying this metadata does not imply verifier support.",
+          "properties": {
+            "angle": {
+              "description": "Included angle in radians, strictly between zero and pi.",
+              "format": "double",
+              "type": "number"
+            },
+            "tip_diameter": {
+              "description": "Flat tip diameter in millimetres, from zero up to (but excluding) tool diameter.",
+              "format": "double",
+              "type": "number"
+            },
+            "type": {
+              "const": "v_bit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "angle",
+            "tip_diameter"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TurnBinding": {
+      "additionalProperties": false,
+      "description": "Binds one toolpath to a spindle, a head and a channel.\n\n`toolpath` is an index into [`crate::Program::toolpaths`]. `channel` is a [`crate::Channel`]\nid. An M10 binding uses spindle `main`, head `turret1` and channel 0. `speed` is the spindle\nspeed for that toolpath. Absent means the post uses the process-on speed parameter.",
+      "properties": {
+        "channel": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "head": {
+          "type": "string"
+        },
+        "speed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpindleSpeed"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Constant surface speed or direct rpm for this toolpath."
+        },
+        "spindle": {
+          "type": "string"
+        },
+        "toolpath": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "toolpath",
+        "spindle",
+        "head",
+        "channel"
+      ],
+      "type": "object"
+    },
+    "TurnInsert": {
+      "additionalProperties": false,
+      "description": "An insert mounted on a head station.\n\n`live` is true for a driven tool. The head named here must then have [`Head::live_tooling`].\n`station` is a pocket number from 1 through the head's station count.",
+      "properties": {
+        "head": {
+          "type": "string"
+        },
+        "insert": {
+          "$ref": "#/$defs/Insert"
+        },
+        "live": {
+          "type": "boolean"
+        },
+        "station": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tool_id": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tool_id",
+        "head",
+        "station",
+        "insert",
+        "live"
+      ],
+      "type": "object"
+    },
+    "TurnSection": {
+      "additionalProperties": false,
+      "description": "Finished part half-profile, stored for preview and for insert and holder checks.\n\n`points` is a polyline of `(z, radius)` in millimetres, ordered from the front (the end\ntoward the tailstock, larger Z) toward the chuck. The radius is never negative. The\npolyline is the finished surface. It is not stock, and it does not add a leg down to the\naxis unless the caller included one.",
+      "properties": {
+        "points": {
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "points"
+      ],
+      "type": "object"
+    },
+    "TurnStock": {
+      "description": "Bar or tube blank.\n\nThe stock occupies Z in `[-length, 0]` relative to the spindle work zero. Z = 0 is the\nfinished front face, the face toward the tailstock. The chuck is toward -Z. Diameters are\nmillimetres. Facing stock allowance is not stored here; an operation supplies it.\n\nX toolpaths use radii ([`Self::outer_radius`], [`Self::inner_radius`]), not these diameters.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Solid bar. `diameter` and `length` are millimetres.",
+          "properties": {
+            "diameter": {
+              "description": "Outside diameter, millimetres.",
+              "format": "double",
+              "type": "number"
+            },
+            "kind": {
+              "const": "bar",
+              "type": "string"
+            },
+            "length": {
+              "description": "Blank length, millimetres. The blank occupies Z in `[-length, 0]`.",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "diameter",
+            "length"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Tube. Diameters and `length` are millimetres. The inner diameter is less than the outer.",
+          "properties": {
+            "inner_diameter": {
+              "description": "Hole diameter, millimetres. Must be less than `outer_diameter`.",
+              "format": "double",
+              "type": "number"
+            },
+            "kind": {
+              "const": "tube",
+              "type": "string"
+            },
+            "length": {
+              "description": "Blank length, millimetres. The blank occupies Z in `[-length, 0]`.",
+              "format": "double",
+              "type": "number"
+            },
+            "outer_diameter": {
+              "description": "Outside diameter, millimetres.",
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "outer_diameter",
+            "inner_diameter",
+            "length"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TurningSetup": {
+      "additionalProperties": false,
+      "description": "Spindles, heads, stock, inserts and the toolpath bindings for one lathe program.\n\n`diameter_mode` is only a hint for posts. When true, a post may write X as a diameter.\nToolpath X stays a radius either way. The default hint is true. There are 1 to 4 spindles\nand 1 to 8 heads, so a sub-spindle or a second head does not need a new type.\n[`Self::section`] is the finished half-profile when a caller stored one.",
+      "properties": {
+        "bindings": {
+          "items": {
+            "$ref": "#/$defs/TurnBinding"
+          },
+          "type": "array"
+        },
+        "diameter_mode": {
+          "default": true,
+          "description": "Post hint only. Toolpath X is still a radius.",
+          "type": "boolean"
+        },
+        "heads": {
+          "items": {
+            "$ref": "#/$defs/Head"
+          },
+          "type": "array"
+        },
+        "inserts": {
+          "items": {
+            "$ref": "#/$defs/TurnInsert"
+          },
+          "type": "array"
+        },
+        "section": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnSection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Finished half-profile, `(z, radius)`, front to back."
+        },
+        "spindles": {
+          "items": {
+            "$ref": "#/$defs/Spindle"
+          },
+          "type": "array"
+        },
+        "stock": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnStock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "spindles",
+        "heads",
+        "inserts",
+        "bindings"
+      ],
+      "type": "object"
+    },
+    "Vec3": {
+      "additionalProperties": false,
+      "description": "A vector in millimetres, or a unitless direction.",
+      "properties": {
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        },
+        "z": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "z"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A toolpath document. This build writes `campanion-ir/2` when the program changes heads and\n`campanion-ir/1` otherwise.",
+  "properties": {
+    "format": {
+      "type": "string"
+    },
+    "program": {
+      "$ref": "#/$defs/Program"
+    }
+  },
+  "required": [
+    "format",
+    "program"
+  ],
+  "title": "Document",
+  "type": "object"
+}

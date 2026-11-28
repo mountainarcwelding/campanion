@@ -175,6 +175,12 @@ pub enum ClMotion {
         /// Laser posts scale 0..1 onto the S word. Ordinary cuts omit it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         power: Option<f64>,
+        /// Filament length, in millimetres, pushed (positive) or pulled back (negative) during
+        /// this move. Only extruder programs carry it; it is omitted on disk when absent, so
+        /// every other program is unchanged. A move whose end equals its start and that carries
+        /// a negative length is a retraction; a positive one with no travel is the recovery.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extrude_mm: Option<f64>,
     },
     /// Circular feed of at most one full turn. The sense and the endpoints pick the sweep.
     Arc {
@@ -232,7 +238,7 @@ impl ClMotion {
         let point = |center: Vec3| center.translated(dx, dy, dz);
         Ok(match *self {
             Self::Rapid { to, feed } => Self::Rapid { to: pose(to)?, feed },
-            Self::Linear { to, feed, role, power } => Self::Linear { to: pose(to)?, feed, role, power },
+            Self::Linear { to, feed, role, power, extrude_mm } => Self::Linear { to: pose(to)?, feed, role, power, extrude_mm },
             Self::Arc { to, plane, center, sense, feed, role, power } => {
                 Self::Arc { to: pose(to)?, plane, center: point(center)?, sense, feed, role, power }
             }
@@ -251,10 +257,15 @@ impl ClMotion {
                     positive(*feed, "rapid feed")?;
                 }
             }
-            Self::Linear { to, feed, power, .. } => {
+            Self::Linear { to, feed, power, extrude_mm, .. } => {
                 to.check()?;
                 positive(*feed, "feed")?;
                 check_move_power(*power)?;
+                if let Some(length) = extrude_mm
+                    && !length.is_finite()
+                {
+                    return Err(check::invalid("extrude length must be finite"));
+                }
             }
             Self::Arc { to, center, feed, power, .. } => {
                 to.check()?;
@@ -278,6 +289,14 @@ impl ClMotion {
             }
         }
         Ok(())
+    }
+
+    /// Filament length on this move, if any. Only a straight feed can carry one.
+    pub fn extrude_mm(&self) -> Option<f64> {
+        match self {
+            Self::Linear { extrude_mm, .. } => *extrude_mm,
+            _ => None,
+        }
     }
 
     /// Process power on this feed, if any. Rapids and threads have none.
@@ -687,7 +706,7 @@ mod power_tests {
     }
 
     fn linear(power: Option<f64>) -> ClMotion {
-        ClMotion::Linear { to: pose(), feed: 300.0, role: MoveRole::Cut, power }
+        ClMotion::Linear { to: pose(), feed: 300.0, role: MoveRole::Cut, power, extrude_mm: None }
     }
 
     #[test]
@@ -720,7 +739,7 @@ mod power_tests {
     fn move_power_is_rejected_when_not_finite_or_negative() {
         for power in [Some(f64::NAN), Some(f64::INFINITY), Some(-0.1)] {
             let feeds = Feeds::try_new(300.0, None, None, None, None).expect("feeds");
-            let motion = ClMotion::Linear { to: pose(), feed: 300.0, role: MoveRole::Cut, power };
+            let motion = ClMotion::Linear { to: pose(), feed: 300.0, role: MoveRole::Cut, power, extrude_mm: None };
             let err =
                 ClPath::try_new(None, Some(1), CompensationMode::Off, feeds, None, vec![], vec![ClBlock::Motion(motion)]).expect_err("bad power");
             assert!(err.to_string().contains("move power"), "{err}");

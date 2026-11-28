@@ -271,7 +271,7 @@ fn map_block(block: &ClBlock, setup: &RotarySetup, angle_deg: f64, chord_mm: f64
         ClBlock::Motion(ClMotion::Linear { to, feed, role, .. }) => {
             let mapped = map_machine_pose(setup, *to, angle_deg)?;
             *cursor = Some(to.tip());
-            Ok(vec![ClBlock::Motion(ClMotion::Linear { to: mapped, feed: *feed, role: *role, power: None })])
+            Ok(vec![ClBlock::Motion(ClMotion::Linear { to: mapped, feed: *feed, role: *role, power: None, extrude_mm: None })])
         }
         ClBlock::Motion(ClMotion::Thread { to, lead }) => {
             let mapped = map_machine_pose(setup, *to, angle_deg)?;
@@ -377,7 +377,7 @@ fn linearize_curve(
             let machine = Pose::new(*sample, to.axis())?;
             map_machine_pose(setup, machine, angle_deg)?
         };
-        blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose, feed, role, power: None }));
+        blocks.push(ClBlock::Motion(ClMotion::Linear { to: pose, feed, role, power: None, extrude_mm: None }));
     }
     *cursor = Some(to.tip());
     Ok(blocks)
@@ -857,8 +857,10 @@ mod tests {
     }
 
     fn wrapped(name: &str, poses: &[Pose]) -> IndexedOp {
-        let blocks =
-            poses.iter().map(|pose| ClBlock::Motion(ClMotion::Linear { to: *pose, feed: 100.0, role: MoveRole::Cut, power: None })).collect();
+        let blocks = poses
+            .iter()
+            .map(|pose| ClBlock::Motion(ClMotion::Linear { to: *pose, feed: 100.0, role: MoveRole::Cut, power: None, extrude_mm: None }))
+            .collect();
         let path = ClPath::try_new(Some(name.into()), Some(1), CompensationMode::Off, feeds(), None, Vec::new(), blocks).expect("path");
         let angle = poses[0].rotary().expect("angle");
         IndexedOp { angle_deg: angle, tool_id: Some(1), feeds: feeds(), paths: vec![path], part_frame: true }

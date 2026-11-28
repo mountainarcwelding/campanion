@@ -97,6 +97,13 @@ fn post_inner(
     generic: bool,
 ) -> Result<String> {
     change.check()?;
+    if program
+        .toolpaths()
+        .iter()
+        .any(|path| path.blocks().iter().any(|block| matches!(block, ClBlock::Motion(motion) if motion.extrude_mm().is_some())))
+    {
+        return Err(unsupported("this is an extruder (FFF) program; post it with an FFF post such as marlin_fff or prusa_fff"));
+    }
     heads.check()?;
     if !options.arc_tolerance.is_finite() || options.arc_tolerance < 0.0 {
         return Err(invalid("arc_tolerance must be finite and >= 0"));
@@ -2220,6 +2227,9 @@ impl<'a> Writer<'a> {
             Event::HeadChange { from, to } => self.head_change(from.as_deref(), to),
             Event::Coolant { mode } => self.coolant(*mode),
             Event::Comment { text } => self.comment(text),
+            Event::Heater { .. } | Event::Fan { .. } | Event::Layer { .. } | Event::Feature { .. } => {
+                Err(unsupported("this is an extruder (FFF) program; post it with an FFF post such as marlin_fff or prusa_fff"))
+            }
             Event::Probe { toward, feed } => self.write_probe(toward.as_ref(), *feed),
             Event::ProgramStop { name } => self.write_program_stop(name),
             Event::Custom { name, .. } => self.comment(&format!("custom {}", sanitize(name))),

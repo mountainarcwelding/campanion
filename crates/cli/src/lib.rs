@@ -4,6 +4,7 @@
 //! `run` loads a `campanion-job/1` or `campanion-job/2` file, imports its source, and writes toolpaths.
 //! `lathe` loads a `campanion-lathe/1` file and writes turning toolpaths.
 //! `post` writes a dialect for an IR file. `posts` lists the built-in posts.
+//! `fff` slices a model for an FFF printer and writes G-code through an extruder post.
 //! `resin` slices an STL into a `.pm7m` for the Anycubic Photon Mono M7 Max; `resin-info` checks one.
 //! `supports` writes a supported STL with a chamfered raft and pillar supports, including island detection.
 //! `audit` re-checks a finished G-code file against a post's rules.
@@ -15,6 +16,7 @@
 
 mod collision;
 mod error;
+pub mod fff;
 mod gouge;
 pub mod heads;
 mod index;
@@ -73,10 +75,10 @@ pub use jobfile::{
     hash_bytes, load, parse, source_path,
 };
 pub use profiles::{
-    BedSize, ChangerTool, FORMAT_TAG_V1, GENERIC_OUTPUT_NOTICE, GENERIC_OUTPUT_WARNING, HeadChangeSetup, HeadChanger, HeadOffset, HeadToolChange,
-    JobMachineRef, JobType, MachineFile, MachineHead, MachineKind, MaterialEntry, PROCESS_IDS, PowerUnit, PowerValue, ProfileStore, ToolLengthMode,
-    ToolSetter, WorkArea, check_job_on_machine, effective_post, generic_notice, job_selected_head, job_type_for, kind_from_process, load_job_ref,
-    load_path, parse_profile, parse_profile_unchecked, post_setup, profile_to_json, selected_head, valid_profile_id, with_store,
+    BedSize, ChangerTool, FORMAT_TAG_V1, GENERIC_OUTPUT_NOTICE, GENERIC_OUTPUT_WARNING, HeadChangeSetup, HeadChanger, HeadFff, HeadOffset,
+    HeadToolChange, JobMachineRef, JobType, MachineFile, MachineHead, MachineKind, MaterialEntry, PROCESS_IDS, PowerUnit, PowerValue, ProfileStore,
+    ToolLengthMode, ToolSetter, WorkArea, check_job_on_machine, effective_post, generic_notice, job_selected_head, job_type_for, kind_from_process,
+    load_job_ref, load_path, parse_profile, parse_profile_unchecked, post_setup, profile_to_json, selected_head, valid_profile_id, with_store,
 };
 
 const HELP: &str = "\
@@ -88,6 +90,7 @@ Usage:
   campanion post IR.json --post ID|FILE.json [-o OUT]
   campanion posts
   campanion audit FILE.nc --post ID|FILE.json
+  campanion fff JOB.fff.json [-o OUT.gcode] [--ir OUT.json]
   campanion resin MODEL.stl -o OUT.pm7m [--params-from SAMPLE.pm7m] [--layer-height MM] [--bottom-layers N] [--bottom-exposure S] [--exposure S]
                   [--bottom-lift-height MM] [--bottom-lift-speed V] [--lift-height MM] [--lift-speed V] [--resin-name NAME] [--keep-xy]
                   [--supports --support-params FILE.json | support flags] [--supports-out FILE.stl] [--preview FILE.png] [--points FILE] [--points-only]
@@ -153,6 +156,12 @@ posts   List built-in post ids with their names and descriptions.
 audit   Re-audit a finished G-code file. --post is an id or a file ending in .json, same as post.
         The status is 1 when the file is refused, including S above 0 in a file that records
         that power was not set.
+fff     Slice an STL (or a STEP through SolidCraft's solidcraft-cli) for an FFF printer and write G-code with an
+        extruder post (marlin_fff, prusa_fff). NOT yet printed on a real printer. The job (campanion-fff/1) names the
+        model, a machine profile whose head has an `fff` block, a filament file (campanion-filament/1), the post,
+        the placement and every process value; nothing has a default and every missing value is listed. The
+        program must pass the FFF checks and the G-code must read back onto it, or nothing is written.
+        `campanion run JOB` also runs a campanion-fff/1 job. Omit -o to print the G-code (the report goes to stderr).
 resin   Slice an STL into layer bitmaps and write a .pm7m for the Anycubic Photon Mono M7 Max (6480 x 3600, 297.5 x 164 mm).
         NOT printer-tested. No exposure, lift or layer value has a default: give each flag, or --params-from an
         existing .pm7m (for example a slicer export that prints well) to take them from it; flags override it.
@@ -269,6 +278,7 @@ pub fn try_main() -> Result<ExitCode, CliError> {
         name if name == "post" => post::post_command(rest),
         name if name == "posts" => post::posts_command(rest),
         name if name == "audit" => post::audit_command(rest),
+        name if name == "fff" => fff::fff_command(rest),
         name if name == "resin" => resin::resin(rest),
         name if name == "resin-info" => resin::resin_info(rest),
         name if name == "supports" => supports::supports_command(rest),

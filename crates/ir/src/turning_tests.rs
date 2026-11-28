@@ -35,7 +35,7 @@ fn rapid(x: f64, y: f64, z: f64) -> ClBlock {
 }
 
 fn linear(x: f64, y: f64, z: f64) -> ClBlock {
-    ClBlock::Motion(ClMotion::Linear { to: pose_xz(x, y, z), feed: 80.0, role: MoveRole::Cut, power: None })
+    ClBlock::Motion(ClMotion::Linear { to: pose_xz(x, y, z), feed: 80.0, role: MoveRole::Cut, power: None, extrude_mm: None })
 }
 
 fn tool(id: u32) -> Tool {
@@ -507,6 +507,7 @@ fn y_axis_head_allows_off_plane_poses_only_while_c_is_engaged() {
             feed: 80.0,
             role: MoveRole::Cut,
             power: None,
+            extrude_mm: None,
         })
     };
     let y_then_other_c = vec![engage.clone(), at(18.0, -4.0, -10.0, 0.0, Vec3::X), at(18.0, 4.0, -10.0, 90.0, Vec3::X)];
@@ -916,7 +917,7 @@ fn mill_turn_events_round_trip_and_reject_bad_spindles_and_rpm() {
     let edge = pose_xz(10.0, 0.0, 1.0).with_rotary(99_999.0).expect("pose");
     program_with(Vec::new(), vec![path_with(None, vec![ClBlock::Motion(ClMotion::Rapid { to: edge, feed: None })])], m10(None), None).expect("max c");
     let neg = pose_xz(10.0, 0.0, 1.0).with_rotary(-99_999.0).expect("pose");
-    let neg_block = ClBlock::Motion(ClMotion::Linear { to: neg, feed: 10.0, role: MoveRole::Cut, power: None });
+    let neg_block = ClBlock::Motion(ClMotion::Linear { to: neg, feed: 10.0, role: MoveRole::Cut, power: None, extrude_mm: None });
     program_with(Vec::new(), vec![path_with(None, vec![neg_block])], m10(None), None).expect("min c");
 }
 

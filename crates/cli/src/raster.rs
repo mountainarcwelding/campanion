@@ -126,7 +126,7 @@ fn rapid(x: f64, y: f64, z: f64) -> Result<ClBlock, CliError> {
 }
 
 fn linear(x: f64, y: f64, z: f64, feed: f64, power: Option<f64>) -> Result<ClBlock, CliError> {
-    Ok(ClBlock::Motion(ClMotion::Linear { to: pose(x, y, z)?, feed, role: MoveRole::Cut, power }))
+    Ok(ClBlock::Motion(ClMotion::Linear { to: pose(x, y, z)?, feed, role: MoveRole::Cut, power, extrude_mm: None }))
 }
 
 /// Binary or ASCII PGM (`P5` / `P2`). Lightness is `value / max`, with 0 black and 1 white.
