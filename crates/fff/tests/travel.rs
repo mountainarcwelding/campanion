@@ -57,6 +57,7 @@ fn params() -> PrintParams {
         zhop: Some(0.2),
         approach_height: Some(5.0),
         end_lift: None,
+        wipe: None,
         speeds: Speeds { perimeter: 45.0, external_perimeter: 25.0, infill: 80.0, solid: 60.0, top: 40.0, first_layer: 20.0, travel: 150.0, z: 10.0 },
         temps: Temps { nozzle: 215.0, nozzle_first_layer: 220.0, bed: 60.0, bed_first_layer: 65.0 },
         fan: FanPlan { first_layer: 0.0, from_layer: 2, normal: 1.0 },

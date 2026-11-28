@@ -93,6 +93,9 @@ pub struct PrintParams {
     /// Absolute Z for the first XY approach, millimetres. When absent, first-layer height
     /// plus `zhop` is used; if both are absent the job is refused.
     pub approach_height: Option<f64>,
+    /// Wipe distance, millimetres: on a retraction after printing, move back along the path just
+    /// printed for up to this far while retracting. `None` retracts in place.
+    pub wipe: Option<f64>,
     /// Relative Z lift after the last extrusion, millimetres. When absent, `zhop` is used;
     /// if both are absent the nozzle is lifted to `approach_height` when that is higher.
     pub end_lift: Option<f64>,
@@ -219,6 +222,11 @@ impl PrintParams {
         if !(self.retract_length.is_finite() && self.retract_length >= 0.0) {
             bad.push("retract length must be zero or more".into());
         }
+        if let Some(w) = self.wipe
+            && !(w.is_finite() && w > 0.0)
+        {
+            bad.push("wipe distance must be a positive number".into());
+        }
         if !(self.retract_min_travel.is_finite() && self.retract_min_travel >= 0.0) {
             bad.push("retract min travel must be zero or more".into());
         }
@@ -249,6 +257,8 @@ struct Builder<'a> {
     /// approach can raise Z without writing X/Y.
     pos: [Option<f64>; 3],
     feature: Option<PathKind>,
+    /// The path printed last (points, closed) when nothing has moved since, for a wipe.
+    last_path: Option<(Vec<P2>, bool)>,
 }
 
 fn pose(x: f64, y: f64, z: f64) -> Result<Pose> {
@@ -317,17 +327,25 @@ impl Builder<'_> {
             self.rapid([to[0], to[1], approach], p.speeds.travel, true, false)?;
             return self.rapid([to[0], to[1], z], p.speeds.z, false, true);
         }
+        let start = self.tip()?;
+        let planned = {
+            let from = [start[0], start[1]];
+            let mut route = vec![from];
+            route.extend(comb.route(from, to).unwrap_or_default());
+            route.push(to);
+            poly::path_length(&route, false)
+        };
+        let retract = planned > p.retract_min_travel && p.retract_length > 0.0;
+        let trail = self.last_path.take();
+        if retract {
+            match (p.wipe, trail) {
+                (Some(distance), Some((points, closed))) => self.wipe(&points, closed, distance, start[2])?,
+                _ => self.filament(-p.retract_length, MoveRole::Retract)?,
+            }
+        }
         let cur = self.tip()?;
         let from = [cur[0], cur[1]];
         let via = comb.route(from, to).unwrap_or_default();
-        let mut route = vec![from];
-        route.extend(via.iter().copied());
-        route.push(to);
-        let d = poly::path_length(&route, false);
-        let retract = d > p.retract_min_travel && p.retract_length > 0.0;
-        if retract {
-            self.filament(-p.retract_length, MoveRole::Retract)?;
-        }
         let hop = if retract { p.zhop.unwrap_or(0.0) } else { 0.0 };
         let travel_z = z.max(cur[2]) + hop;
         self.rapid([cur[0], cur[1], travel_z], p.speeds.z, false, true)?;
@@ -337,6 +355,54 @@ impl Builder<'_> {
         self.rapid([to[0], to[1], z], p.speeds.z, false, true)?;
         if retract {
             self.filament(p.retract_length, MoveRole::Plunge)?;
+        }
+        Ok(())
+    }
+
+    /// Retract while moving back over the path just printed, up to `distance`. The whole
+    /// retraction is spread over the wipe, and the feed is capped so the filament is pulled no
+    /// faster than the retraction speed.
+    fn wipe(&mut self, points: &[P2], closed: bool, distance: f64, z: f64) -> Result<()> {
+        let p = self.p;
+        // Closed loops end where they start: carry on round the loop. Open paths: go back.
+        let trail: Vec<P2> =
+            if closed { points.iter().skip(1).chain(points.first()).copied().collect() } else { points.iter().rev().skip(1).copied().collect() };
+        let mut cur = match (closed, points.first(), points.last()) {
+            (true, Some(f), _) => *f,
+            (false, _, Some(l)) => *l,
+            _ => return self.filament(-p.retract_length, MoveRole::Retract),
+        };
+        let mut moves: Vec<(P2, f64)> = Vec::new();
+        let mut left = distance;
+        for q in trail {
+            let d = poly::dist(cur, q);
+            if d <= 0.0 {
+                continue;
+            }
+            if d >= left {
+                let t = left / d;
+                let end = [cur[0] + t * (q[0] - cur[0]), cur[1] + t * (q[1] - cur[1])];
+                moves.push((end, left));
+                break;
+            }
+            moves.push((q, d));
+            left -= d;
+            cur = q;
+        }
+        let total: f64 = moves.iter().map(|m| m.1).sum();
+        if total <= 1e-3 {
+            return self.filament(-p.retract_length, MoveRole::Retract);
+        }
+        let feed = p.speeds.travel.min(total * p.retract_speed / p.retract_length);
+        for (q, d) in moves {
+            self.blocks.push(ClBlock::Motion(ClMotion::Linear {
+                to: pose(q[0], q[1], z)?,
+                feed: feed * 60.0,
+                role: MoveRole::Retract,
+                power: None,
+                extrude_mm: Some(-p.retract_length * d / total),
+            }));
+            self.pos = [Some(q[0]), Some(q[1]), Some(z)];
         }
         Ok(())
     }
@@ -366,6 +432,7 @@ impl Builder<'_> {
             cur = q;
             self.pos = [Some(q[0]), Some(q[1]), Some(z)];
         }
+        self.last_path = Some((path.points.clone(), path.closed));
         Ok(())
     }
 }
@@ -391,7 +458,7 @@ fn layer_time(paths: &[PrintPath], p: &PrintParams, speed: &dyn Fn(PathKind, f64
 /// Build the extruder program.
 pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>) -> Result<Program> {
     p.validate()?;
-    let mut b = Builder { p, blocks: Vec::new(), pos: [None; 3], feature: None };
+    let mut b = Builder { p, blocks: Vec::new(), pos: [None; 3], feature: None, last_path: None };
     let t = p.temps;
     b.event(Event::Heater { heater: Heater::Bed, celsius: t.bed_first_layer, wait: false });
     b.event(Event::Heater { heater: Heater::Nozzle, celsius: t.nozzle_first_layer, wait: false });
@@ -483,6 +550,7 @@ pub fn verify_options(settings: &SliceSettings, p: &PrintParams, bed: [f64; 4], 
         max_volumetric: p.max_volumetric,
         relative_tolerance: 1e-9,
         approach_height: approach_z(settings.first_layer_height, p).unwrap_or(f64::NAN),
+        wipe_max: if p.retract_length > 0.0 { p.wipe } else { None },
     }
 }
 

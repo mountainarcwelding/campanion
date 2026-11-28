@@ -257,6 +257,7 @@ pub struct Process {
     pub zhop: Option<f64>,
     pub approach_height: Option<f64>,
     pub end_lift: Option<f64>,
+    pub wipe: Option<f64>,
 }
 
 /// A loaded FFF job.
@@ -294,6 +295,7 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
             "zhop",
             "approach_height",
             "end_lift",
+            "wipe",
         ],
         p,
     );
@@ -388,6 +390,16 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
     let zhop = k.opt_num(map, "zhop", p);
     let approach_height = k.opt_num(map, "approach_height", p);
     let end_lift = k.opt_num(map, "end_lift", p);
+    let mut wipe = None;
+    if let Some(wm) = k.obj(map, "wipe", p, false) {
+        k.allow(wm, &["distance"], "process.wipe.");
+        wipe = k.num(wm, "distance", "process.wipe.");
+        if let Some(d) = wipe
+            && !(d.is_finite() && d > 0.0)
+        {
+            k.bad.push("process.wipe.distance must be a positive number of millimetres".into());
+        }
+    }
     if approach_height.is_none() && zhop.is_none() {
         k.missing.push("process.approach_height (required when zhop is not set)".into());
     }
@@ -428,6 +440,7 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
         zhop,
         approach_height,
         end_lift,
+        wipe,
     })
 }
 
@@ -617,6 +630,7 @@ pub fn run_job(job: &FffJob, base: &Path, store: &ProfileStore) -> Result<FffOut
         zhop: job.process.zhop,
         approach_height: job.process.approach_height,
         end_lift: job.process.end_lift,
+        wipe: job.process.wipe,
         speeds: job.process.speeds,
         temps: Temps {
             nozzle: filament.nozzle_temp,

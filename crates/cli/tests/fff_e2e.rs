@@ -365,3 +365,68 @@ fn f2_options_refuse_missing_or_bad_values() {
         assert!(text(&out).contains(want), "{name}: {}", text(&out));
     }
 }
+
+#[test]
+fn wipe_retracts_while_moving_and_reads_back_clean_on_both_posts() {
+    let (dir, job) = tall_job("f3-wipe-marlin", |p| {
+        p.insert("wipe".into(), json!({"distance": 1.5}));
+    });
+    let out_path = dir.join("wipe.gcode");
+    let out = run(&["fff", job.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("checks: passed"), "{}", text(&out));
+    let gcode = std::fs::read_to_string(&out_path).unwrap();
+    // Marlin absolute E: a wipe move carries X/Y and an E lower than the one before it.
+    let mut last_e = 0.0_f64;
+    let mut wipes = 0;
+    for line in gcode.lines() {
+        let words: Vec<&str> = line.split(';').next().unwrap_or("").split_whitespace().collect();
+        if words.first() == Some(&"G92") {
+            last_e = 0.0;
+        }
+        if words.first() != Some(&"G1") {
+            continue;
+        }
+        let e = words.iter().find_map(|w| w.strip_prefix('E')).and_then(|v| v.parse::<f64>().ok());
+        let moves = words.iter().any(|w| w.starts_with('X') || w.starts_with('Y'));
+        if let Some(e) = e {
+            if moves && e < last_e - 1e-9 {
+                wipes += 1;
+            }
+            last_e = e;
+        }
+    }
+    assert!(wipes > 5, "{wipes} wipe moves");
+    check_golden("fff_box_wipe.marlin_fff.gcode", &gcode);
+
+    let dir = tmp("f3-wipe-prusa");
+    let job = cube_job(&dir, "prusa_fff", |job, machine, _| {
+        job["process"]["wipe"] = json!({"distance": 1.5});
+        machine["heads"][0]["fff"]["e_mode"] = json!("relative");
+        machine["heads"][0]["post"] = json!("prusa_fff");
+    });
+    box_stl(&dir.join("cube10.stl"), [10.0, 10.0, 2.4]);
+    let out = run(&["fff", job.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("checks: passed"), "{}", text(&out));
+    let gcode = String::from_utf8_lossy(&out.stdout).to_string();
+    let relative_wipe = gcode.lines().any(|l| l.starts_with("G1 X") && l.contains(" E-"));
+    assert!(relative_wipe, "no relative-E wipe move");
+}
+
+#[test]
+fn a_bad_wipe_distance_is_refused() {
+    for (name, wipe, needle) in [
+        ("f3-wipe-zero", json!({"distance": 0}), "process.wipe.distance"),
+        ("f3-wipe-missing", json!({}), "process.wipe.distance"),
+        ("f3-wipe-stray", json!({"distance": 1, "speed": 30}), "process.wipe.speed"),
+    ] {
+        let (_dir, job) = tall_job(name, |p| {
+            p.insert("wipe".into(), wipe.clone());
+        });
+        let out = run(&["fff", job.to_str().unwrap()]);
+        assert!(!out.status.success(), "{name} was accepted");
+        let msg = text(&out);
+        assert!(msg.contains(needle), "{name}: {msg}");
+    }
+}
