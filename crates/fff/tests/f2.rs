@@ -45,6 +45,10 @@ fn settings() -> SliceSettings {
         infill_pattern: InfillPattern::Lines,
         top_fill: TopFill::Zigzag,
         bridges: None,
+        infill_anchor: None,
+        gap_fill: None,
+        support: None,
+        measure_overhangs: false,
     }
 }
 

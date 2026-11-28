@@ -52,6 +52,12 @@ pub enum PathKind {
     Bridge,
     /// The first solid layer over sparse infill.
     InternalBridge,
+    /// Support under an overhang.
+    Support,
+    /// Dense support layers right under the part.
+    SupportInterface,
+    /// Fill of a gap too narrow for a full bead (variable width).
+    GapFill,
 }
 
 /// One extrusion path, in print order. A closed path returns to its first point.
@@ -65,6 +71,18 @@ pub struct PrintPath {
     pub points: Vec<P2>,
     /// Closed loop.
     pub closed: bool,
+    /// Per-segment widths, millimetres, for variable-width paths (gap fill). Empty: `width`.
+    pub widths: Vec<f64>,
+    /// Per-segment fraction of the bead resting on the layer below (walls, when overhangs are
+    /// measured). Empty: fully supported.
+    pub support: Vec<f64>,
+}
+
+impl PrintPath {
+    /// A constant-width, fully supported path.
+    pub fn new(kind: PathKind, width: f64, points: Vec<P2>, closed: bool) -> Self {
+        Self { kind, width, points, closed, widths: Vec::new(), support: Vec::new() }
+    }
 }
 
 /// One printed layer.
@@ -167,6 +185,13 @@ pub fn slice(mesh: &Mesh, settings: &SliceSettings, shift_xy: [f64; 2]) -> Resul
         }
         raw.push(islands);
     }
+    let mut supports = match settings.support {
+        Some(sp) => {
+            let heights: Vec<f64> = specs.iter().map(|(_, h)| *h).collect();
+            crate::support::support_paths(&raw, &heights, settings, &sp)?
+        }
+        None => Vec::new(),
+    };
     let mut layers = Vec::with_capacity(specs.len());
     let mut cursor: Option<P2> = None;
     let mut last_seam: Option<P2> = None;
@@ -180,6 +205,9 @@ pub fn slice(mesh: &Mesh, settings: &SliceSettings, shift_xy: [f64; 2]) -> Resul
                 cursor = last.points.first().copied();
             }
         }
+        if let Some(sup) = supports.get_mut(index) {
+            order_open(std::mem::take(sup), &mut cursor, &mut paths);
+        }
         let mut parts = Vec::new();
         for island in islands {
             match island_paths(island, index, top, h, settings, &raw, &mut warnings) {
@@ -189,6 +217,13 @@ pub fn slice(mesh: &Mesh, settings: &SliceSettings, shift_xy: [f64; 2]) -> Resul
             }
         }
         order_parts(parts, index, &mut cursor, &mut last_seam, settings.seam, &mut paths);
+        if settings.measure_overhangs
+            && let Some(below) = index.checked_sub(1).and_then(|i| raw.get(i))
+        {
+            for path in paths.iter_mut().filter(|p| matches!(p.kind, PathKind::ExternalPerimeter | PathKind::Perimeter)) {
+                measure_support(path, below);
+            }
+        }
         let w_ext = crate::program::width_of(PathKind::ExternalPerimeter, index, settings);
         let mut regions = Vec::new();
         for island in islands {
@@ -213,7 +248,7 @@ struct Part {
     ordered: Vec<PrintPath>,
 }
 
-fn loops_of(island: &Island) -> impl Iterator<Item = &Vec<P2>> {
+pub(crate) fn loops_of(island: &Island) -> impl Iterator<Item = &Vec<P2>> {
     std::iter::once(&island.outer).chain(island.holes.iter())
 }
 
@@ -231,6 +266,8 @@ fn island_paths(
     let s_ext = bead_spacing(w_ext, h);
     let s_per = bead_spacing(w_per, h);
     let mut walls_by_ring: Vec<Vec<PrintPath>> = Vec::new();
+    // (offset of the ring's centre line, its bead spacing) for each wall built.
+    let mut rings: Vec<(f64, f64)> = Vec::new();
     let mut distance = w_ext / 2.0;
     let mut last_spacing = s_ext;
     for ring in 0..s.perimeters {
@@ -255,11 +292,12 @@ fn island_paths(
         for off in &offs {
             for l in loops_of(off) {
                 if l.len() >= 3 {
-                    ring_paths.push(PrintPath { kind, width, points: l.clone(), closed: true });
+                    ring_paths.push(PrintPath::new(kind, width, l.clone(), true));
                 }
             }
         }
         walls_by_ring.push(ring_paths);
+        rings.push((distance, if ring == 0 { s_ext } else { s_per }));
         if ring + 1 == s.perimeters {
             // Spacing of the last wall decides where its material ends.
             last_spacing = if ring == 0 { s_ext } else { s_per };
@@ -267,7 +305,23 @@ fn island_paths(
     }
     let walls: Vec<PrintPath> = walls_by_ring.into_iter().rev().flatten().collect();
     let fill_area = offset_island(island, distance + last_spacing / 2.0)?;
-    let (fills, ordered) = fill_paths(&fill_area, layer, z, h, s, raw, warnings)?;
+    let (mut fills, ordered) = fill_paths(&fill_area, layer, z, h, s, raw, warnings)?;
+    if let Some(g) = s.gap_fill {
+        let s_solid = bead_spacing(crate::program::width_of(PathKind::Solid, layer, s), h);
+        for (k, (d, spacing)) in rings.iter().enumerate() {
+            // Inside wall k's material; the next wall (or, inside the last wall, solid fill)
+            // covers its opening by half the next bead spacing. What is left is gap.
+            let inner = offset_island(island, d + spacing / 2.0)?;
+            let r = rings.get(k + 1).map_or(s_solid, |next| next.1) / 2.0;
+            let mut opening = Vec::new();
+            for m in &inner {
+                for c in offset_island(m, r)? {
+                    opening.extend(offset_island(&c, -r)?);
+                }
+            }
+            fills.extend(gap_fill_paths(&inner, &opening, layer, h, s, g));
+        }
+    }
     Ok(Some(Part { walls, fills, ordered }))
 }
 
@@ -287,11 +341,11 @@ fn coverage(sets: &[Option<EdgeSet>], y: f64) -> Spans {
     out
 }
 
-fn rotated_loops(islands: &[Island], cos: f64, sin: f64) -> Vec<Vec<P2>> {
+pub(crate) fn rotated_loops(islands: &[Island], cos: f64, sin: f64) -> Vec<Vec<P2>> {
     islands.iter().flat_map(|i| loops_of(i).map(|l| l.iter().map(|p| poly::rotate(*p, cos, sin)).collect::<Vec<P2>>())).collect()
 }
 
-fn edge_set(loops: &[Vec<P2>]) -> EdgeSet {
+pub(crate) fn edge_set(loops: &[Vec<P2>]) -> EdgeSet {
     EdgeSet::new(loops.iter().map(Vec::as_slice), 1.0)
 }
 
@@ -342,6 +396,7 @@ fn fill_paths(
     {
         fills.extend(scan_pass(area, layer, h, s, raw, angle, &[PathKind::Bridge], 1.0, &ctx, &mut over_air));
     }
+    let sparse_from = fills.len();
     if s.infill_density > 0.0 {
         match s.infill_pattern {
             InfillPattern::Lines => fills.extend(scan_pass(area, layer, h, s, raw, layer_angle, &[PathKind::Infill], 1.0, &ctx, &mut over_air)),
@@ -354,10 +409,365 @@ fn fill_paths(
             InfillPattern::Gyroid => fills.extend(gyroid_pass(area, layer, z, h, s, raw, &ctx)?),
         }
     }
+    if let Some(max_len) = s.infill_anchor
+        && s.infill_density > 0.0
+    {
+        let width = crate::program::width_of(PathKind::Infill, layer, s);
+        let line_spacing = bead_spacing(width, h) / s.infill_density * if s.infill_pattern == InfillPattern::Grid { 2.0 } else { 1.0 };
+        let sparse = |p: P2| -> bool {
+            let in_layer = |i: isize| usize::try_from(i).ok().and_then(|i| raw.get(i)).is_some_and(|isl| isl.iter().any(|x| x.contains(p)));
+            let li = layer as isize;
+            area.iter().any(|x| x.contains(p))
+                && (1..=s.top_layers as isize).all(|k| in_layer(li + k))
+                && (1..=s.bottom_layers as isize).all(|k| in_layer(li - k))
+        };
+        if let Some(rest) = fills.get_mut(sparse_from..) {
+            anchor_ends(rest, area, max_len, width, bead_spacing(width, h), line_spacing / 2.0 + width, &sparse)?;
+        }
+    }
     if over_air > 0.0 {
         warnings.push(SliceWarning::OverAir { layer, area: over_air });
     }
     Ok((fills, ordered))
+}
+
+/// Gap fill of `inner` minus `opening`. Scan rows run in two frames, 0° and 90°; at each row a
+/// gap span's midpoint is kept by the frame whose span through it is shorter (the one more
+/// across the gap). The gap width there is `la·lb/√(la²+lb²)` from the two spans through the
+/// point (exact for a straight strip). Widths below the user's minimum are skipped; beads are
+/// [`gap_bead_width`] wide, at most the gap fill width. Rows are half a full bead spacing apart.
+fn gap_fill_paths(inner: &[Island], opening: &[Island], layer: usize, h: f64, s: &SliceSettings, g: crate::settings::GapFill) -> Vec<PrintPath> {
+    let wmax = crate::program::width_of(PathKind::GapFill, layer, s);
+    let smax = bead_spacing(wmax, h);
+    let step = smax / 2.0;
+    if !(step.is_finite() && step > 0.0) {
+        return Vec::new();
+    }
+    // Frame f maps a point p to rotate(p, cos, sin); back is rotate(p, cos, -sin).
+    let frames = [(1.0, 0.0), (0.0, -1.0)];
+    let sets: Vec<(EdgeSet, Vec<EdgeSet>)> = frames
+        .iter()
+        .map(|&(c, sn)| {
+            let m = edge_set(&rotated_loops(inner, c, sn));
+            let o = opening.iter().map(|i| edge_set(&rotated_loops(std::slice::from_ref(i), c, sn))).collect();
+            (m, o)
+        })
+        .collect();
+    let gap_spans = |f: usize, y: f64| -> Spans {
+        let Some((m, o)) = sets.get(f) else { return Vec::new() };
+        let covered = o.iter().fold(Vec::new(), |acc, set| scan::union(&acc, &set.spans(y)));
+        scan::subtract(&m.spans(y), &covered)
+    };
+    let mut out = Vec::new();
+    for (fa, &(ca, sa)) in frames.iter().enumerate() {
+        let fb = 1 - fa;
+        let Some(&(cb, sb)) = frames.get(fb) else { continue };
+        let Some(b) = poly::bounds(rotated_loops(inner, ca, sa).iter().flatten()) else { continue };
+        let k0 = (b[1] / step).floor() as i64 - 1;
+        let k1 = (b[3] / step).ceil() as i64 + 1;
+        if k1 - k0 > 2_000_000 {
+            continue;
+        }
+        // (points in frame fa, bead widths at the points, last row)
+        let mut chains: Vec<(Vec<P2>, Vec<f64>, i64)> = Vec::new();
+        for k in k0..=k1 {
+            let y = (k as f64 + 0.5) * step;
+            let mut taken: Vec<usize> = Vec::new();
+            for (x0, x1) in gap_spans(fa, y) {
+                let la = x1 - x0;
+                let mid = [(x0 + x1) / 2.0, y];
+                let world = poly::rotate(mid, ca, -sa);
+                let pb = poly::rotate(world, cb, sb);
+                let lb = gap_spans(fb, pb[1]).into_iter().find(|(u0, u1)| pb[0] >= *u0 && pb[0] <= *u1).map_or(f64::INFINITY, |(u0, u1)| u1 - u0);
+                let mine = if fa == 0 { la <= lb * (1.0 + 1e-6) } else { la * (1.0 + 1e-6) < lb };
+                if !mine {
+                    continue;
+                }
+                let gap = if lb.is_finite() { la * lb / la.hypot(lb) } else { la };
+                if !(gap >= g.min_width) || gap > 2.0 * smax {
+                    continue;
+                }
+                let bead = crate::settings::gap_bead_width(gap, h).min(wmax);
+                let near = chains
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, c)| c.2 == k - 1 && !taken.contains(i))
+                    .filter_map(|(i, c)| c.0.last().map(|q| (i, poly::dist(*q, mid))))
+                    .filter(|(_, d)| *d <= 2.5 * step)
+                    .min_by(|x, y| x.1.total_cmp(&y.1));
+                match near.and_then(|(i, _)| chains.get_mut(i).map(|c| (i, c))) {
+                    Some((i, c)) => {
+                        c.0.push(mid);
+                        c.1.push(bead);
+                        c.2 = k;
+                        taken.push(i);
+                    }
+                    None => {
+                        taken.push(chains.len());
+                        chains.push((vec![mid], vec![bead], k));
+                    }
+                }
+            }
+        }
+        for (pts, beads, _) in chains {
+            if pts.len() < 2 {
+                continue;
+            }
+            let widths = beads.windows(2).map(|w| (w[0] + w[1]) / 2.0).collect();
+            let points = pts.into_iter().map(|p| poly::rotate(p, ca, -sa)).collect();
+            let mut path = PrintPath::new(PathKind::GapFill, wmax, points, false);
+            path.widths = widths;
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// Append open paths nearest-first from `cursor`, each flipped to start at its nearer end.
+fn order_open(mut todo: Vec<PrintPath>, cursor: &mut Option<P2>, out: &mut Vec<PrintPath>) {
+    while !todo.is_empty() {
+        let at = cursor.unwrap_or([0.0, 0.0]);
+        let mut best = (0usize, f64::INFINITY, false);
+        for (i, p) in todo.iter().enumerate() {
+            let (Some(a), Some(b)) = (p.points.first(), p.points.last()) else { continue };
+            let (da, db) = (poly::dist(at, *a), poly::dist(at, *b));
+            if da < best.1 {
+                best = (i, da, false);
+            }
+            if db < best.1 {
+                best = (i, db, true);
+            }
+        }
+        let mut p = todo.swap_remove(best.0);
+        if best.2 {
+            p.points.reverse();
+        }
+        *cursor = p.points.last().copied();
+        out.push(p);
+    }
+}
+
+/// Signed distance from `p` to the outline of `islands`: positive inside.
+fn signed_distance(p: P2, islands: &[Island]) -> f64 {
+    let mut d = f64::INFINITY;
+    for island in islands {
+        for l in loops_of(island) {
+            let n = l.len();
+            for i in 0..n {
+                if let (Some(a), Some(b)) = (l.get(i), l.get((i + 1) % n)) {
+                    d = d.min(poly::point_segment_distance(p, *a, *b));
+                }
+            }
+        }
+    }
+    if islands.iter().any(|i| i.contains(p)) { d } else { -d }
+}
+
+/// Fill `path.support` with the fraction of the bead resting on `below` for every segment.
+/// The bead is taken as `width` wide across the segment: with signed distance `d` of a point to
+/// the outline below, `clamp(d + width/2, 0, width) / width` of it is supported. A segment
+/// whose samples (at most one width apart) are not all fully supported is split into pieces no
+/// longer than one width, each with its own value.
+fn measure_support(path: &mut PrintPath, below: &[Island]) {
+    let w = path.width;
+    if !(w > 0.0) || path.points.len() < 2 {
+        return;
+    }
+    let fraction = |p: P2| (signed_distance(p, below) + w / 2.0).clamp(0.0, w) / w;
+    let n = path.points.len();
+    let segs = if path.closed { n } else { n - 1 };
+    let mut points = Vec::with_capacity(n);
+    let mut support = Vec::with_capacity(segs);
+    for i in 0..segs {
+        let (Some(a), Some(b)) = (path.points.get(i).copied(), path.points.get((i + 1) % n).copied()) else { break };
+        points.push(a);
+        let len = poly::dist(a, b);
+        let pieces = ((len / w).ceil() as usize).max(1);
+        let at = |t: f64| [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+        let values: Vec<f64> = (0..pieces).map(|k| fraction(at((k as f64 + 0.5) / pieces as f64))).collect();
+        if values.iter().all(|v| *v >= 1.0) {
+            support.push(1.0);
+            continue;
+        }
+        for (k, v) in values.into_iter().enumerate() {
+            if k > 0 {
+                points.push(at(k as f64 / pieces as f64));
+            }
+            support.push(v);
+        }
+    }
+    if !path.closed
+        && let Some(last) = path.points.last()
+    {
+        points.push(*last);
+    }
+    path.points = points;
+    path.support = support;
+}
+
+/// A loop walked by arc length.
+struct ArcLoop {
+    points: Vec<P2>,
+    /// Arc length at each point; `cum[n]` is the perimeter (closing segment included).
+    cum: Vec<f64>,
+}
+
+impl ArcLoop {
+    fn new(points: Vec<P2>) -> Self {
+        let mut cum = vec![0.0];
+        let n = points.len();
+        for i in 0..n {
+            let (Some(a), Some(b)) = (points.get(i), points.get((i + 1) % n)) else { break };
+            let last = cum.last().copied().unwrap_or(0.0);
+            cum.push(last + poly::dist(*a, *b));
+        }
+        Self { points, cum }
+    }
+
+    fn perimeter(&self) -> f64 {
+        self.cum.last().copied().unwrap_or(0.0)
+    }
+
+    /// Nearest point: (distance, arc length, point).
+    fn project(&self, p: P2) -> Option<(f64, f64, P2)> {
+        let n = self.points.len();
+        let mut best: Option<(f64, f64, P2)> = None;
+        for i in 0..n {
+            let (Some(a), Some(b), Some(c0)) = (self.points.get(i), self.points.get((i + 1) % n), self.cum.get(i)) else { break };
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 > 0.0 { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+            let q = [a[0] + t * dx, a[1] + t * dy];
+            let d = poly::dist(p, q);
+            if best.is_none_or(|bst| d < bst.0) {
+                best = Some((d, c0 + t * len2.sqrt(), q));
+            }
+        }
+        best
+    }
+
+    /// Point at arc length `at` (wrapped).
+    fn at(&self, at: f64) -> P2 {
+        let per = self.perimeter();
+        let a = if per > 0.0 { at.rem_euclid(per) } else { 0.0 };
+        let n = self.points.len();
+        for i in 0..n {
+            let (Some(c0), Some(c1)) = (self.cum.get(i), self.cum.get(i + 1)) else { break };
+            if a <= *c1 {
+                let (Some(p), Some(q)) = (self.points.get(i), self.points.get((i + 1) % n)) else { break };
+                let t = if c1 > c0 { (a - c0) / (c1 - c0) } else { 0.0 };
+                return [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])];
+            }
+        }
+        self.points.first().copied().unwrap_or([0.0, 0.0])
+    }
+
+    /// Points from arc length `from` for `len` in direction `dir` (+1 or −1), vertices included,
+    /// sampled at most `step` apart; stops before the first sample where `keep` fails.
+    fn walk(&self, from: f64, len: f64, dir: f64, step: f64, keep: &dyn Fn(P2) -> bool) -> Vec<P2> {
+        let per = self.perimeter();
+        let mut marks: Vec<f64> = Vec::new();
+        let mut k = 1.0;
+        while k * step < len {
+            marks.push(k * step);
+            k += 1.0;
+        }
+        for c in self.cum.iter().take(self.points.len()) {
+            let d = if dir > 0.0 { (c - from).rem_euclid(per) } else { (from - c).rem_euclid(per) };
+            if d > 1e-9 && d < len {
+                marks.push(d);
+            }
+        }
+        marks.push(len);
+        marks.sort_by(f64::total_cmp);
+        let mut out = vec![self.at(from)];
+        for m in marks {
+            let p = self.at(from + dir * m);
+            if !keep(p) {
+                break;
+            }
+            out.push(p);
+        }
+        out
+    }
+}
+
+/// Continue each open path end along the edge of the infill area (inset by half a bead): at
+/// most `max_len`, towards the larger free stretch, and stopping half a bead spacing short of
+/// the midpoint to the neighbouring end on that edge. Ends further than `reach` from the edge,
+/// or whose connector would cross the area's edge, are left as they are. Anchor points must
+/// pass `keep` (the sparse region).
+fn anchor_ends(
+    paths: &mut [PrintPath],
+    area: &[Island],
+    max_len: f64,
+    width: f64,
+    spacing: f64,
+    reach: f64,
+    keep: &dyn Fn(P2) -> bool,
+) -> Result<()> {
+    let mut loops: Vec<ArcLoop> = Vec::new();
+    for island in area {
+        for off in offset_island(island, width / 2.0)? {
+            loops.extend(loops_of(&off).filter(|l| l.len() >= 3).cloned().map(ArcLoop::new));
+        }
+    }
+    let area_loops: Vec<Vec<P2>> = area.iter().flat_map(|i| loops_of(i).cloned()).collect();
+    let area_set = edge_set(&area_loops);
+    // (loop, arc length, point on loop, path, is start)
+    let mut ends: Vec<(usize, f64, P2, usize, bool)> = Vec::new();
+    for (pi, path) in paths.iter().enumerate() {
+        if path.closed || path.points.len() < 2 {
+            continue;
+        }
+        for (end, start) in [(path.points.first(), true), (path.points.last(), false)] {
+            let Some(end) = end.copied() else { continue };
+            let best =
+                loops.iter().enumerate().filter_map(|(li, l)| l.project(end).map(|(d, a, q)| (d, li, a, q))).min_by(|x, y| x.0.total_cmp(&y.0));
+            let Some((d, li, a, q)) = best else { continue };
+            if d > reach || (d > 1e-9 && (area_set.crosses(end, q) || !keep([(end[0] + q[0]) / 2.0, (end[1] + q[1]) / 2.0]))) {
+                continue;
+            }
+            ends.push((li, a, q, pi, start));
+        }
+    }
+    // Anchor runs, worked out against the original ends before any path changes.
+    let mut runs: Vec<(usize, bool, Vec<P2>)> = Vec::new();
+    for (li, l) in loops.iter().enumerate() {
+        let per = l.perimeter();
+        let mut on: Vec<&(usize, f64, P2, usize, bool)> = ends.iter().filter(|e| e.0 == li).collect();
+        on.sort_by(|x, y| x.1.total_cmp(&y.1));
+        let n = on.len();
+        for (k, e) in on.iter().enumerate() {
+            let (fwd, back) = if n == 1 {
+                (per, per)
+            } else {
+                let (Some(next), Some(prev)) = (on.get((k + 1) % n), on.get((k + n - 1) % n)) else { continue };
+                ((next.1 - e.1).rem_euclid(per), (e.1 - prev.1).rem_euclid(per))
+            };
+            let (gap, dir) = if fwd >= back { (fwd, 1.0) } else { (back, -1.0) };
+            let len = max_len.min(if n == 1 { per - spacing } else { gap / 2.0 - spacing / 2.0 });
+            if len < width {
+                continue;
+            }
+            let walk = l.walk(e.1, len, dir, width, keep);
+            if walk.len() >= 2 {
+                runs.push((e.3, e.4, walk));
+            }
+        }
+    }
+    for (pi, start, walk) in runs {
+        let Some(path) = paths.get_mut(pi) else { continue };
+        if start {
+            let mut pts: Vec<P2> = walk.into_iter().rev().collect();
+            pts.extend(path.points.iter().copied());
+            path.points = poly::dedupe(&pts, 1e-9);
+        } else {
+            path.points.extend(walk);
+            path.points = poly::dedupe(&path.points, 1e-9);
+        }
+    }
+    Ok(())
 }
 
 /// Bridge planning for one layer's fill.
@@ -489,7 +899,7 @@ fn scan_pass(
         };
         for chain in chains {
             let points = chain.into_iter().map(|p| poly::rotate(p, cos_out, sin_out)).collect();
-            out.push(PrintPath { kind, width, points, closed: false });
+            out.push(PrintPath::new(kind, width, points, false));
         }
     }
     out
@@ -518,7 +928,7 @@ fn gyroid_pass(area: &[Island], layer: usize, z: f64, h: f64, s: &SliceSettings,
     let area_loops: Vec<Vec<P2>> = area.iter().flat_map(|i| loops_of(i).cloned()).collect();
     let area_set = edge_set(&area_loops);
     let chains = join_pieces(curves, 3.0 * spacing / s.infill_density, &area_set);
-    Ok(chains.into_iter().map(|points| PrintPath { kind: PathKind::Infill, width, points, closed: false }).collect())
+    Ok(chains.into_iter().map(|points| PrintPath::new(PathKind::Infill, width, points, false)).collect())
 }
 
 /// Bridge direction for an infill area over `below` (the anchored support), tried at 0°, 1°, ...
@@ -655,7 +1065,7 @@ fn monotonic(rows: &[(f64, Vec<(f64, f64)>)], spacing: f64, area: &EdgeSet) -> V
 /// Link scan-line spans into zigzag polylines (in the scan frame). A span on the next scan line
 /// joins a chain when the connector from the chain's end to the span's nearer end is at most
 /// three line spacings long and touches no edge of the area. Otherwise a new chain starts.
-fn zigzag(rows: &[(f64, Vec<(f64, f64)>)], spacing: f64, area: &EdgeSet) -> Vec<Vec<P2>> {
+pub(crate) fn zigzag(rows: &[(f64, Vec<(f64, f64)>)], spacing: f64, area: &EdgeSet) -> Vec<Vec<P2>> {
     let mut done: Vec<Vec<P2>> = Vec::new();
     // Open chains that ended on the previous row.
     let mut open: Vec<Vec<P2>> = Vec::new();
@@ -720,7 +1130,7 @@ fn skirt_and_brim(islands: &[Island], s: &SliceSettings, h: f64) -> Result<Vec<P
                     if k + 1 == brim.loops {
                         brim_outer.extend(off.outer.iter().copied());
                     }
-                    brims.push(PrintPath { kind: PathKind::Brim, width: w, points: off.outer, closed: true });
+                    brims.push(PrintPath::new(PathKind::Brim, w, off.outer, true));
                 }
             }
         }
@@ -735,7 +1145,7 @@ fn skirt_and_brim(islands: &[Island], s: &SliceSettings, h: f64) -> Result<Vec<P
             for k in (0..skirt.loops).rev() {
                 let d = edge + skirt.distance + w / 2.0 + f64::from(k) * spacing;
                 for off in offset_island(&base, -d)? {
-                    out.push(PrintPath { kind: PathKind::Skirt, width: w, points: off.outer, closed: true });
+                    out.push(PrintPath::new(PathKind::Skirt, w, off.outer, true));
                 }
             }
         }

@@ -46,6 +46,12 @@ refused. When the checks fail, no G-code is written.
     at each layer's height, scaled so the curve length per area matches `lines` at the same
     density (the unit gyroid's length per area is measured numerically, not taken from a table).
     `angle_deg` does not turn it. Curves are clipped to the infill area inset by half a line width.
+  - `anchor_length`: optional, millimetres (more than 0). Each sparse line end (lines, grid or
+    gyroid) carries on along the infill area's edge, inset by half an infill width, for at most this
+    far. It goes the way with more free edge, and stops half a bead spacing short of the midpoint
+    to the next line end on that edge, so neighbouring anchors stay a bead spacing apart. Anchors
+    stay where the area is sparse (they never run under skin), and an end whose short link to the
+    edge would leave the area is left free. Omit it for free line ends.
 - `speeds`: `perimeter`, `external_perimeter`, `infill`, `solid`, `top`, `first_layer`, `travel`, `z`
 - `retract_min_travel`: travel longer than this is retracted; equal or shorter is not
 - `seam`: where each closed loop starts
@@ -86,6 +92,38 @@ refused. When the checks fail, no G-code is written.
     not slowed for layer cooling. `fan_percent`: part fan while bridging; it is switched after the
     travel to a bridge and set back before the next non-bridge path.
 
+- `gap_fill`: optional `{ "min_width", "speed" }`, both required when given. Inside each wall,
+  the area the next wall (or, inside the last wall, solid fill) cannot reach is a gap: the area
+  minus its opening by half the next bead spacing. Gaps get one bead down their middle with a
+  width that follows the gap: the bead is as wide as the gap's bead spacing needs
+  (`gap + h·(1 − π/4)`), at most the solid width. Gaps narrower than `min_width` stay empty. The
+  middle is found on scan rows at 0° and 90° half a solid bead spacing apart; at each place the
+  row more across the gap is used, and the width is `a·b/√(a² + b²)` from the two cross-sections
+  `a` and `b` (exact for a straight gap). Near the end of a gap the bead stays inside it but can
+  sit off its middle.
+- `support`: optional; every key required when given:
+  - `overhang_angle_deg` (between 0 and 90, from vertical): part of a layer needs support where it
+    reaches further than `layer height · tan(angle)` beyond the layer below
+  - `pattern`: `lines` (at `angle_deg`) or `grid` (also at 90° to it, each at `spacing`)
+  - `spacing`, `angle_deg`, `line_width` (layer 0 uses the first-layer width)
+  - `z_gap`: gap above and below the part, millimetres, a whole number of layers (0 allowed)
+  - `xy_gap`: line centres stay this plus half a support width from the part
+  - `interface_layers` (0 for none) and `interface_spacing`: dense layers right under the part,
+    at 90° to the support lines
+  - `speed`, `interface_speed`
+
+  Support is worked out from the top down: what needs support is carried down until it meets the
+  part (grown by the XY gap), where it stops; it rests on the part below with the same Z gap. Each
+  layer's support is printed before the part. Lines on one layer are joined into zigzags whose
+  links cross neither the part grown by the XY gap nor the part inside the Z gaps; the rest are
+  separate lines. Skin printed over support is still treated as over nothing (bridge or bottom
+  skin), as without supports.
+- `overhang_speeds`: optional list of `{ "overlap_percent", "speed" }`, overlap in increasing
+  order. Each wall segment records how much of its bead rests on the layer below (from the signed
+  distance to the layer below's outline: `clamp(d + w/2, 0, w) / w`), split into pieces no longer
+  than one bead width where it is not fully supported. A segment prints at no more than the speed
+  of the first row whose `overlap_percent` is at or above its own. There is no built-in table.
+
 ## Filament file (`campanion-filament/1`)
 
 | Key | Meaning |
@@ -111,14 +149,18 @@ limits and `z_max`.
    user's `start_gcode` (placeholders filled), then the mode words and `G92 E0`.
 2. Per layer: a `;LAYER n Z z` comment, `G92 E0` in absolute E mode, normal temperatures on
    layer index 1, the fan level when it changes, then skirt/brim, perimeters (inner to outer),
-   then solid/top/bottom and sparse infill per island.
+   then solid/top/bottom and sparse infill per island. Support is printed first on each layer.
 3. First approach: because the start G-code leaves the nozzle at an unknown Z, the program
    raises Z to `approach_height` (or first-layer height plus `zhop`), travels in XY at that
    height, then lowers Z to the first layer. Later travel: retract (or wipe) when the routed
    travel is longer than `retract_min_travel`, optional z-hop, rapid, lower, recover.
    Travel inside one island is routed so it never crosses that island's external perimeter: the
    route stays inside the external perimeter's centre line, passing its inside corners half an
-   external width in. Travel between islands is a straight line (retracted and lifted as usual).
+   external width in. Travel between islands goes round any island in the way that holds neither
+   end: each island is an obstacle shaped as the convex hull of its external perimeter's centre
+   line grown by one external width (to the bead's outer edge and as far again), and the travel
+   takes the shortest path round those obstacles' corners. When there is no such path it stays
+   straight. Supports are not obstacles.
 4. End: retract, a Z lift from the user's `end_lift` / `zhop` / `approach_height`, fan off,
    nozzle and bed heaters off (`M104 S0`, `M140 S0`), then the user's `end_gcode`.
 
@@ -126,7 +168,7 @@ The bead is a rectangle with semicircular sides: `A = (w − h)·h + π·h²/4`;
 is `A · flow_multiplier / (π·d²/4)`. A width below the layer height is refused.
 
 Checks before writing (`verify_fff`): extrusion matches path length × filament per mm (bridges
-scaled by `flow_percent`); travel over the threshold is retracted and shorter travel is not; a
+scaled by `flow_percent`; gap fill anywhere between the narrowest gap's bead and the solid bead); travel over the threshold is retracted and shorter travel is not; a
 retraction while moving is refused unless a wipe distance is set, and then it must stay at one
 height and within that distance; E never goes below the retracted state and
 every retraction is recovered; the volumetric rate stays under `max_volumetric_speed` when given;
@@ -149,7 +191,9 @@ Start and end G-code placeholders: `{nozzle_temp}`, `{nozzle_temp_first_layer}`,
 refused.
 
 `examples/fff/example_gyroid.fff.json` is the same example job with gyroid infill, monotonic
-tops and the nearest seam (example values for tests only).
+tops and the nearest seam. `examples/fff/example_support.fff.json` slices a post under an
+overhanging slab and a thin fin, with supports and interface, gap fill, infill anchors and an
+overhang speed table (example values for tests only).
 
 ## Sending to a printer
 
@@ -158,9 +202,9 @@ tops and the nearest seam (example values for tests only).
 
 ## Not yet
 
-Supports, overhang slowdown, gap fill, infill anchors (planned for 0.36), bridged perimeters
-(walls over a gap print as ordinary walls), variable width, ironing, arcs, multi-material, 3MF, thumbnails,
-and wave overhangs (F3). See [fdm-plan.md](fdm-plan.md).
+Tree or organic supports, support blockers and enforcers, bridged perimeters (walls over a gap
+print as ordinary walls), variable-width walls, ironing, arcs, multi-material, 3MF, thumbnails, and
+wave overhangs (F3). See [fdm-plan.md](fdm-plan.md).
 
 ## Safety notes
 
@@ -172,9 +216,15 @@ and wave overhangs (F3). See [fdm-plan.md](fdm-plan.md).
   different order, edit it accordingly.
 - The program lifts Z after the last extrusion from your `end_lift`, `zhop`, or `approach_height`.
   Put any extra lift and the motor-off lines in your `end_gcode`.
-- Travel inside an island no longer crosses its external perimeter. Travel between islands is
-  still straight and can pass over other islands' perimeters; it is retracted and lifted by
-  `zhop` like any travel over `retract_min_travel`.
+- Travel inside an island does not cross its external perimeter, and travel between islands goes
+  round islands in the way. It can still cross supports, and when no way round is found it is
+  straight; it is retracted and lifted by `zhop` like any travel over `retract_min_travel`.
+- Supports have not been printed. Check the Z gap and XY gap in the preview before printing:
+  support that is too close welds to the part; too far and the overhang sags. Support line ends
+  reach the overhang's outline, so their beads stick out half a support width beyond it. Support
+  that meets the part stops for good, even where the part narrows again lower down.
+- The overhang slowdown is not counted in the layer time used for minimum layer time, so slowed
+  layers take longer than the estimate.
 - Wipe moves retract while moving. Check that your printer's firmware accepts `G1 X Y E-`
   moves (Marlin and Prusa firmware do); the read-back check compares them with the program.
 - The time estimate uses programmed feeds only, with no acceleration, so the real print is longer.

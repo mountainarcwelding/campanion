@@ -66,6 +66,23 @@ pub struct BridgeParams {
     pub fan: f64,
 }
 
+/// One step of the overhang slowdown table: a wall segment with at most `overlap` of its bead
+/// resting on the layer below prints at no more than `speed`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverhangSpeed {
+    /// Supported fraction of the bead width, 0 to 1.
+    pub overlap: f64,
+    /// Speed cap, millimetres per second.
+    pub speed: f64,
+}
+
+/// Support speeds, millimetres per second.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SupportSpeeds {
+    pub support: f64,
+    pub interface: f64,
+}
+
 /// Part fan as fractions of full speed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FanPlan {
@@ -109,6 +126,12 @@ pub struct PrintParams {
     pub wipe: Option<f64>,
     /// Bridge values; required when the slice has bridge paths.
     pub bridge: Option<BridgeParams>,
+    /// Overhang slowdown table for walls, sorted by `overlap`. Empty: no slowdown.
+    pub overhang_speeds: Vec<OverhangSpeed>,
+    /// Support speeds; required when the slice has support paths.
+    pub support: Option<SupportSpeeds>,
+    /// Gap fill speed, millimetres per second; required when the slice has gap fill.
+    pub gap_fill_speed: Option<f64>,
     /// Relative Z lift after the last extrusion, millimetres. When absent, `zhop` is used;
     /// if both are absent the nozzle is lifted to `approach_height` when that is higher.
     pub end_lift: Option<f64>,
@@ -133,11 +156,14 @@ pub fn feature_of(kind: PathKind) -> PrintFeature {
         PathKind::Brim => PrintFeature::Brim,
         PathKind::Bridge => PrintFeature::Bridge,
         PathKind::InternalBridge => PrintFeature::InternalBridge,
+        PathKind::Support => PrintFeature::Support,
+        PathKind::SupportInterface => PrintFeature::SupportInterface,
+        PathKind::GapFill => PrintFeature::GapFill,
     }
 }
 
 /// Every path kind.
-pub const ALL_KINDS: [PathKind; 10] = [
+pub const ALL_KINDS: [PathKind; 13] = [
     PathKind::ExternalPerimeter,
     PathKind::Perimeter,
     PathKind::Infill,
@@ -148,6 +174,9 @@ pub const ALL_KINDS: [PathKind; 10] = [
     PathKind::Brim,
     PathKind::Bridge,
     PathKind::InternalBridge,
+    PathKind::Support,
+    PathKind::SupportInterface,
+    PathKind::GapFill,
 ];
 
 /// Extrusion width of a kind on a layer.
@@ -159,8 +188,9 @@ pub fn width_of(kind: PathKind, layer: usize, s: &SliceSettings) -> f64 {
         PathKind::ExternalPerimeter => s.widths.external_perimeter,
         PathKind::Perimeter => s.widths.perimeter,
         PathKind::Infill => s.widths.infill,
-        PathKind::Solid | PathKind::Bottom | PathKind::Bridge | PathKind::InternalBridge => s.widths.solid,
+        PathKind::Solid | PathKind::Bottom | PathKind::Bridge | PathKind::InternalBridge | PathKind::GapFill => s.widths.solid,
         PathKind::Top => s.widths.top,
+        PathKind::Support | PathKind::SupportInterface => s.support.map_or(s.widths.solid, |sp| sp.line_width),
         PathKind::Skirt | PathKind::Brim => s.widths.first_layer,
     }
 }
@@ -188,12 +218,22 @@ fn speed_of(kind: PathKind, layer: usize, p: &PrintParams) -> f64 {
         PathKind::Skirt | PathKind::Brim => p.speeds.first_layer,
         // Bridge paths need bridge values; build_program refuses them otherwise.
         PathKind::Bridge | PathKind::InternalBridge => p.bridge.map_or(p.speeds.solid, |b| b.speed),
+        // Support and gap fill need their speeds; build_program refuses them otherwise.
+        PathKind::Support => p.support.map_or(p.speeds.solid, |sp| sp.support),
+        PathKind::SupportInterface => p.support.map_or(p.speeds.solid, |sp| sp.interface),
+        PathKind::GapFill => p.gap_fill_speed.unwrap_or(p.speeds.solid),
     }
 }
 
 /// Whether a kind is printed with the bridge values.
 pub fn is_bridge(kind: PathKind) -> bool {
     matches!(kind, PathKind::Bridge | PathKind::InternalBridge)
+}
+
+/// Overhang speed cap for a segment with `fraction` of its bead supported, from the user's table:
+/// the first row whose overlap is at or above the fraction. `None` when no row applies.
+pub fn overhang_cap(fraction: f64, table: &[OverhangSpeed]) -> Option<f64> {
+    table.iter().find(|o| fraction <= o.overlap + 1e-9).map(|o| o.speed)
 }
 
 /// Filament per millimetre of a path of `kind`: bridges scale the bead by the bridge flow ratio.
@@ -270,6 +310,31 @@ impl PrintParams {
             if !(b.fan.is_finite() && (0.0..=1.0).contains(&b.fan)) {
                 bad.push(format!("bridge fan must be between 0 and 1 (got {})", b.fan));
             }
+        }
+        let mut prev = -1.0;
+        for o in &self.overhang_speeds {
+            if !(o.overlap.is_finite() && (0.0..=1.0).contains(&o.overlap)) {
+                bad.push(format!("overhang overlap must be between 0 and 1 (got {})", o.overlap));
+            }
+            if !(o.speed.is_finite() && o.speed > 0.0) {
+                bad.push(format!("overhang speed must be positive (got {})", o.speed));
+            }
+            if o.overlap <= prev {
+                bad.push("overhang speed table must list each overlap once, in increasing order".into());
+            }
+            prev = o.overlap;
+        }
+        if let Some(sp) = self.support {
+            for (n, v) in [("support speed", sp.support), ("support interface speed", sp.interface)] {
+                if !(v.is_finite() && v > 0.0) {
+                    bad.push(format!("{n} must be positive (got {v})"));
+                }
+            }
+        }
+        if let Some(v) = self.gap_fill_speed
+            && !(v.is_finite() && v > 0.0)
+        {
+            bad.push(format!("gap fill speed must be positive (got {v})"));
         }
         if !(self.retract_min_travel.is_finite() && self.retract_min_travel >= 0.0) {
             bad.push("retract min travel must be zero or more".into());
@@ -470,11 +535,19 @@ impl Builder<'_> {
         let per_mm = kind_per_mm(path.kind, path.width, h, self.p);
         let closing = if path.closed { Some(first) } else { None };
         let mut cur = first;
-        for q in path.points.iter().skip(1).copied().chain(closing) {
+        for (i, q) in path.points.iter().skip(1).copied().chain(closing).enumerate() {
             let length = poly::dist(cur, q);
             if length <= 0.0 {
                 continue;
             }
+            let per_mm = match path.widths.get(i) {
+                Some(w) => kind_per_mm(path.kind, *w, h, self.p),
+                None => per_mm,
+            };
+            let feed_mm_s = match path.support.get(i).and_then(|f| overhang_cap(*f, &self.p.overhang_speeds)) {
+                Some(cap) => feed_mm_s.min(cap),
+                None => feed_mm_s,
+            };
             self.blocks.push(ClBlock::Motion(ClMotion::Linear {
                 to: pose(q[0], q[1], z)?,
                 feed: feed_mm_s * 60.0,
@@ -514,6 +587,13 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
     let bridged = print.layers.iter().any(|l| l.paths.iter().any(|path| is_bridge(path.kind)));
     if bridged && p.bridge.is_none() {
         return Err(invalid("the slice has bridges: bridge flow ratio, speed and fan are required"));
+    }
+    let has = |k: PathKind| print.layers.iter().any(|l| l.paths.iter().any(|path| path.kind == k));
+    if (has(PathKind::Support) || has(PathKind::SupportInterface)) && p.support.is_none() {
+        return Err(invalid("the slice has supports: support and interface speeds are required"));
+    }
+    if has(PathKind::GapFill) && p.gap_fill_speed.is_none() {
+        return Err(invalid("the slice has gap fill: gap fill speed is required"));
     }
     let mut b = Builder { p, blocks: Vec::new(), pos: [None; 3], feature: None, last_path: None };
     let t = p.temps;
@@ -610,7 +690,22 @@ pub fn verify_options(settings: &SliceSettings, p: &PrintParams, bed: [f64; 4], 
         flow_first_layer.insert(feature_of(kind), kind_per_mm(kind, width_of(kind, 0, settings), settings.first_layer_height, p));
         flow.insert(feature_of(kind), kind_per_mm(kind, width_of(kind, 1, settings), settings.layer_height, p));
     }
+    let mut flow_range = BTreeMap::new();
+    if let Some(g) = settings.gap_fill {
+        // Gap fill beads run from the narrowest gap's bead to the solid width.
+        let narrow = |h: f64| crate::settings::gap_bead_width(g.min_width, h);
+        let layer0 = (
+            filament_per_mm(narrow(settings.first_layer_height), settings.first_layer_height, p),
+            filament_per_mm(settings.widths.first_layer, settings.first_layer_height, p),
+        );
+        let later = (
+            filament_per_mm(narrow(settings.layer_height), settings.layer_height, p),
+            filament_per_mm(settings.widths.solid, settings.layer_height, p),
+        );
+        flow_range.insert(PrintFeature::GapFill, (layer0, later));
+    }
     FffVerifyOptions {
+        flow_range,
         bed,
         z_max,
         retract_min_travel: if p.retract_length > 0.0 { p.retract_min_travel } else { f64::MAX },

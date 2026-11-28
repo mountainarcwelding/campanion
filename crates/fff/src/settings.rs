@@ -112,8 +112,57 @@ pub struct SliceSettings {
     /// Bridges over gaps (and, when asked, over sparse infill). `None` leaves skin over nothing
     /// as bottom skin and reports it.
     pub bridges: Option<Bridges>,
+    /// Sparse infill anchors: each sparse line end continues along the infill area's edge for up
+    /// to this many millimetres. `None` leaves line ends free.
+    pub infill_anchor: Option<f64>,
+    /// Gap fill between walls and in areas too thin for a bead. `None` leaves gaps empty.
+    pub gap_fill: Option<GapFill>,
+    /// Supports under overhangs. `None` prints none.
+    pub support: Option<Support>,
+    /// Measure how much of each wall bead rests on the layer below (for overhang slowdown).
+    pub measure_overhangs: bool,
 }
 
+/// Gap fill.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GapFill {
+    /// Narrowest gap filled, millimetres. Narrower gaps stay empty.
+    pub min_width: f64,
+}
+
+/// Support line layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SupportPattern {
+    /// Parallel lines at the support angle.
+    Lines,
+    /// Lines at the support angle and at 90° to it, every layer.
+    Grid,
+}
+
+/// Normal supports. Every value is the user's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Support {
+    /// A part area needs support where it reaches further out over the layer below than
+    /// `layer height · tan(overhang_angle_deg)` (angle from vertical).
+    pub overhang_angle_deg: f64,
+    /// Line layout.
+    pub pattern: SupportPattern,
+    /// Centre-line spacing of support lines, millimetres.
+    pub spacing: f64,
+    /// Support line direction, degrees from +X.
+    pub angle_deg: f64,
+    /// Support and interface line width, millimetres (layer 0 uses the first-layer width).
+    pub line_width: f64,
+    /// Vertical gap between support and the part, above and below, millimetres. A whole number
+    /// of layers (0 allowed).
+    pub z_gap: f64,
+    /// Horizontal gap between support and the part, millimetres.
+    pub xy_gap: f64,
+    /// Dense interface layers right under the part (0 for none).
+    pub interface_layers: u32,
+    /// Interface line spacing, millimetres. Interface lines run at 90° to the support lines.
+    pub interface_spacing: f64,
+}
 /// Bridge planning.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bridges {
@@ -184,12 +233,58 @@ impl SliceSettings {
         {
             return Err(invalid(format!("brim.loops must be 1 to {MAX_LOOPS}")));
         }
+        if let Some(a) = self.infill_anchor
+            && !(a.is_finite() && a > 0.0)
+        {
+            return Err(invalid("infill.anchor_length must be more than 0"));
+        }
+        if let Some(g) = self.gap_fill
+            && !(g.min_width.is_finite() && g.min_width > 0.0)
+        {
+            return Err(invalid("gap_fill.min_width must be more than 0"));
+        }
+        if let Some(sp) = self.support {
+            if !(sp.overhang_angle_deg.is_finite() && sp.overhang_angle_deg > 0.0 && sp.overhang_angle_deg < 90.0) {
+                return Err(invalid("support.overhang_angle_deg must be between 0 and 90 (exclusive)"));
+            }
+            for (v, name) in
+                [(sp.spacing, "support.spacing"), (sp.interface_spacing, "support.interface_spacing"), (sp.line_width, "support.line_width")]
+            {
+                pos(v, name)?;
+            }
+            if sp.line_width < self.layer_height {
+                return Err(invalid("support.line_width is below layer_height; the bead model needs width >= height"));
+            }
+            if !sp.angle_deg.is_finite() {
+                return Err(invalid("support.angle_deg must be a number"));
+            }
+            if !(sp.xy_gap.is_finite() && sp.xy_gap >= 0.0) {
+                return Err(invalid("support.xy_gap must be zero or more"));
+            }
+            if !(sp.z_gap.is_finite() && sp.z_gap >= 0.0) {
+                return Err(invalid("support.z_gap must be zero or more"));
+            }
+            let layers = sp.z_gap / self.layer_height;
+            if (layers - layers.round()).abs() > 1e-6 {
+                return Err(invalid(format!("support.z_gap ({} mm) must be a whole number of layers of {} mm", sp.z_gap, self.layer_height)));
+            }
+            if sp.interface_layers > MAX_SKIN_LAYERS {
+                return Err(invalid(format!("support.interface_layers must be at most {MAX_SKIN_LAYERS}")));
+            }
+        }
         if let Seam::Hint { point } = self.seam
             && !(point[0].is_finite() && point[1].is_finite())
         {
             return Err(invalid("seam_point must be two numbers"));
         }
         Ok(())
+    }
+}
+
+impl Support {
+    /// The Z gap in layers.
+    pub fn z_gap_layers(&self, layer_height: f64) -> usize {
+        (self.z_gap / layer_height).round().max(0.0) as usize
     }
 }
 
@@ -200,6 +295,12 @@ impl SliceSettings {
 /// `w - h·(1 - π/4)`.
 pub fn bead_spacing(width: f64, height: f64) -> f64 {
     width - height * (1.0 - std::f64::consts::FRAC_PI_4)
+}
+
+/// Width of a bead that exactly fills a gap `gap` wide at layer `height` (inverse of
+/// [`bead_spacing`]), never below the height.
+pub fn gap_bead_width(gap: f64, height: f64) -> f64 {
+    (gap + height * (1.0 - std::f64::consts::FRAC_PI_4)).max(height)
 }
 
 /// Bead cross-section, square millimetres, for the same model.
