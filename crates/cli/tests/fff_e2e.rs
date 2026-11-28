@@ -552,3 +552,108 @@ fn the_shipped_bridge_example_slices_and_checks_clean() {
     let gcode = std::fs::read_to_string(&out_path).unwrap();
     assert!(gcode.contains(";FEATURE bridge") && gcode.contains(";FEATURE internal_bridge"));
 }
+
+fn v036_process() -> Vec<(&'static str, Value)> {
+    vec![
+        ("gap_fill", json!({"min_width": 0.1, "speed": 20})),
+        (
+            "support",
+            json!({"overhang_angle_deg": 50, "pattern": "grid", "spacing": 2.0, "angle_deg": 0, "line_width": 0.45, "z_gap": 0.2,
+                   "xy_gap": 0.6, "interface_layers": 2, "interface_spacing": 0.6, "speed": 50, "interface_speed": 30}),
+        ),
+        ("overhang_speeds", json!([{"overlap_percent": 0, "speed": 7}, {"overlap_percent": 50, "speed": 12}])),
+    ]
+}
+
+fn support_job(name: &str, edit: impl FnOnce(&mut Value)) -> (PathBuf, PathBuf) {
+    let dir = tmp(name);
+    let job = cube_job(&dir, "marlin_fff", |job, _, _| {
+        for (k, v) in v036_process() {
+            job["process"][k] = v;
+        }
+        job["process"]["infill"]["anchor_length"] = json!(2.5);
+        edit(job);
+    });
+    // A post under a slab that overhangs both ends, and a 2 mm fin beside it.
+    boxes_stl(
+        &dir.join("cube10.stl"),
+        &[([3.0, 0.0, 0.0], [7.0, 4.0, 1.2]), ([0.0, 0.0, 1.2], [10.0, 4.0, 2.0]), ([0.0, 7.0, 0.0], [10.0, 9.0, 1.0])],
+    );
+    (dir, job)
+}
+
+#[test]
+fn supports_gap_fill_anchors_and_overhang_speeds_match_golden() {
+    let (dir, job) = support_job("v036-support", |_| {});
+    let out_path = dir.join("support.gcode");
+    let out = run(&["fff", job.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("checks: passed"), "{}", text(&out));
+    let gcode = std::fs::read_to_string(&out_path).unwrap();
+    for f in [";FEATURE support\n", ";FEATURE support_interface\n", ";FEATURE gap_fill\n"] {
+        assert!(gcode.contains(f), "missing {f}");
+    }
+    // Overhang slowdown: the slab's first layer (6) has extruding wall moves at the 7 mm/s table
+    // speed, and no earlier layer does.
+    let slab = gcode.split(";LAYER 6 ").nth(1).and_then(|t| t.split(";LAYER 7 ").next()).expect("layer 6");
+    let early = gcode.split(";LAYER 6 ").next().expect("before layer 6");
+    let slow = |t: &str| t.lines().any(|l| l.starts_with("G1 X") && l.contains(" E") && l.ends_with(" F420"));
+    assert!(slow(slab) && !slow(early), "overhang speed not where expected");
+    check_golden("support_marlin.gcode", &gcode);
+}
+
+#[test]
+fn the_shipped_support_example_slices_and_checks_clean() {
+    let out_path = tmp("v036-support-example").join("support.gcode");
+    let job = examples().join("example_support.fff.json");
+    let out = run(&["fff", job.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("checks: passed"), "{}", text(&out));
+    let gcode = std::fs::read_to_string(&out_path).unwrap();
+    for f in [";FEATURE support\n", ";FEATURE support_interface\n", ";FEATURE gap_fill\n"] {
+        assert!(gcode.contains(f), "missing {f}");
+    }
+}
+
+#[test]
+fn v036_options_refuse_missing_or_bad_values() {
+    let cases: Vec<(&str, Box<dyn Fn(&mut Value)>, &str)> = vec![
+        (
+            "v036-no-speed",
+            Box::new(|j| {
+                if let Some(m) = j["process"]["support"].as_object_mut() {
+                    m.remove("speed");
+                }
+            }),
+            "process.support.speed",
+        ),
+        ("v036-bad-pattern", Box::new(|j| j["process"]["support"]["pattern"] = json!("tree")), "process.support.pattern must be"),
+        ("v036-z-gap", Box::new(|j| j["process"]["support"]["z_gap"] = json!(0.3)), "z_gap"),
+        ("v036-angle", Box::new(|j| j["process"]["support"]["overhang_angle_deg"] = json!(90)), "overhang_angle_deg"),
+        ("v036-gap-min", Box::new(|j| j["process"]["gap_fill"]["min_width"] = json!(0)), "process.gap_fill.min_width"),
+        (
+            "v036-gap-speed",
+            Box::new(|j| {
+                if let Some(m) = j["process"]["gap_fill"].as_object_mut() {
+                    m.remove("speed");
+                }
+            }),
+            "process.gap_fill.speed",
+        ),
+        ("v036-anchor", Box::new(|j| j["process"]["infill"]["anchor_length"] = json!(-1)), "anchor_length"),
+        (
+            "v036-order",
+            Box::new(|j| j["process"]["overhang_speeds"] = json!([{"overlap_percent": 50, "speed": 15}, {"overlap_percent": 10, "speed": 10}])),
+            "increasing order",
+        ),
+        ("v036-range", Box::new(|j| j["process"]["overhang_speeds"] = json!([{"overlap_percent": 150, "speed": 15}])), "overlap_percent"),
+        ("v036-empty", Box::new(|j| j["process"]["overhang_speeds"] = json!([])), "overhang_speeds"),
+        ("v036-unknown", Box::new(|j| j["process"]["support"]["density"] = json!(15)), "unknown field process.support.density"),
+    ];
+    for (name, edit, want) in cases {
+        let (_, job) = support_job(name, |j| edit(j));
+        let out = run(&["fff", job.to_str().unwrap()]);
+        assert!(!out.status.success(), "{name}");
+        assert!(text(&out).contains(want), "{name}: {}", text(&out));
+    }
+}

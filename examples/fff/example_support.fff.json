@@ -1,0 +1,91 @@
+{
+  "format": "campanion-fff/1",
+  "name": "overhang_tee",
+  "note": "Example values for tests only. Every number here is an example, not a recommendation; check each one for your printer and filament.",
+  "model": "overhang_tee.stl",
+  "machine": {
+    "path": "example_printer.machine.json",
+    "head": "e0"
+  },
+  "filament": "example_pla.filament.json",
+  "post": "marlin_fff",
+  "placement": {
+    "bed_center": true
+  },
+  "process": {
+    "layer_height": 0.2,
+    "first_layer_height": 0.2,
+    "line_width": {
+      "external_perimeter": 0.45,
+      "perimeter": 0.45,
+      "infill": 0.45,
+      "solid": 0.45,
+      "top": 0.4,
+      "first_layer": 0.5
+    },
+    "perimeters": 2,
+    "top_layers": 4,
+    "bottom_layers": 3,
+    "infill": {
+      "density_percent": 20,
+      "angle_deg": 45,
+      "pattern": "lines",
+      "anchor_length": 2.5
+    },
+    "speeds": {
+      "perimeter": 45,
+      "external_perimeter": 25,
+      "infill": 80,
+      "solid": 60,
+      "top": 40,
+      "first_layer": 20,
+      "travel": 150,
+      "z": 10
+    },
+    "retract_min_travel": 1.0,
+    "seam": "aligned",
+    "top_fill": "zigzag",
+    "skirt": {
+      "loops": 1,
+      "distance": 3
+    },
+    "zhop": 0.2,
+    "approach_height": 5,
+    "wipe": {
+      "distance": 1.5
+    },
+    "bridge": {
+      "internal": true,
+      "flow_percent": 80,
+      "speed": 25,
+      "fan_percent": 100
+    },
+    "gap_fill": {
+      "min_width": 0.1,
+      "speed": 20
+    },
+    "support": {
+      "overhang_angle_deg": 50,
+      "pattern": "lines",
+      "spacing": 2.0,
+      "angle_deg": 0,
+      "line_width": 0.45,
+      "z_gap": 0.2,
+      "xy_gap": 0.6,
+      "interface_layers": 2,
+      "interface_spacing": 0.6,
+      "speed": 50,
+      "interface_speed": 30
+    },
+    "overhang_speeds": [
+      {
+        "overlap_percent": 0,
+        "speed": 10
+      },
+      {
+        "overlap_percent": 50,
+        "speed": 15
+      }
+    ]
+  }
+}
