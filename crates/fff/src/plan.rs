@@ -30,7 +30,7 @@ use campanion_mesh::Mesh;
 
 use crate::error::{FffError, Result, invalid};
 use crate::poly::{self, P2};
-use crate::region::{islands_of, offset_island, regions_of, subtract_all};
+use crate::region::{grow_all, intersect_all, islands_of, offset_island, regions_of, subtract_all, to_region};
 use crate::scan::{self, EdgeSet, Spans};
 use crate::settings::{InfillPattern, MAX_LAYERS, Seam, SliceSettings, TopFill, bead_spacing};
 use crate::slice::{Island, WeldedMesh};
@@ -228,11 +228,10 @@ pub fn slice(mesh: &Mesh, settings: &SliceSettings, shift_xy: [f64; 2]) -> Resul
         raw.push(islands);
     }
     let mut summaries = Vec::new();
-    let waves: Vec<Vec<Option<WavePlan>>> = match settings.wave {
+    let (waves, covered): (Vec<Vec<Option<WavePlan>>>, Vec<Vec<Island>>) = match settings.wave {
         Some(wv) => wave_pass(&raw, &specs, settings, &wv, &mut warnings, &mut summaries),
-        None => Vec::new(),
+        None => (Vec::new(), Vec::new()),
     };
-    let covered: Vec<Vec<Island>> = waves.iter().map(|l| l.iter().flatten().flat_map(|p| p.covered.iter().cloned()).collect()).collect();
     let mut supports = match settings.support {
         Some(sp) => {
             let heights: Vec<f64> = specs.iter().map(|(_, h)| *h).collect();
@@ -304,7 +303,9 @@ fn kept_wall_inset(layer: usize, h: f64, s: &SliceSettings, kept: u32) -> f64 {
     w_ext / 2.0 + s_ext / 2.0 + s_per / 2.0 + (kept - 2) as f64 * s_per + s_per / 2.0
 }
 
-/// Plan the waves of every island on every layer above the first.
+/// Plan the waves of every island on every layer above the first. Also returns, per layer, the
+/// area that needs no support because of them: the covered area and the kept walls around it,
+/// which are laid against the wave's edge.
 fn wave_pass(
     raw: &[Vec<Island>],
     specs: &[(f64, f64)],
@@ -312,10 +313,12 @@ fn wave_pass(
     wv: &crate::settings::Wave,
     warnings: &mut Vec<SliceWarning>,
     summaries: &mut Vec<WaveSummary>,
-) -> Vec<Vec<Option<WavePlan>>> {
+) -> (Vec<Vec<Option<WavePlan>>>, Vec<Vec<Island>>) {
     let mut out = Vec::with_capacity(raw.len());
+    let mut waved = Vec::with_capacity(raw.len());
     for (layer, islands) in raw.iter().enumerate() {
         let mut row = Vec::with_capacity(islands.len());
+        let mut held: Vec<Island> = Vec::new();
         let below = layer.checked_sub(1).and_then(|l| raw.get(l));
         let h = specs.get(layer).map_or(s.layer_height, |x| x.1);
         for (i, island) in islands.iter().enumerate() {
@@ -332,6 +335,15 @@ fn wave_pass(
                     }
                     if plan.dropped > 0 {
                         warnings.push(SliceWarning::WaveDropped { layer, pieces: plan.dropped });
+                    }
+                    if !plan.covered.is_empty() {
+                        let grown = regions_of(&plan.covered)
+                            .and_then(|c| grow_all(&c, keep + crate::region::SIMPLIFY_MM))
+                            .and_then(|g| Ok(intersect_all(&g, &[to_region(island)?])?));
+                        match grown {
+                            Ok(g) => held.extend(islands_of(&g)),
+                            Err(_) => held.extend(plan.covered.iter().cloned()),
+                        }
                     }
                     if !plan.fronts.is_empty() {
                         summaries.push(WaveSummary {
@@ -353,8 +365,9 @@ fn wave_pass(
             }
         }
         out.push(row);
+        waved.push(held);
     }
-    out
+    (out, waved)
 }
 
 /// Walls and fill of one island before ordering.
