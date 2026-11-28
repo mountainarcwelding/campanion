@@ -2,6 +2,34 @@
 
 ## [Unreleased]
 
+## 0.36.0 — 2026-11-28
+
+**NOT yet printed.** Third part of FDM milestone F2 (`docs/fdm-plan.md`): supports, infill
+anchors, gap fill, overhang slowdown, and travel between islands.
+
+### Added
+
+- `process.support`: normal supports, `lines` or `grid`, with interface layers, a Z gap (a whole
+  number of layers, above and below the part) and an XY gap. Every value is required when the
+  block is given: `overhang_angle_deg`, `pattern`, `spacing`, `angle_deg`, `line_width`, `z_gap`,
+  `xy_gap`, `interface_layers`, `interface_spacing`, `speed`, `interface_speed`. Support prints
+  first on each layer; lines join into zigzags where the link stays clear of the part.
+- `process.infill.anchor_length`: optional. Sparse line ends run along the infill area's edge for
+  at most this far, staying a bead spacing from the next anchor and out of skin.
+- `process.gap_fill`: optional `{ "min_width", "speed" }`. Gaps inside the walls get one bead down
+  their middle whose width follows the gap (at most the solid width).
+- `process.overhang_speeds`: optional list of `{ "overlap_percent", "speed" }`. Wall segments are
+  slowed by how much of their bead rests on the layer below. No built-in table.
+- Travel between islands goes round any island that holds neither end, instead of over it.
+- IR features `support`, `support_interface` and `gap_fill` (schema `campanion-ir/3` gains the
+  three values). Verify checks gap fill flow within its width range.
+- `examples/fff/example_support.fff.json` and `overhang_tee.stl`; GUI screenshots of it.
+
+### Not yet
+
+Tree supports, support blockers and enforcers, bridged perimeters, variable-width walls. Wave
+overhangs are F3.
+
 ## 0.35.0 — 2026-11-28
 
 **NOT yet printed.** Second part of FDM milestone F2 (`docs/fdm-plan.md`): travel routing,

@@ -510,6 +510,29 @@ for other heads. Multi-material through the crib is F4.
   directly over sparse infill (when `top_layers` is 1) is not an internal bridge.
 - Supports, infill anchors, gap fill and overhang slowdown move to v0.36.0.
 
+**F2, third part as built (v0.36.0).** Nothing has been printed yet.
+
+- Supports: optional `process.support`, every value the user's. Rows in a frame turned to the line
+  direction, swept from the top layer down: needs support = part on `L+1` minus the part on `L`
+  grown by `h·tan(angle)`; carried = (carried ∪ needs) minus the part grown by the XY gap plus half
+  a support width; printed = carried minus the part within the Z gap above and below; interface =
+  printed where the part is `z_gap + 1` to `z_gap + interface_layers` layers up. `lines` or `grid`
+  (both directions every layer); interface at 90°. Zigzag links may not cross the part grown by the
+  XY gap or the part inside the Z gaps. Support prints before the part on each layer.
+- Infill anchors: optional `infill.anchor_length`; sparse ends run along the infill edge inset by
+  half a width, towards the larger free stretch, stopping half a bead spacing short of the midpoint
+  to the next end; only where the area is sparse.
+- Gap fill: optional `gap_fill` (min_width, speed). Gap = inside wall k minus its opening by half
+  the next spacing (solid spacing inside the last wall). Two-frame scan rows give the middle and
+  width; per-segment bead widths; verify accepts gap-fill flow within the width range.
+- Overhang slowdown: optional `overhang_speeds` table. Per-segment supported fraction of wall
+  beads from the signed distance to the layer below; first table row at or above it caps the speed.
+- Travel between islands: convex obstacles per island (external perimeter centre line grown by
+  one external width); shortest path round their corners when an island holding neither end is in
+  the way; straight otherwise.
+- Not in this part: tree supports, blockers and enforcers, bridged perimeters, skin over supports
+  is still planned as over nothing (bridge or bottom).
+
 **F2: supports, seams, bridges.**
 
 - Normal (grid/snug) supports with a contact Z gap and XY gap, interface layers, and
