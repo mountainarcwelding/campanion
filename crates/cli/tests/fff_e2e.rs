@@ -430,3 +430,113 @@ fn a_bad_wipe_distance_is_refused() {
         assert!(msg.contains(needle), "{name}: {msg}");
     }
 }
+
+/// Binary STL of several axis-aligned boxes, each `(min, max)`.
+fn boxes_stl(path: &Path, boxes: &[([f32; 3], [f32; 3])]) {
+    let faces = [(0, 3, 2), (0, 2, 1), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)];
+    let mut bytes = vec![0u8; 80];
+    bytes.extend_from_slice(&((faces.len() * boxes.len()) as u32).to_le_bytes());
+    for (lo, hi) in boxes {
+        let v = [
+            [lo[0], lo[1], lo[2]],
+            [hi[0], lo[1], lo[2]],
+            [hi[0], hi[1], lo[2]],
+            [lo[0], hi[1], lo[2]],
+            [lo[0], lo[1], hi[2]],
+            [hi[0], lo[1], hi[2]],
+            [hi[0], hi[1], hi[2]],
+            [lo[0], hi[1], hi[2]],
+        ];
+        for (a, b, c) in faces {
+            bytes.extend_from_slice(&[0u8; 12]);
+            for i in [a, b, c] {
+                for coord in v[i] {
+                    bytes.extend_from_slice(&f32::to_le_bytes(coord));
+                }
+            }
+            bytes.extend_from_slice(&[0u8; 2]);
+        }
+    }
+    std::fs::write(path, bytes).expect("write stl");
+}
+
+/// Two pillars under a deck: the deck's first layer is a bridge. Example values for tests only.
+fn bridge_job(name: &str, bridge: Option<Value>) -> (PathBuf, PathBuf) {
+    let dir = tmp(name);
+    let job = cube_job(&dir, "marlin_fff", |job, _, _| {
+        if let Some(b) = bridge {
+            job["process"]["bridge"] = b;
+        }
+    });
+    boxes_stl(
+        &dir.join("cube10.stl"),
+        &[([0.0, 0.0, 0.0], [4.0, 12.0, 1.6]), ([10.0, 0.0, 0.0], [14.0, 12.0, 1.6]), ([0.0, 0.0, 1.6], [14.0, 12.0, 2.4])],
+    );
+    (dir, job)
+}
+
+#[test]
+fn bridges_print_with_their_own_flow_speed_and_fan_and_match_golden() {
+    let (dir, job) = bridge_job("f3-bridge", Some(json!({"internal": true, "flow_percent": 80, "speed": 25, "fan_percent": 60})));
+    let out_path = dir.join("bridge.gcode");
+    let out = run(&["fff", job.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
+    let report = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(report.contains("checks: passed"), "{}", text(&out));
+    assert!(!text(&out).contains("prints over nothing"), "{}", text(&out));
+    let gcode = std::fs::read_to_string(&out_path).unwrap();
+    let at = gcode.find(";FEATURE bridge").expect("bridge feature");
+    assert!(gcode.contains(";FEATURE internal_bridge"), "the deck over the pillars' sparse infill has internal bridges");
+    assert!(gcode[at..].lines().take(3).any(|l| l.contains("F1500")), "bridge feed 25 mm/s");
+    // Every printing move of a bridge runs with the bridge fan (60 % = S153), every other
+    // printing move from layer 2 with the normal fan (S255).
+    let (mut fan, mut feature, mut layer) = (0u32, String::new(), 0u32);
+    let (mut bridged, mut normal) = (0, 0);
+    for line in gcode.lines() {
+        if let Some(v) = line.strip_prefix("M106 S") {
+            fan = v.parse().unwrap();
+        } else if line == "M107" {
+            fan = 0;
+        } else if let Some(f) = line.strip_prefix(";FEATURE ") {
+            feature = f.to_string();
+        } else if let Some(rest) = line.strip_prefix(";LAYER ") {
+            layer = rest.split_whitespace().next().unwrap().parse().unwrap();
+        } else if line.starts_with("G1 ") && (line.contains('X') || line.contains('Y')) && !line.contains(" E-") && line.contains(" E") {
+            if feature.ends_with("bridge") {
+                assert_eq!(fan, 153, "{line} in {feature}");
+                bridged += 1;
+            } else if layer >= 2 {
+                assert_eq!(fan, 255, "{line} in {feature} on layer {layer}");
+                normal += 1;
+            }
+        }
+    }
+    assert!(bridged > 10 && normal > 10, "{bridged} bridge moves, {normal} other moves");
+    check_golden("fff_bridge.marlin_fff.gcode", &gcode);
+}
+
+#[test]
+fn without_bridge_values_the_gap_is_reported() {
+    let (dir, job) = bridge_job("f3-no-bridge", None);
+    let out_path = dir.join("plain.gcode");
+    let out = run(&["fff", job.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("prints over nothing"), "{}", text(&out));
+    assert!(!std::fs::read_to_string(&out_path).unwrap().contains(";FEATURE bridge"));
+}
+
+#[test]
+fn bad_or_missing_bridge_values_are_refused() {
+    for (name, bridge, needle) in [
+        ("f3-bridge-missing", json!({"internal": false, "speed": 25, "fan_percent": 100}), "process.bridge.flow_percent"),
+        ("f3-bridge-no-internal", json!({"flow_percent": 80, "speed": 25, "fan_percent": 100}), "process.bridge.internal"),
+        ("f3-bridge-zero", json!({"internal": false, "flow_percent": 0, "speed": 25, "fan_percent": 100}), "flow_percent must be more than 0"),
+        ("f3-bridge-fan", json!({"internal": false, "flow_percent": 80, "speed": 25, "fan_percent": 120}), "fan_percent must be between"),
+        ("f3-bridge-stray", json!({"internal": false, "flow_percent": 80, "speed": 25, "fan_percent": 100, "angle": 0}), "process.bridge.angle"),
+    ] {
+        let (_dir, job) = bridge_job(name, Some(bridge));
+        let out = run(&["fff", job.to_str().unwrap()]);
+        assert!(!out.status.success(), "{name} was accepted");
+        assert!(text(&out).contains(needle), "{name}: {}", text(&out));
+    }
+}

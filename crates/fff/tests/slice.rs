@@ -27,6 +27,7 @@ fn settings() -> SliceSettings {
         seam: Seam::Aligned,
         infill_pattern: InfillPattern::Lines,
         top_fill: TopFill::Zigzag,
+        bridges: None,
     }
 }
 

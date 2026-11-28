@@ -109,6 +109,16 @@ pub struct SliceSettings {
     pub infill_pattern: InfillPattern,
     /// Top skin order.
     pub top_fill: TopFill,
+    /// Bridges over gaps (and, when asked, over sparse infill). `None` leaves skin over nothing
+    /// as bottom skin and reports it.
+    pub bridges: Option<Bridges>,
+}
+
+/// Bridge planning.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bridges {
+    /// Also lay the first solid layer over sparse infill as an internal bridge.
+    pub internal: bool,
 }
 
 /// Most layers in one print.

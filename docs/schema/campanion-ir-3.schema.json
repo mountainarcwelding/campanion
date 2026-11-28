@@ -2209,6 +2209,16 @@
           "const": "brim",
           "description": "Brim attached to the part.",
           "type": "string"
+        },
+        {
+          "const": "bridge",
+          "description": "Skin laid across a gap with nothing under it.",
+          "type": "string"
+        },
+        {
+          "const": "internal_bridge",
+          "description": "The first solid layer laid over sparse infill.",
+          "type": "string"
         }
       ]
     },
