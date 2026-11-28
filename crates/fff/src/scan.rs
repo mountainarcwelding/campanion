@@ -152,6 +152,20 @@ pub fn subtract(a: &Spans, b: &Spans) -> Spans {
     out
 }
 
+/// Union of two span lists.
+pub fn union(a: &Spans, b: &Spans) -> Spans {
+    let mut all: Vec<(f64, f64)> = a.iter().chain(b.iter()).copied().collect();
+    all.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut out: Spans = Vec::new();
+    for (s, e) in all {
+        match out.last_mut() {
+            Some(last) if s <= last.1 => last.1 = last.1.max(e),
+            _ => out.push((s, e)),
+        }
+    }
+    out
+}
+
 /// Shrink every span by `d` at both ends; spans that vanish are dropped.
 pub fn shrink(a: &Spans, d: f64) -> Spans {
     a.iter().filter_map(|&(s, e)| (e - s > 2.0 * d).then_some((s + d, e - d))).collect()
@@ -191,5 +205,6 @@ mod tests {
         assert_eq!(intersect(&a, &universe()), a);
         assert!(subtract(&a, &universe()).is_empty());
         assert_eq!(shrink(&vec![(0.0, 10.0), (20.0, 20.5)], 1.0), vec![(1.0, 9.0)]);
+        assert_eq!(union(&vec![(0.0, 2.0), (5.0, 6.0)], &vec![(1.0, 3.0), (6.0, 7.0), (9.0, 10.0)]), vec![(0.0, 3.0), (5.0, 7.0), (9.0, 10.0)]);
     }
 }

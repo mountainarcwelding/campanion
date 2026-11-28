@@ -256,6 +256,8 @@ fn island_paths(
     let s_ext = bead_spacing(w_ext, h);
     let s_per = bead_spacing(w_per, h);
     let mut walls_by_ring: Vec<Vec<PrintPath>> = Vec::new();
+    // (offset of the ring's centre line, its bead spacing) for each wall built.
+    let mut rings: Vec<(f64, f64)> = Vec::new();
     let mut distance = w_ext / 2.0;
     let mut last_spacing = s_ext;
     for ring in 0..s.perimeters {
@@ -285,6 +287,7 @@ fn island_paths(
             }
         }
         walls_by_ring.push(ring_paths);
+        rings.push((distance, if ring == 0 { s_ext } else { s_per }));
         if ring + 1 == s.perimeters {
             // Spacing of the last wall decides where its material ends.
             last_spacing = if ring == 0 { s_ext } else { s_per };
@@ -292,7 +295,23 @@ fn island_paths(
     }
     let walls: Vec<PrintPath> = walls_by_ring.into_iter().rev().flatten().collect();
     let fill_area = offset_island(island, distance + last_spacing / 2.0)?;
-    let (fills, ordered) = fill_paths(&fill_area, layer, z, h, s, raw, warnings)?;
+    let (mut fills, ordered) = fill_paths(&fill_area, layer, z, h, s, raw, warnings)?;
+    if let Some(g) = s.gap_fill {
+        let s_solid = bead_spacing(crate::program::width_of(PathKind::Solid, layer, s), h);
+        for (k, (d, spacing)) in rings.iter().enumerate() {
+            // Inside wall k's material; the next wall (or, inside the last wall, solid fill)
+            // covers its opening by half the next bead spacing. What is left is gap.
+            let inner = offset_island(island, d + spacing / 2.0)?;
+            let r = rings.get(k + 1).map_or(s_solid, |next| next.1) / 2.0;
+            let mut opening = Vec::new();
+            for m in &inner {
+                for c in offset_island(m, r)? {
+                    opening.extend(offset_island(&c, -r)?);
+                }
+            }
+            fills.extend(gap_fill_paths(&inner, &opening, layer, h, s, g));
+        }
+    }
     Ok(Some(Part { walls, fills, ordered }))
 }
 
@@ -400,6 +419,98 @@ fn fill_paths(
         warnings.push(SliceWarning::OverAir { layer, area: over_air });
     }
     Ok((fills, ordered))
+}
+
+/// Gap fill of `inner` minus `opening`. Scan rows run in two frames, 0° and 90°; at each row a
+/// gap span's midpoint is kept by the frame whose span through it is shorter (the one more
+/// across the gap). The gap width there is `la·lb/√(la²+lb²)` from the two spans through the
+/// point (exact for a straight strip). Widths below the user's minimum are skipped; beads are
+/// [`gap_bead_width`] wide, at most the gap fill width. Rows are half a full bead spacing apart.
+fn gap_fill_paths(inner: &[Island], opening: &[Island], layer: usize, h: f64, s: &SliceSettings, g: crate::settings::GapFill) -> Vec<PrintPath> {
+    let wmax = crate::program::width_of(PathKind::GapFill, layer, s);
+    let smax = bead_spacing(wmax, h);
+    let step = smax / 2.0;
+    if !(step.is_finite() && step > 0.0) {
+        return Vec::new();
+    }
+    // Frame f maps a point p to rotate(p, cos, sin); back is rotate(p, cos, -sin).
+    let frames = [(1.0, 0.0), (0.0, -1.0)];
+    let sets: Vec<(EdgeSet, Vec<EdgeSet>)> = frames
+        .iter()
+        .map(|&(c, sn)| {
+            let m = edge_set(&rotated_loops(inner, c, sn));
+            let o = opening.iter().map(|i| edge_set(&rotated_loops(std::slice::from_ref(i), c, sn))).collect();
+            (m, o)
+        })
+        .collect();
+    let gap_spans = |f: usize, y: f64| -> Spans {
+        let Some((m, o)) = sets.get(f) else { return Vec::new() };
+        let covered = o.iter().fold(Vec::new(), |acc, set| scan::union(&acc, &set.spans(y)));
+        scan::subtract(&m.spans(y), &covered)
+    };
+    let mut out = Vec::new();
+    for (fa, &(ca, sa)) in frames.iter().enumerate() {
+        let fb = 1 - fa;
+        let Some(&(cb, sb)) = frames.get(fb) else { continue };
+        let Some(b) = poly::bounds(rotated_loops(inner, ca, sa).iter().flatten()) else { continue };
+        let k0 = (b[1] / step).floor() as i64 - 1;
+        let k1 = (b[3] / step).ceil() as i64 + 1;
+        if k1 - k0 > 2_000_000 {
+            continue;
+        }
+        // (points in frame fa, bead widths at the points, last row)
+        let mut chains: Vec<(Vec<P2>, Vec<f64>, i64)> = Vec::new();
+        for k in k0..=k1 {
+            let y = (k as f64 + 0.5) * step;
+            let mut taken: Vec<usize> = Vec::new();
+            for (x0, x1) in gap_spans(fa, y) {
+                let la = x1 - x0;
+                let mid = [(x0 + x1) / 2.0, y];
+                let world = poly::rotate(mid, ca, -sa);
+                let pb = poly::rotate(world, cb, sb);
+                let lb = gap_spans(fb, pb[1]).into_iter().find(|(u0, u1)| pb[0] >= *u0 && pb[0] <= *u1).map_or(f64::INFINITY, |(u0, u1)| u1 - u0);
+                let mine = if fa == 0 { la <= lb * (1.0 + 1e-6) } else { la * (1.0 + 1e-6) < lb };
+                if !mine {
+                    continue;
+                }
+                let gap = if lb.is_finite() { la * lb / la.hypot(lb) } else { la };
+                if !(gap >= g.min_width) || gap > 2.0 * smax {
+                    continue;
+                }
+                let bead = crate::settings::gap_bead_width(gap, h).min(wmax);
+                let near = chains
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, c)| c.2 == k - 1 && !taken.contains(i))
+                    .filter_map(|(i, c)| c.0.last().map(|q| (i, poly::dist(*q, mid))))
+                    .filter(|(_, d)| *d <= 2.5 * step)
+                    .min_by(|x, y| x.1.total_cmp(&y.1));
+                match near.and_then(|(i, _)| chains.get_mut(i).map(|c| (i, c))) {
+                    Some((i, c)) => {
+                        c.0.push(mid);
+                        c.1.push(bead);
+                        c.2 = k;
+                        taken.push(i);
+                    }
+                    None => {
+                        taken.push(chains.len());
+                        chains.push((vec![mid], vec![bead], k));
+                    }
+                }
+            }
+        }
+        for (pts, beads, _) in chains {
+            if pts.len() < 2 {
+                continue;
+            }
+            let widths = beads.windows(2).map(|w| (w[0] + w[1]) / 2.0).collect();
+            let points = pts.into_iter().map(|p| poly::rotate(p, ca, -sa)).collect();
+            let mut path = PrintPath::new(PathKind::GapFill, wmax, points, false);
+            path.widths = widths;
+            out.push(path);
+        }
+    }
+    out
 }
 
 /// Signed distance from `p` to the outline of `islands`: positive inside.
