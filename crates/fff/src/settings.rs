@@ -121,7 +121,36 @@ pub struct SliceSettings {
     pub support: Option<Support>,
     /// Measure how much of each wall bead rests on the layer below (for overhang slowdown).
     pub measure_overhangs: bool,
+    /// Wave overhangs. `None` prints overhangs as before (skin, bridges or supports).
+    pub wave: Option<Wave>,
 }
+
+/// Wave overhangs: horizontal overhangs filled with fronts grown outward from the supported
+/// edge, each laid against the one before. Every value is the user's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wave {
+    /// How far past the layer below a bead may reach and still count as supported, millimetres.
+    pub supported_width: f64,
+    /// Centre-line distance between successive fronts, millimetres.
+    pub line_spacing: f64,
+    /// Width of a wave bead, millimetres (trim, preview and the touching check).
+    pub line_width: f64,
+    /// Normal walls kept around the overhang (capped at the island's walls); walls further in
+    /// give way to waves.
+    pub outer_perimeters: u32,
+    /// How far fronts may reach toward the kept walls, millimetres. Fronts stay half a wave
+    /// width minus this inside the kept walls' material.
+    pub perimeter_overlap: f64,
+    /// Overhang areas smaller than this, square millimetres, are left to normal paths.
+    pub min_area: f64,
+    /// Propagation stops when a front adds less area than this, square millimetres.
+    pub min_new_area: f64,
+    /// Most fronts per overhang (a safety cap).
+    pub max_fronts: u32,
+}
+
+/// Most fronts per overhang the job may ask for.
+pub const MAX_WAVE_FRONTS: u32 = 100_000;
 
 /// Gap fill.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -272,12 +301,53 @@ impl SliceSettings {
                 return Err(invalid(format!("support.interface_layers must be at most {MAX_SKIN_LAYERS}")));
             }
         }
+        if let Some(wv) = self.wave {
+            wv.validate()?;
+        }
         if let Seam::Hint { point } = self.seam
             && !(point[0].is_finite() && point[1].is_finite())
         {
             return Err(invalid("seam_point must be two numbers"));
         }
         Ok(())
+    }
+}
+
+impl Wave {
+    /// Check ranges; every problem is listed at once.
+    pub fn validate(&self) -> Result<()> {
+        let mut bad = Vec::new();
+        for (v, name) in [(self.line_spacing, "wave.line_spacing"), (self.line_width, "wave.line_width")] {
+            if !(v.is_finite() && v > 0.0) {
+                bad.push(format!("{name} must be more than 0"));
+            }
+        }
+        for (v, name) in [
+            (self.supported_width, "wave.supported_width"),
+            (self.perimeter_overlap, "wave.perimeter_overlap"),
+            (self.min_area, "wave.min_area"),
+            (self.min_new_area, "wave.min_new_area"),
+        ] {
+            if !(v.is_finite() && v >= 0.0) {
+                bad.push(format!("{name} must be zero or more"));
+            }
+        }
+        if self.line_spacing.is_finite() && self.line_width.is_finite() && self.line_spacing > self.line_width {
+            bad.push(format!(
+                "wave.line_spacing ({} mm) is wider than wave.line_width ({} mm); fronts would not touch",
+                self.line_spacing, self.line_width
+            ));
+        }
+        if self.perimeter_overlap.is_finite() && self.line_width.is_finite() && self.perimeter_overlap >= self.line_width / 2.0 {
+            bad.push("wave.perimeter_overlap must be less than half of wave.line_width".into());
+        }
+        if self.max_fronts == 0 || self.max_fronts > MAX_WAVE_FRONTS {
+            bad.push(format!("wave.max_fronts must be 1 to {MAX_WAVE_FRONTS}"));
+        }
+        if self.outer_perimeters > MAX_PERIMETERS {
+            bad.push(format!("wave.outer_perimeters must be at most {MAX_PERIMETERS}"));
+        }
+        if bad.is_empty() { Ok(()) } else { Err(invalid(bad.join("; "))) }
     }
 }
 

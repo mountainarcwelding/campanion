@@ -48,6 +48,7 @@ fn settings() -> SliceSettings {
         gap_fill: None,
         support: None,
         measure_overhangs: false,
+        wave: None,
     }
 }
 

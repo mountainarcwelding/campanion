@@ -37,6 +37,7 @@ fn settings(bridges: Option<Bridges>) -> SliceSettings {
         gap_fill: None,
         support: None,
         measure_overhangs: false,
+        wave: None,
     }
 }
 

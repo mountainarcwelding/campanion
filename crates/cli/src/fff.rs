@@ -614,6 +614,7 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
             gap_fill,
             support,
             measure_overhangs: !overhang_speeds.is_empty(),
+            wave: None,
         },
         speeds: Speeds {
             perimeter: speed[0],
