@@ -2,7 +2,9 @@
 
 #![allow(clippy::expect_used)]
 
-use campanion_fff::{Cooling, FanPlan, PrintParams, Seam, Skirt, SliceSettings, Speeds, Temps, Widths, build_program, slice, verify_options};
+use campanion_fff::{
+    Cooling, FanPlan, InfillPattern, PrintParams, Seam, Skirt, SliceSettings, Speeds, Temps, TopFill, Widths, build_program, slice, verify_options,
+};
 use campanion_ir::{ClBlock, ClMotion, Event, verify_fff};
 use campanion_mesh::{Aabb, Mesh, Triangle, Vec3};
 
@@ -25,6 +27,8 @@ fn settings() -> SliceSettings {
         skirt: Some(Skirt { loops: 1, distance: 3.0 }),
         brim: None,
         seam: Seam::Aligned,
+        infill_pattern: InfillPattern::Lines,
+        top_fill: TopFill::Zigzag,
     }
 }
 

@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use campanion_fff::{
-    Brim, Cooling, FanPlan, PrintParams, Seam, Skirt, SliceSettings, SliceWarning, SlicedPrint, Speeds, Temps, Widths, build_program, verify_options,
+    Brim, Cooling, FanPlan, InfillPattern, PrintParams, Seam, Skirt, SliceSettings, SliceWarning, SlicedPrint, Speeds, Temps, TopFill, Widths,
+    build_program, verify_options,
 };
 use campanion_ir::{Document, verify_fff};
 use campanion_post::{EMode, FffPost, FffSetup, builtin_fff, builtin_fff_ids, compare_fff, load_fff_post, post_fff, read_back_fff};
@@ -285,6 +286,9 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
             "speeds",
             "retract_min_travel",
             "seam",
+            "seam_seed",
+            "seam_point",
+            "top_fill",
             "skirt",
             "brim",
             "zhop",
@@ -304,22 +308,65 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
     let top_layers = k.whole(map, "top_layers", p);
     let bottom_layers = k.whole(map, "bottom_layers", p);
     let (mut density, mut angle) = (None, None);
+    let mut pattern = None;
     if let Some(i) = k.obj(map, "infill", p, true) {
-        k.allow(i, &["density_percent", "angle_deg"], "process.infill.");
+        k.allow(i, &["density_percent", "angle_deg", "pattern"], "process.infill.");
         density = k.num(i, "density_percent", "process.infill.");
         angle = k.num(i, "angle_deg", "process.infill.");
+        pattern = match k.text(i, "pattern", "process.infill.") {
+            Some("lines") => Some(InfillPattern::Lines),
+            Some("grid") => Some(InfillPattern::Grid),
+            Some("gyroid") => Some(InfillPattern::Gyroid),
+            Some(other) => {
+                k.bad.push(format!("process.infill.pattern must be `lines`, `grid` or `gyroid`, not `{other}`"));
+                None
+            }
+            None => None,
+        };
     }
+    let top_fill = match k.text(map, "top_fill", p) {
+        Some("zigzag") => Some(TopFill::Zigzag),
+        Some("monotonic") => Some(TopFill::Monotonic),
+        Some(other) => {
+            k.bad.push(format!("process.top_fill must be `zigzag` or `monotonic`, not `{other}`"));
+            None
+        }
+        None => None,
+    };
     let s_keys = ["perimeter", "external_perimeter", "infill", "solid", "top", "first_layer", "travel", "z"];
     let speeds: Option<Vec<Option<f64>>> = k.obj(map, "speeds", p, true).map(|s| {
         k.allow(s, &s_keys, "process.speeds.");
         s_keys.iter().map(|key| k.num(s, key, "process.speeds.")).collect()
     });
     let retract_min_travel = k.num(map, "retract_min_travel", p);
-    let seam = match k.text(map, "seam", p) {
+    let seam_text = k.text(map, "seam", p);
+    let has = |key: &str| map.get(key).is_some_and(|v| !v.is_null());
+    if has("seam_seed") && seam_text != Some("random") {
+        k.bad.push("process.seam_seed is only used with \"seam\": \"random\"".into());
+    }
+    if has("seam_point") && seam_text != Some("hint") {
+        k.bad.push("process.seam_point is only used with \"seam\": \"hint\"".into());
+    }
+    let seam = match seam_text {
         Some("aligned") => Some(Seam::Aligned),
         Some("rear") => Some(Seam::Rear),
+        Some("nearest") => Some(Seam::Nearest),
+        Some("random") => k.whole(map, "seam_seed", p).map(|seed| Seam::Random { seed: u64::from(seed) }),
+        Some("hint") => match map.get("seam_point") {
+            None | Some(Value::Null) => {
+                k.missing.push("process.seam_point (required with \"seam\": \"hint\")".into());
+                None
+            }
+            Some(v) => match v.as_array().map(|a| a.iter().map(Value::as_f64).collect::<Option<Vec<f64>>>()) {
+                Some(Some(xy)) if xy.len() == 2 && xy.iter().all(|n| n.is_finite()) => Some(Seam::Hint { point: [xy[0], xy[1]] }),
+                _ => {
+                    k.bad.push("process.seam_point must be [x, y] in bed millimetres".into());
+                    None
+                }
+            },
+        },
         Some(other) => {
-            k.bad.push(format!("process.seam must be `aligned` or `rear`, not `{other}`"));
+            k.bad.push(format!("process.seam must be `aligned`, `rear`, `nearest`, `random` or `hint`, not `{other}`"));
             None
         }
         None => None,
@@ -364,6 +411,8 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
             skirt,
             brim,
             seam: seam?,
+            infill_pattern: pattern?,
+            top_fill: top_fill?,
         },
         speeds: Speeds {
             perimeter: speed[0],

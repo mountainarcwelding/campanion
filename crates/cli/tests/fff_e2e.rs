@@ -142,13 +142,23 @@ fn every_missing_value_is_listed_at_once() {
         let p = job["process"].as_object_mut().unwrap();
         p.remove("layer_height");
         p.remove("seam");
+        p.remove("top_fill");
+        p["infill"].as_object_mut().unwrap().remove("pattern");
         p["speeds"].as_object_mut().unwrap().remove("travel");
         job.as_object_mut().unwrap().remove("placement");
     });
     let out = run(&["fff", job.to_str().unwrap()]);
     assert!(!out.status.success());
     let msg = text(&out);
-    for key in ["process.layer_height", "process.seam", "process.speeds.travel", "placement", "no defaults are used"] {
+    for key in [
+        "process.layer_height",
+        "process.seam",
+        "process.top_fill",
+        "process.infill.pattern",
+        "process.speeds.travel",
+        "placement",
+        "no defaults are used",
+    ] {
         assert!(msg.contains(key), "{key} not in: {msg}");
     }
     let dir = tmp("missing-filament");
@@ -253,4 +263,105 @@ fn approach_height_is_required_when_zhop_is_absent() {
     assert!(!out.status.success());
     let msg = text(&out);
     assert!(msg.contains("approach_height"), "{msg}");
+}
+
+/// A 10 x 10 x 2.4 mm box (12 layers: bottoms, sparse infill, tops) with F2 options.
+fn tall_job(name: &str, edit: impl FnOnce(&mut serde_json::Map<String, Value>)) -> (PathBuf, PathBuf) {
+    let dir = tmp(name);
+    let job = cube_job(&dir, "marlin_fff", |job, _, _| edit(job["process"].as_object_mut().unwrap()));
+    box_stl(&dir.join("cube10.stl"), [10.0, 10.0, 2.4]);
+    (dir, job)
+}
+
+#[test]
+fn grid_infill_monotonic_tops_and_a_seam_hint_match_golden() {
+    let (dir, job) = tall_job("f2-grid", |p| {
+        p["infill"]["pattern"] = json!("grid");
+        p.insert("top_fill".into(), json!("monotonic"));
+        p.insert("seam".into(), json!("hint"));
+        p.insert("seam_point".into(), json!([200.0, 200.0]));
+    });
+    let out_path = dir.join("f2.gcode");
+    let out = run(&["fff", job.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("checks: passed"));
+    check_golden("fff_box_f2.marlin_fff.gcode", &std::fs::read_to_string(&out_path).unwrap());
+}
+
+#[test]
+fn gyroid_infill_and_random_and_nearest_seams_pass_the_checks() {
+    for (name, seam, extra) in [("f2-gyroid", "random", Some(("seam_seed", json!(42)))), ("f2-nearest", "nearest", None)] {
+        let (dir, job) = tall_job(name, |p| {
+            p["infill"]["pattern"] = json!("gyroid");
+            p.insert("seam".into(), json!(seam));
+            if let Some((k, v)) = extra {
+                p.insert(k.into(), v);
+            }
+        });
+        let out_path = dir.join("f2.gcode");
+        let out = run(&["fff", job.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+        assert!(out.status.success(), "{}", text(&out));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("checks: passed"), "{}", text(&out));
+        let gcode = std::fs::read_to_string(&out_path).unwrap();
+        assert!(gcode.contains(";TYPE:Internal infill") || gcode.contains("infill"), "no infill in {name}");
+        // Repeatable for the same job.
+        let again = dir.join("again.gcode");
+        assert!(run(&["fff", job.to_str().unwrap(), "-o", again.to_str().unwrap()]).status.success());
+        assert_eq!(gcode, std::fs::read_to_string(&again).unwrap());
+    }
+}
+
+#[test]
+fn f2_options_refuse_missing_or_bad_values() {
+    let cases: Vec<(&str, Box<dyn Fn(&mut serde_json::Map<String, Value>)>, &str)> = vec![
+        (
+            "f2-no-seed",
+            Box::new(|p| {
+                p.insert("seam".into(), json!("random"));
+            }),
+            "process.seam_seed",
+        ),
+        (
+            "f2-no-point",
+            Box::new(|p| {
+                p.insert("seam".into(), json!("hint"));
+            }),
+            "process.seam_point",
+        ),
+        (
+            "f2-bad-point",
+            Box::new(|p| {
+                p.insert("seam".into(), json!("hint"));
+                p.insert("seam_point".into(), json!([1.0]));
+            }),
+            "seam_point must be [x, y]",
+        ),
+        (
+            "f2-stray-seed",
+            Box::new(|p| {
+                p.insert("seam_seed".into(), json!(3));
+            }),
+            "seam_seed is only used",
+        ),
+        (
+            "f2-bad-pattern",
+            Box::new(|p| {
+                p["infill"]["pattern"] = json!("honeycomb");
+            }),
+            "process.infill.pattern must be",
+        ),
+        (
+            "f2-bad-top",
+            Box::new(|p| {
+                p.insert("top_fill".into(), json!("concentric"));
+            }),
+            "process.top_fill must be",
+        ),
+    ];
+    for (name, edit, want) in cases {
+        let (_, job) = tall_job(name, |p| edit(p));
+        let out = run(&["fff", job.to_str().unwrap()]);
+        assert!(!out.status.success(), "{name}");
+        assert!(text(&out).contains(want), "{name}: {}", text(&out));
+    }
 }
