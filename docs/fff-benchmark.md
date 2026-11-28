@@ -94,3 +94,41 @@ nor bridged perimeters. Output only; neither has been printed.
   flow, while PrusaSlicer's internal bridge extrudes about 1.6 times as much per millimetre. Until
   a print shows which is better, `flow_percent` is the user's control. Z 9.2 (the last sparse
   layer) is still lighter than PrusaSlicer's, because CAMpanion has no infill anchors yet (0.36).
+
+## F2 third part (0.36.0)
+
+Re-run with CAMpanion 0.36.0 and PrusaSlicer 2.8.1. The comparison script now also sums path
+length and filament per feature (CAMpanion `;FEATURE`, PrusaSlicer `;TYPE:`) and, for one layer,
+the wall length printed at or below a speed. The settings are those of 0.35 plus, in both
+programs: infill anchors of 2.5 mm (`infill_anchor` = `infill_anchor_max` = 2.5), gap fill at
+20 mm/s, and for the support part the values of `examples/fff/example_support.fff.json`. Output
+only; neither has been printed.
+
+| Variant | Filament CAMpanion / PrusaSlicer (mm) | Path length (mm) | Retractions | Bounds |
+| --- | --- | --- | --- | --- |
+| Block, anchors 2.5 mm | 724.1 / 773.7 (−6.4 %) | 21 378 / 22 668 (−5.7 %) | 302 / 217 | ≤ 0.02 mm |
+| Block, anchors and gap fill | 724.1 / 773.7 (−6.4 %) | 21 378 / 22 668 (−5.7 %) | 302 / 217 | ≤ 0.02 mm |
+| Post under a slab, fin (`examples/fff/overhang_tee.stl`) | 702.4 / 798.3 (−12.0 %) | 21 133 / 21 268 (−0.6 %) | 255 / 261 | see below |
+
+- **Anchors**: the block's filament gap to PrusaSlicer drops from −8.7 % (0.35, where PrusaSlicer
+  anchored with its own defaults) to −6.4 %. The rest is mostly the internal bridge layer (see
+  0.35) and PrusaSlicer's longer bridge anchors.
+- **Gap fill**: neither program writes gap fill on the block; there are no gaps there.
+- **Gap fill on the 2 mm fin**: CAMpanion writes 843 mm of gap fill (22.6 mm of filament) down the
+  fin's middle. PrusaSlicer writes none: its default perimeter generator (Arachne) widens the
+  perimeters instead. CAMpanion's perimeters plus gap fill come to 168.2 mm of filament, against
+  PrusaSlicer's perimeters at 166.3 mm.
+- **Supports**: PrusaSlicer prints support on its own heights (79 layers against 55), so the
+  per-layer rows do not line up; the per-feature totals do. Support: 3 987 mm / 135.4 mm of
+  filament against 4 393 mm / 196.2 mm. Interface: 655 mm / 22.2 mm against 487 mm / 22.9 mm.
+  PrusaSlicer's first support layer is dense and grown outwards (1 166 mm of path against
+  CAMpanion's 108 mm), and its support reaches about 4.8 mm beyond the slab's outline; CAMpanion's
+  stays inside the overhang (X 95.00 … 125.00). That is most of the filament difference.
+- **Overhang slowdown**: on the slab's first layer (Z 8.2), CAMpanion prints 113.7 of 153.1 mm of
+  walls at or below 15 mm/s, PrusaSlicer 120.2 of 153.0 mm. PrusaSlicer's table has fixed rows at
+  0, 25, 50 and 75 % overlap (set to 10, 15, 15 mm/s and 100 %); CAMpanion's has the two rows of
+  the example (0 % → 10, 50 % → 15).
+- **Bridges over the support**: both programs treat the slab's underside as a bridge (CAMpanion
+  385 mm bridge plus 589 mm internal bridge, PrusaSlicer 1 118 mm of bridge infill).
+- **Travel between islands** is not measured by the script; the tests check that no travel
+  crosses an island that holds neither end.
