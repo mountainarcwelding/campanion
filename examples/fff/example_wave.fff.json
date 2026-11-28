@@ -63,7 +63,9 @@
       "speed": 2,
       "travel_speed": 30,
       "fan_percent": 100,
-      "nozzle_temp": 205
+      "nozzle_temp": 205,
+      "park_retract": 1.0,
+      "park_lift": 0.6
     }
   }
 }

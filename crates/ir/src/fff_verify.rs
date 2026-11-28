@@ -197,11 +197,14 @@ struct Travel {
     length: f64,
     all_retracted: bool,
     any_retracted: bool,
+    /// Retracted for a temperature reach-wait (M109 R) that is still held. That retract is
+    /// not a travel retract, so a short move at park height must not be flagged as needless.
+    park_held: bool,
 }
 
 impl Travel {
     fn new() -> Self {
-        Self { length: 0.0, all_retracted: true, any_retracted: false }
+        Self { length: 0.0, all_retracted: true, any_retracted: false, park_held: false }
     }
 }
 
@@ -259,11 +262,16 @@ pub fn verify_fff(program: &Program, options: &FffVerifyOptions) -> FffReport {
         for (block, item) in path.blocks().iter().enumerate() {
             match item {
                 ClBlock::Event(event) => match event {
-                    Event::Heater { heater: Heater::Nozzle, celsius, wait, .. } => {
+                    Event::Heater { heater: Heater::Nozzle, celsius, wait, reach } => {
                         if *celsius <= 0.0 {
                             heated = false;
                         } else if *wait {
                             heated = true;
+                        }
+                        // A retract already in force for a reach-wait is held through the
+                        // subsequent travel at park Z; it is not a travel retract.
+                        if *wait && *reach && retracted > 0.0 {
+                            travel.park_held = true;
                         }
                     }
                     Event::Layer { index, z } => {
@@ -439,7 +447,7 @@ pub fn verify_fff(program: &Program, options: &FffVerifyOptions) -> FffReport {
                             if travel.length > STILL_MM {
                                 if travel.length > options.retract_min_travel && !travel.all_retracted {
                                     push(&mut report, FffIssue::UnretractedTravel { toolpath, block, length: travel.length });
-                                } else if travel.length <= options.retract_min_travel && travel.any_retracted {
+                                } else if travel.length <= options.retract_min_travel && travel.any_retracted && !travel.park_held {
                                     push(&mut report, FffIssue::NeedlessRetraction { toolpath, block, length: travel.length });
                                 }
                             }
@@ -587,6 +595,28 @@ mod tests {
         ]);
         let report = verify_fff(&program(short), &options());
         assert!(matches!(report.issues.as_slice(), [FffIssue::NeedlessRetraction { .. }]), "{:?}", report.issues);
+    }
+
+    #[test]
+    fn a_short_travel_after_a_parked_reach_wait_is_not_needless() {
+        let mut blocks = heat();
+        blocks.extend(first_approach(10.0, 10.0, 0.2));
+        blocks.extend([
+            ev(Event::Feature { feature: PrintFeature::ExternalPerimeter }),
+            print(11.0, 10.0, 0.2, FLOW),
+            filament(11.0, 10.0, 0.2, -1.0),
+            rapid(11.0, 10.0, 0.8),
+            ev(Event::Heater { heater: Heater::Nozzle, celsius: 205.0, wait: true, reach: true }),
+            rapid(11.5, 10.0, 0.8),
+            rapid(11.5, 10.0, 0.2),
+            filament(11.5, 10.0, 0.2, 1.0),
+            print(12.5, 10.0, 0.2, FLOW),
+            filament(12.5, 10.0, 0.2, -0.8),
+            end_lift(12.5, 10.0),
+        ]);
+        let report = verify_fff(&program(blocks), &options());
+        assert!(!report.issues.iter().any(|i| matches!(i, FffIssue::NeedlessRetraction { .. })), "{:?}", report.issues);
+        assert!(report.is_clean(), "{:?}", report.issues);
     }
 
     #[test]

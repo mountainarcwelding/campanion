@@ -581,6 +581,13 @@ Prusa-Firmware treats S and R the same and always waits for both cool-down and h
 refused when neither height would raise the nozzle. Verify requires the parked reach-wait before
 the first front and before later moves after the run.
 
+*F3 park retract (0.37.2, not yet printed).* `process.wave.park_retract` (mm of filament, required,
+no default) is retracted at the filament's retract speed before the lift, held through the
+`M109 R` wait, and recovered only after lowering, just before printing resumes. Optional
+`park_lift` raises by that height instead of z-hop. Verify requires the filament to be retracted
+by at least `park_retract` and Z to be lifted at the wait. A short travel at park height after
+that wait is not a needless travel retract: the retract is held for the wait.
+
 - F3b: neck splitting, floor layers and corner tightening.
 - Optional arc mode for comparison.
 

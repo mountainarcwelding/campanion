@@ -102,8 +102,13 @@ pub struct WaveParams {
     pub travel_speed: f64,
     /// Part fan while printing fronts, fraction of full speed.
     pub fan: f64,
-    /// Nozzle target while printing fronts, °C (set without waiting).
+    /// Nozzle target while printing fronts, °C.
     pub nozzle_temp: f64,
+    /// Filament millimetres to retract before a wave temperature park, held through the wait
+    /// and recovered only after lowering, just before printing resumes. Required, no default.
+    pub park_retract: f64,
+    /// Optional lift above the layer while waiting, millimetres. When unset, z-hop is used.
+    pub park_lift: Option<f64>,
 }
 
 /// Comment before each run of wave fronts.
@@ -396,6 +401,14 @@ impl PrintParams {
             if !(w.nozzle_temp.is_finite() && (0.0..=1000.0).contains(&w.nozzle_temp)) {
                 bad.push(format!("wave nozzle temp must be between 0 and 1000 °C (got {})", w.nozzle_temp));
             }
+            if !(w.park_retract.is_finite() && w.park_retract > 0.0) {
+                bad.push(format!("wave park_retract must be positive (got {})", w.park_retract));
+            }
+            if let Some(h) = w.park_lift
+                && !(h.is_finite() && h > 0.0)
+            {
+                bad.push(format!("wave park_lift must be positive when set (got {h})"));
+            }
         }
         if !(self.retract_min_travel.is_finite() && self.retract_min_travel >= 0.0) {
             bad.push("retract min travel must be zero or more".into());
@@ -431,6 +444,9 @@ struct Builder<'a> {
     last_path: Option<(Vec<P2>, bool)>,
     /// XY travel speed in use (the wave travel speed between fronts).
     travel_speed: f64,
+    /// Filament millimetres still retracted for a wave temperature park. Recovered after
+    /// lowering, just before printing resumes.
+    parked_retract: Option<f64>,
 }
 
 fn pose(x: f64, y: f64, z: f64) -> Result<Pose> {
@@ -498,6 +514,21 @@ impl Builder<'_> {
             self.rapid([to[0], to[1], approach], p.speeds.z, false, true)?;
             self.rapid([to[0], to[1], approach], p.speeds.travel, true, false)?;
             return self.rapid([to[0], to[1], z], p.speeds.z, false, true);
+        }
+        if let Some(recover) = self.parked_retract {
+            // Already retracted and at park Z for a temperature wait: travel in XY at
+            // the current Z, lower, then recover. Do not retract or hop again.
+            let cur = self.tip()?;
+            let from = [cur[0], cur[1]];
+            let via = comb.route(from, to).unwrap_or_default();
+            let travel_z = cur[2];
+            for q in via.iter().chain(std::iter::once(&to)) {
+                self.rapid([q[0], q[1], travel_z], self.travel_speed, true, false)?;
+            }
+            self.rapid([to[0], to[1], z], p.speeds.z, false, true)?;
+            self.filament(recover, MoveRole::Plunge)?;
+            self.parked_retract = None;
+            return Ok(());
         }
         let start = self.tip()?;
         let planned = {
@@ -625,27 +656,28 @@ impl Builder<'_> {
         Ok(())
     }
 
-    /// Retract if the user uses retraction, lift to the park Z, wait until `celsius` is
-    /// reached (heating or cooling), then lower and recover so the next travel is a normal
-    /// one. The nozzle does not sit on the part while it waits.
+    /// Retract by the wave `park_retract`, lift to the park Z, and wait until `celsius` is
+    /// reached (heating or cooling). Stays retracted at park Z; the next travel lowers and
+    /// recovers just before printing resumes.
     fn park_and_reach(&mut self, celsius: f64) -> Result<()> {
+        let wp = self.p.wave.ok_or_else(|| invalid("wave park values are required to wait for the wave temperature"))?;
         let at = self.tip()?;
-        let Some(park) = wave_park_z(at[2], self.p.zhop, self.p.approach_height.unwrap_or(f64::NAN)) else {
-            return Err(invalid(if self.p.zhop.is_some() {
-                "zhop must be a positive height to park while the nozzle waits for the wave temperature"
+        let Some(park) = wave_park_z(at[2], wp.park_lift, self.p.zhop, self.p.approach_height.unwrap_or(f64::NAN)) else {
+            return Err(invalid(if wp.park_lift.is_some() || self.p.zhop.is_some() {
+                "park_lift or zhop must be a positive height to park while the nozzle waits for the wave temperature"
             } else {
-                "zhop is required to park while the nozzle waits for the wave temperature when the layer is already at or above approach_height"
+                "park_lift or zhop is required to park while the nozzle waits for the wave temperature when the layer is already at or above approach_height"
             }));
         };
-        if self.p.retract_length > 0.0 {
-            self.filament(-self.p.retract_length, MoveRole::Retract)?;
+        if self.parked_retract.is_some() {
+            return Err(invalid("already parked for a wave temperature wait"));
         }
+        // Leave the last path so a later travel does not wipe while retracted for the wait.
+        self.last_path = None;
+        self.filament(-wp.park_retract, MoveRole::Retract)?;
         self.rapid([at[0], at[1], park], self.p.speeds.z, false, true)?;
         self.event(Event::Heater { heater: Heater::Nozzle, celsius, wait: true, reach: true });
-        self.rapid([at[0], at[1], at[2]], self.p.speeds.z, false, true)?;
-        if self.p.retract_length > 0.0 {
-            self.filament(self.p.retract_length, MoveRole::Plunge)?;
-        }
+        self.parked_retract = Some(wp.park_retract);
         Ok(())
     }
 }
@@ -695,9 +727,10 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
         return Err(invalid("the slice has gap fill: gap fill speed is required"));
     }
     if has(PathKind::WaveOverhang) && p.wave.is_none() {
-        return Err(invalid("the slice has wave overhangs: wave flow, speed, travel speed, fan and nozzle temperature are required"));
+        return Err(invalid("the slice has wave overhangs: wave flow, speed, travel speed, fan, nozzle temperature and park_retract are required"));
     }
-    let mut b = Builder { p, blocks: Vec::new(), pos: [None; 3], feature: None, last_path: None, travel_speed: p.speeds.travel };
+    let mut b =
+        Builder { p, blocks: Vec::new(), pos: [None; 3], feature: None, last_path: None, travel_speed: p.speeds.travel, parked_retract: None };
     let mut in_wave = false;
     let t = p.temps;
     b.event(Event::Heater { heater: Heater::Bed, celsius: t.bed_first_layer, wait: false, reach: false });
@@ -788,7 +821,7 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
         }
     }
     let last = b.tip().map_err(|_| invalid("nothing to print: the slice has no paths"))?;
-    if p.retract_length > 0.0 {
+    if p.retract_length > 0.0 && b.parked_retract.is_none() {
         b.filament(-p.retract_length, MoveRole::Retract)?;
     }
     let first_z = print.layers.first().map_or(last[2], |layer| layer.z);
@@ -865,6 +898,8 @@ pub fn verify_options(settings: &SliceSettings, p: &PrintParams, bed: [f64; 4], 
                     restore: p.temps.nozzle,
                     zhop: p.zhop,
                     approach_height: approach_z(settings.first_layer_height, p).unwrap_or(f64::NAN),
+                    park_retract: wp.park_retract,
+                    park_lift: wp.park_lift,
                 }),
             }
         }),
