@@ -2,6 +2,57 @@
 
 ## [Unreleased]
 
+## 0.31.0 — 2026-11-27
+
+**NOT hardware-tested.** Multi-head Layer 1: machine heads as peers, typed tool cribs, and setup
+checks. This release changes no G-code: posted output for existing jobs and profiles is
+byte-identical (golden tests unchanged, plus new tests that compare a v2 profile with the same
+machine written as v3). Head-change G-code is not written yet. CAMpanion is still primarily
+command-line driven; the GUI is in development.
+
+### Added
+
+- Machine profile format `campanion-machine/3`. `campanion-machine/2` (and `/1`) files load as
+  the same machine and are saved as v3. New optional keys:
+  - `changer.crib`: `spindle` or `extruder`. A spindle crib holds `cutter` tools (`diameter`,
+    `length`, `h`), an extruder crib holds `nozzle` tools (`nozzle_diameter`, `hotend`,
+    `material`, `temp`, `standby`; temperatures keep their C or F unit).
+  - `changer.tools[].t`: the tool number. One T space and one offset (H) table per machine.
+  - `reference_head`: the head other heads' offsets are measured from.
+  - `heads[].shared_axes`: axes a head shares with another head (for example `["x", "y"]` on a
+    plasma and a laser on one gantry).
+  No value is defaulted; bed size, offsets and every tool number are entered by you.
+- Profile setup rules P1 to P13, checked on load and before a GUI save. Every problem is listed
+  together with its rule id. Plasma, laser and other crib-less heads can't have a crib (a
+  legacy untyped changer on one is refused); a crib must match its head; a nozzle can't go in a
+  spindle crib; T, H and crib tool ids are unique on the machine.
+- Job file (`campanion-job/2`) keys `operations[].head` (pin an operation to a head) and
+  `tools[].crib` (link a job tool to a crib tool), and nested arrays in `cut_order` as blocks.
+- Job setup rules J1 to J11, checked before planning: unknown or missing heads, links outside
+  the head's crib, a crib link on a plasma or laser op, spindle-only ops on a thermal head, a
+  block that mixes heads, incomplete crib tools, links whose diameter, T or H disagree with the
+  posted numbers, a multi-tool job on a spindle head with no `tool_change` setup, and missing
+  reference head or offsets on a job that uses more than one head.
+- `campanion machine PROFILE.json [--job JOB.json] [-o OUT.json]`: print a profile's heads,
+  cribs, reference head and shared axes, run the setup rules, and write it as v3.
+- GUI Machines window: each head's kind and crib (or why it has none), its mount (reference
+  head or offset), shared axes, a reference-head picker, and a Setup check list. Saving a
+  profile that breaks a rule is refused.
+- A job that runs on more than one head is checked but refused by `run` and export ("not
+  supported yet"), since head-change output is Layer 2.
+
+### Fixed
+
+- A changer tool with no name was saved as `"name": ""` and the profile then failed to load.
+- Saving a profile from the GUI dropped head offsets, `safe_z`, `max_power`, a custom head kind,
+  and a bed that was not derived from the work area.
+
+### Changed
+
+- A job that names a machine profile and runs more than one tool on a spindle or extruder head
+  whose profile has no `tool_change` block is now refused (J10). Jobs without a machine profile
+  are unchanged.
+
 ## 0.30.0 — 2026-11-27
 
 **NOT hardware-tested.** This is a safety fix for mill and router tool changes. The new output has

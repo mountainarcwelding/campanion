@@ -126,11 +126,12 @@ described under [Machine](#machine).
 "machine": { "profile": "shop-laser", "head": "laser" }
 ```
 
-`profile` is the file stem of a `campanion-machine/2` file (v1 profiles are migrated on load) in the user config `machines`
+`profile` is the file stem of a `campanion-machine/3` file (v1 and v2 profiles are migrated on load) in the user config `machines`
 directory (see [docs/machine-profile.md](machine-profile.md)). `path` may be used instead of
 `profile` to point at an explicit file; the two cannot both be set. `head` is the head id on
-that profile and may be omitted (the first head is used). `machine.model` is rejected here.
-Unknown keys are rejected.
+that profile and may be omitted: the head every pinned operation names is used (see
+[Heads and crib links](#heads-and-crib-links)), or the first head when no operation names one.
+`machine.model` is rejected here. Unknown keys are rejected.
 
 When the named profile has a `work_area`, planning refuses a toolpath that leaves those
 user-entered limits. A missing profile is also a refusal. On a v2 job, a part that sits
@@ -142,9 +143,11 @@ skipped; nothing is invented. A stated job `type` must match the selected head
 
 ## campanion-job/2
 
-v2 replaces the single top-level `source` and `placement` with a `parts` list. A job still
-names one machine and one head today. Multi-head mixed jobs are reserved; a job that names
-`machine.heads` is refused.
+v2 replaces the single top-level `source` and `placement` with a `parts` list. Each operation
+may name the head it runs on (`operations[].head`); see [Heads and crib links](#heads-and-crib-links).
+A job that runs on more than one head can be checked (`campanion machine PROFILE --job JOB`),
+but it is not posted yet: head-change G-code is not written, so `run` refuses it. A job that
+names `machine.heads` is refused.
 
 ```json
 {
@@ -242,7 +245,9 @@ marks are stored and are not themselves numeric defaults.
 ### Cut order and per-contour overrides
 
 Optional `cut_order` is an array of operation names. Names not listed stay in file order after
-the listed ones.
+the listed ones. An entry may also be a nested array of names: a block. The flattened order is
+the cut order, exactly as if the names were listed one by one, and every operation in a block
+must run on the same head (rule J5). `"cut_order": [["face", "pocket"], "outline"]`.
 
 Optional `contour_overrides` is an array of `{ "part", "contour", "side", "lead_in", "direction" }`.
 At least one of `side`, `lead_in`, or `direction` is required. These are applied when that
@@ -268,6 +273,43 @@ preview toolpaths for every instance from the loaded file. Saving that file from
 Setup editor is refused so instances are not overwritten; use the CLI, or wait for the Setup
 UI in a later step.
 
+### Heads and crib links
+
+v2 only. These keys are refused in a `campanion-job/1` file.
+
+- `operations[].head` names the machine-profile head an operation runs on.
+- `tools[].crib` links a job tool to a crib tool on the profile, by the crib tool's `id`.
+
+```json
+"tools": [ { "id": 1, "diameter": 6, "speed": 12000, "crib": "em6" } ],
+"operations": [ { "name": "pocket", "tool_id": 1, "head": "spindle", "...": "..." } ]
+```
+
+An operation with no `head` runs on `machine.head`, else on the one head the other operations
+name, else on the first head. A job with no `head` keys and no `crib` keys plans and posts
+exactly as before. The job tool `id` is still the posted T number (and H on posts that write
+`G43 H`), so a linked crib tool must use the same `t` (and `h`, when entered).
+
+Before planning, a job that names a machine profile is checked against it. Every problem is
+listed together, one per line, with the rule id at the end, and nothing is written:
+
+| Rule | Refused when | Example message |
+| --- | --- | --- |
+| J1 | An operation names an unknown head, or has no head while other operations are pinned and `machine.head` is unset | Op `outline` needs a head. Pick one of: plasma, laser. |
+| J2 | A tool links to a crib tool that is on another head or on none | Op `pocket`: tool `em9` isn't in the crib of head `spindle`. |
+| J3 | An operation on a crib-less head (plasma, laser, …) uses a linked tool | Op `outline` runs on head `plasma`, which has no tool crib, so its tool 1 can't link to crib tool `em6`. Plasma ops use a material instead. |
+| J4 | A pinned operation can't run on its head: a face, chamfer, surface, rough, waterline, wrap or rotary finish on a plasma, laser, oxy-fuel or waterjet head; a laser raster off a laser head; any cutting operation on an extruder | Op `face` is a face op for a spindle and can't run on head `plasma`, a plasma head. |
+| J5 | One `cut_order` block mixes heads | Block 1 in cut_order mixes heads: `face` is on `spindle` and `outline` is on `plasma`. Split the block. |
+| J6 | A linked crib tool is missing `t`, a cutter `diameter`, or a nozzle diameter or active `temp` | Head `indx`, tool `n1`: needs an active temperature before a job can use it. |
+| J7 | An operation on a head with a typed crib uses an unlinked tool | Op `pocket` runs on head `spindle`, which has a crib. Link its tool 1 to one of: em6, em3. |
+| J8 | A tool links into a legacy untyped changer | Head `spindle` has an untyped changer. Set its crib type in Machines before using it. |
+| J9 | A link disagrees with its crib tool: diameter, tool kind, `t` or `h` | Tool 1 links to `em6`, which is T5. The job tool id is the posted T number, so set it to 5. |
+| J10 | Operations on a spindle or extruder head use more than one tool and the head has no `tool_change` | Ops on head `spindle` use tools 1 and 2, but the head has no tool_change setup. Add one in the machine profile, or split the job by tool. |
+| J11 | The job uses more than one head and the machine has no `reference_head`, or a used head has no `offset` from it | Head `laser` has no offset from reference head `plasma`. Enter it in the machine profile. |
+
+J10 applies only to a job that names a machine profile; a job without one keeps its earlier
+tool-change output.
+
 ## Tools
 
 A tool has `id` (integer, unique in the file) and exactly one of `diameter`, `kerf`, or `wire`.
@@ -291,6 +333,9 @@ output has not been proven on a machine.
 
 `examples/router_cutter_sense.job.json` profiles `examples/sample.dxf` with a 6 mm compression
 cutter and a 12 mm upcut length at the tip.
+
+`crib` is optional (v2): the `id` of a crib tool on the machine profile. See
+[Heads and crib links](#heads-and-crib-links).
 
 `speed` is optional. It is a spindle speed in rpm: positive, finite, and at most 100000. It is not
 scaled by `units`. Omitted, the tool has no speed. An operation may set `speed` too; see below.

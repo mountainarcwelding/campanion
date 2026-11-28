@@ -16,6 +16,7 @@
 mod collision;
 mod error;
 mod gouge;
+pub mod heads;
 mod index;
 mod job;
 mod job_parts;
@@ -73,8 +74,9 @@ pub use jobfile::{
 };
 pub use profiles::{
     BedSize, ChangerTool, FORMAT_TAG_V1, HeadChanger, HeadOffset, HeadToolChange, JobMachineRef, JobType, MachineFile, MachineHead, MachineKind,
-    MaterialEntry, PROCESS_IDS, PowerUnit, PowerValue, ProfileStore, ToolLengthMode, ToolSetter, WorkArea, effective_post, job_type_for,
-    kind_from_process, load_job_ref, load_path, parse_profile, profile_to_json, selected_head, valid_profile_id, with_store,
+    MaterialEntry, PROCESS_IDS, PowerUnit, PowerValue, ProfileStore, ToolLengthMode, ToolSetter, WorkArea, check_job_on_machine, effective_post,
+    job_selected_head, job_type_for, kind_from_process, load_job_ref, load_path, parse_profile, parse_profile_unchecked, profile_to_json,
+    selected_head, valid_profile_id, with_store,
 };
 
 const HELP: &str = "\
@@ -101,6 +103,7 @@ Usage:
                   [--zones FILE.json --zone-spacing MM] [--tip-penetration MM] [--brace-diameter MM --brace-span MM --brace-pitch MM]
                   [--presets FILE.json] [--preset-mix ROLE=PRESET,...]
   campanion resin-info FILE.pm7m
+  campanion machine PROFILE.json [--job JOB.json] [-o OUT.json]
   campanion verify FILE [--mesh PART.stl [--tool ball:3|flat:3|bull:3,1]]
   campanion view IR.json
   campanion gui [FILE]
@@ -185,6 +188,11 @@ supports    Write a watertight STL with a chamfered raft and vertical pillar sup
         --presets FILE.json (campanion-resin-presets/1) holds tip presets you saved; --preset-mix assigns them by role
         (overhang, island, lowest-band, painted, manual), e.g. island=Heavy,overhang=Light. A points file may name a
         preset in its fourth column. Roles left out use the base tip and pillar values. Not allowed with --optimize.
+machine Load a machine profile (campanion-machine/1, /2 or /3), print its heads, typed tool cribs,
+        reference head and shared axes, and check the setup rules (P1..P13). --job also checks a job
+        on it (J1..J11): each operation's head, crib links, cut-order blocks. Every problem is printed,
+        one per line, and the status is 1. -o writes the profile as campanion-machine/3 when it passes.
+        This does not write G-code; a job on more than one head can be checked but not posted yet.
 resin-info  Print the machine, layer count, height and layer settings of a .pm7m, after checking every layer image.
 verify  Verify an IR JSON file and print a report. The status is 1 when the report has errors.
         --mesh checks cutting moves using IR tool shapes. --tool overrides all cutters and needs --mesh.
@@ -268,6 +276,7 @@ pub fn try_main() -> Result<ExitCode, CliError> {
         name if name == "view" => view(rest),
         name if name == "gui" => gui(rest),
         name if name == "stream" => stream::stream(rest),
+        name if name == "machine" => heads::machine_command(rest),
         name if name == "schema" => schema(rest),
         _ => Err(CliError::usage("unknown command")),
     }

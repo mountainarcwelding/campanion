@@ -41,6 +41,10 @@ struct ProfileDraft {
     material_index: Option<usize>,
     kinematics: String,
     rx_buffer: String,
+    /// Bed as loaded (user-entered). Kept on save; not edited here yet.
+    bed: Option<campanion_cli::BedSize>,
+    /// Head the other heads' offsets are measured from.
+    reference_head: Option<String>,
 }
 
 #[derive(Clone)]
@@ -53,6 +57,13 @@ struct HeadDraft {
     changer: Option<campanion_cli::HeadChanger>,
     /// Kept as loaded; not edited in the GUI yet.
     tool_change: Option<campanion_cli::HeadToolChange>,
+    /// Kind and process as loaded. The loaded kind is kept while the process is unchanged.
+    loaded_kind: Option<(String, String)>,
+    /// Kept as loaded; not edited in the GUI yet.
+    offset: Option<campanion_cli::HeadOffset>,
+    safe_z: Option<f64>,
+    max_power: Option<PowerValue>,
+    shared_axes: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -107,6 +118,26 @@ impl MachinesUi {
 
     pub fn select_profile(&mut self, id: &str) {
         self.select(id);
+    }
+
+    /// Select head `index` of the open draft (screenshots and tests).
+    pub fn select_head(&mut self, index: usize) {
+        if let Some(draft) = self.draft.as_mut()
+            && index < draft.heads.len()
+        {
+            draft.head_index = index;
+            draft.material_index = None;
+        }
+    }
+
+    /// Open `profile` as an unsaved draft, even one the setup rules refuse, so the Setup check
+    /// can be shown (screenshots and tests). Nothing is written.
+    pub fn open_unsaved(&mut self, id: &str, profile: &MachineFile, head_index: usize) {
+        let mut draft = ProfileDraft::from_file(id, profile);
+        draft.head_index = head_index.min(draft.heads.len().saturating_sub(1));
+        self.selected = None;
+        self.draft = Some(draft);
+        self.status = String::new();
     }
 
     fn select(&mut self, id: &str) {
@@ -187,7 +218,11 @@ impl MachinesUi {
         let Some(draft) = self.draft.as_ref() else {
             return;
         };
-        match draft.to_file() {
+        let checked = draft.to_file().and_then(|profile| {
+            let issues = campanion_cli::heads::check_profile(&profile);
+            if issues.is_empty() { Ok(profile) } else { Err(campanion_cli::heads::issues_text("Not saved: machine setup", &issues)) }
+        });
+        match checked {
             Ok(profile) => match self.store.save(&draft.id, &profile) {
                 Ok(_) => {
                     if self.selected.as_deref() != Some(draft.id.as_str())
@@ -393,6 +428,10 @@ impl MachinesUi {
                 }
             });
             labeled_field(ui, "Head post", &mut head.post);
+        }
+        head_setup_summary(ui, draft);
+        {
+            let head = &mut draft.heads[draft.head_index];
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Materials").strong());
                 if ui.button("Add material").clicked() {
@@ -437,6 +476,125 @@ impl MachinesUi {
             draft.heads.remove(draft.head_index);
             draft.head_index = draft.head_index.min(draft.heads.len() - 1);
             draft.material_index = None;
+        }
+        setup_check(ui, draft);
+    }
+}
+
+/// Typed crib, mount and shared-axis lines for the selected head, plus the reference-head picker.
+fn head_setup_summary(ui: &mut egui::Ui, draft: &mut ProfileDraft) {
+    let ids: Vec<String> = draft.heads.iter().map(|head| head.id.clone()).collect();
+    if ids.len() > 1 || draft.reference_head.is_some() {
+        ui.horizontal(|ui| {
+            ui.label("Reference head");
+            if ui.selectable_label(draft.reference_head.is_none(), "(none)").clicked() {
+                draft.reference_head = None;
+            }
+            for id in &ids {
+                if ui.selectable_label(draft.reference_head.as_deref() == Some(id.as_str()), id).clicked() {
+                    draft.reference_head = Some(id.clone());
+                }
+            }
+        });
+    }
+    let Some(head) = draft.heads.get(draft.head_index) else {
+        return;
+    };
+    for line in head_lines(head, draft.reference_head.as_deref(), &draft.units) {
+        ui.label(RichText::new(line).size(12.0));
+    }
+}
+
+/// Plain-text lines describing a head's kind, crib, mount and shared axes.
+fn head_lines(head: &HeadDraft, reference: Option<&str>, units: &str) -> Vec<String> {
+    use campanion_cli::heads::{HeadKind, ToolAttrs};
+    let kind = HeadKind::parse(&head.kind());
+    let mut lines = Vec::new();
+    match (kind.crib_type(), &head.changer) {
+        (None, None) => lines.push(format!("Kind: {}. No tool crib: {} heads don't take one.", kind.as_str(), kind.as_str())),
+        (None, Some(_)) => lines.push(format!(
+            "Kind: {}. This head has a changer, but {} heads can't have a tool crib. Remove it before saving.",
+            kind.as_str(),
+            kind.as_str()
+        )),
+        (Some(crib), None) => {
+            lines.push(format!("Kind: {}. Crib: none entered (a {} crib holds {}s).", kind.as_str(), crib.as_str(), crib.tool_word()))
+        }
+        (Some(_), Some(changer)) => match changer.crib {
+            None => lines.push(format!(
+                "Kind: {}. Changer: untyped ({}). Set its crib type before a job can use it.",
+                kind.as_str(),
+                campanion_cli::heads::count(changer.tools.len(), "tool")
+            )),
+            Some(crib) => {
+                let tools: Vec<String> = changer
+                    .tools
+                    .iter()
+                    .map(|tool| {
+                        let t = tool.t.map(|t| format!("T{t}")).unwrap_or_else(|| "no T".to_string());
+                        let detail = match &tool.attrs {
+                            Some(ToolAttrs::Cutter(cutter)) => cutter.diameter.map(|d| format!(", {} mm", format_number(d))).unwrap_or_default(),
+                            Some(ToolAttrs::Nozzle(nozzle)) => {
+                                nozzle.nozzle_diameter.map(|d| format!(", {} mm nozzle", format_number(d))).unwrap_or_default()
+                            }
+                            None => String::new(),
+                        };
+                        format!("{} ({t}{detail})", tool.id)
+                    })
+                    .collect();
+                lines.push(format!(
+                    "Kind: {}. Crib: {} ({}): {}",
+                    kind.as_str(),
+                    crib.as_str(),
+                    campanion_cli::heads::count(changer.tools.len(), "tool"),
+                    tools.join(", ")
+                ));
+            }
+        },
+    }
+    let unit_scale = if units == "inch" { 25.4 } else { 1.0 };
+    let unit_word = if units == "inch" { "in" } else { "mm" };
+    match (reference, head.offset) {
+        (Some(reference), _) if reference == head.id => lines.push("Mount: reference head. Other heads' offsets are measured from it.".to_string()),
+        (Some(reference), Some(offset)) => lines.push(format!(
+            "Mount: offset from `{reference}` X {} Y {} Z {} {unit_word}.",
+            format_number(offset.x / unit_scale),
+            format_number(offset.y / unit_scale),
+            format_number(offset.z / unit_scale)
+        )),
+        (Some(reference), None) => lines.push(format!("Mount: no offset from `{reference}` entered yet.")),
+        (None, Some(offset)) => lines.push(format!(
+            "Mount: offset X {} Y {} Z {} {unit_word} (no reference head set).",
+            format_number(offset.x / unit_scale),
+            format_number(offset.y / unit_scale),
+            format_number(offset.z / unit_scale)
+        )),
+        (None, None) => lines.push("Mount: no reference head or offset entered.".to_string()),
+    }
+    if head.shared_axes.is_empty() {
+        lines.push("Shared axes: none flagged.".to_string());
+    } else {
+        lines.push(format!("Shared axes: {}.", head.shared_axes.join(", ").to_uppercase()));
+    }
+    lines
+}
+
+/// The profile setup rules (P1..P13) for the current draft, shown under the form.
+fn setup_check(ui: &mut egui::Ui, draft: &ProfileDraft) {
+    ui.separator();
+    ui.label(RichText::new("Setup check").strong());
+    match draft.to_file() {
+        Err(err) => {
+            ui.label(RichText::new(err).color(theme::STOP).size(12.0));
+        }
+        Ok(profile) => {
+            let issues = campanion_cli::heads::check_profile(&profile);
+            if issues.is_empty() {
+                ui.label(RichText::new("No setup problems. Saving is allowed.").color(theme::MUTED).size(12.0));
+            }
+            for issue in issues {
+                ui.label(RichText::new(issue.to_string()).color(theme::STOP).size(12.0));
+            }
         }
     }
 }
@@ -488,6 +646,8 @@ impl ProfileDraft {
             material_index: None,
             kinematics: profile.kinematics.clone().unwrap_or_default(),
             rx_buffer: profile.rx_buffer.map(|n| n.to_string()).unwrap_or_default(),
+            bed: profile.bed,
+            reference_head: profile.reference_head.clone(),
         }
     }
 
@@ -508,7 +668,7 @@ impl ProfileDraft {
             name: self.name.trim().to_string(),
             units: if self.units == "inch" { "inch".to_string() } else { "mm".to_string() },
             kind: MachineKind::Gantry,
-            bed: work_area.and_then(bed_from_draft_area),
+            bed: self.bed.or_else(|| work_area.and_then(bed_from_draft_area)),
             screen: None,
             work_area,
             controller: nonempty(&self.controller),
@@ -516,6 +676,7 @@ impl ProfileDraft {
             heads,
             kinematics: nonempty(&self.kinematics),
             rx_buffer: parse_rx_buffer_field(&self.rx_buffer)?,
+            reference_head: self.reference_head.clone(),
         })
     }
 }
@@ -549,7 +710,20 @@ fn parse_work_area(draft: &ProfileDraft) -> Result<Option<WorkArea>, String> {
 
 impl HeadDraft {
     fn blank(id: String, process: &str) -> Self {
-        Self { id, name: String::new(), process: process.to_string(), post: String::new(), materials: Vec::new(), changer: None, tool_change: None }
+        Self {
+            id,
+            name: String::new(),
+            process: process.to_string(),
+            post: String::new(),
+            materials: Vec::new(),
+            changer: None,
+            tool_change: None,
+            loaded_kind: None,
+            offset: None,
+            safe_z: None,
+            max_power: None,
+            shared_axes: Vec::new(),
+        }
     }
 
     fn from_head(head: &MachineHead) -> Self {
@@ -561,6 +735,19 @@ impl HeadDraft {
             materials: head.materials.iter().map(MaterialDraft::from_entry).collect(),
             changer: head.changer.clone(),
             tool_change: head.tool_change.clone(),
+            loaded_kind: Some((head.kind.clone(), head.process.clone())),
+            offset: head.offset,
+            safe_z: head.safe_z,
+            max_power: head.max_power,
+            shared_axes: head.shared_axes.clone(),
+        }
+    }
+
+    /// Kind written on save: the loaded kind while the process is unchanged, else derived.
+    fn kind(&self) -> String {
+        match &self.loaded_kind {
+            Some((kind, process)) if *process == self.process => kind.clone(),
+            _ => kind_from_process(&self.process),
         }
     }
 
@@ -575,15 +762,16 @@ impl HeadDraft {
         Ok(MachineHead {
             id: self.id.trim().to_string(),
             name: self.name.trim().to_string(),
-            kind: kind_from_process(&self.process),
+            kind: self.kind(),
             process: self.process.clone(),
             post: nonempty(&self.post),
-            offset: None,
-            safe_z: None,
-            max_power: None,
+            offset: self.offset,
+            safe_z: self.safe_z,
+            max_power: self.max_power,
             materials: materials?,
             changer: self.changer.clone(),
             tool_change: self.tool_change.clone(),
+            shared_axes: self.shared_axes.clone(),
         })
     }
 }
@@ -886,7 +1074,9 @@ pub fn screenshot_example(name: &str) -> MachineFile {
             }],
             changer: None,
             tool_change: None,
+            shared_axes: Vec::new(),
         }],
+        reference_head: None,
     }
 }
 
@@ -932,7 +1122,9 @@ pub fn first_user_laser_profile() -> MachineFile {
             }],
             changer: None,
             tool_change: None,
+            shared_axes: Vec::new(),
         }],
+        reference_head: None,
     }
 }
 
@@ -952,6 +1144,40 @@ pub fn screenshot_example_resin(name: &str) -> MachineFile {
         kinematics: None,
         rx_buffer: None,
         heads: Vec::new(),
+        reference_head: None,
+    }
+}
+
+/// A plasma and laser machine with the two heads as peers, used only for a screenshot of the
+/// head setup. No bed, offset, power or other number is filled in: those are the user's.
+pub fn screenshot_example_plasma_laser(name: &str) -> MachineFile {
+    let head = |id: &str, process: &str| MachineHead {
+        id: id.to_string(),
+        name: String::new(),
+        kind: kind_from_process(process),
+        process: process.to_string(),
+        post: None,
+        offset: None,
+        safe_z: None,
+        max_power: None,
+        materials: Vec::new(),
+        changer: None,
+        tool_change: None,
+        shared_axes: vec!["x".to_string(), "y".to_string()],
+    };
+    MachineFile {
+        name: name.to_string(),
+        units: "mm".to_string(),
+        work_area: None,
+        controller: None,
+        post: None,
+        kind: MachineKind::Gantry,
+        bed: None,
+        screen: None,
+        kinematics: None,
+        rx_buffer: None,
+        heads: vec![head("plasma", "plasma"), head("laser", "laser")],
+        reference_head: Some("plasma".to_string()),
     }
 }
 
@@ -980,6 +1206,71 @@ mod tests {
         assert!(session.operations[0].pierce_delay.is_empty());
         assert_eq!(session.tools[0].size, "0.2");
         assert_eq!(session.tools[0].kind, ToolKind::Kerf);
+    }
+
+    #[test]
+    fn draft_save_keeps_offsets_bed_reference_head_and_shared_axes() {
+        let text = r#"{"format":"campanion-machine/3","name":"Peers","units":"mm","type":"gantry","bed":{"x":900,"y":600},
+            "reference_head":"plasma","heads":[
+            {"id":"plasma","kind":"plasma","process":"plasma","safe_z":12,"shared_axes":["x","y"]},
+            {"id":"laser","kind":"laser","process":"laser","offset":{"x":40,"y":-5,"z":2},"max_power":{"unit":"w","value":20},"shared_axes":["x","y"]},
+            {"id":"knife","kind":"drag_knife","process":"routing"}]}"#;
+        let profile = campanion_cli::parse_profile(text).expect("profile");
+        let saved = ProfileDraft::from_file("peers", &profile).to_file().expect("draft");
+        assert_eq!(saved.bed, profile.bed, "a bed with no work area survives a GUI save");
+        assert_eq!(saved.reference_head.as_deref(), Some("plasma"));
+        assert_eq!(saved.heads[1].offset, profile.heads[1].offset);
+        assert_eq!(saved.heads[0].safe_z, Some(12.0));
+        assert_eq!(saved.heads[1].max_power, profile.heads[1].max_power);
+        assert_eq!(saved.heads[1].shared_axes, vec!["x", "y"]);
+        assert_eq!(saved.heads[2].kind, "drag_knife", "a loaded kind is kept while the process is unchanged");
+        assert_eq!(saved, profile);
+    }
+
+    #[test]
+    fn head_lines_show_peers_and_only_the_heads_own_crib() {
+        let peers = screenshot_example_plasma_laser("Peers");
+        assert!(campanion_cli::heads::check_profile(&peers).is_empty());
+        let draft = ProfileDraft::from_file("peers", &peers);
+        let plasma = head_lines(&draft.heads[0], draft.reference_head.as_deref(), "mm");
+        assert_eq!(
+            plasma,
+            vec![
+                "Kind: plasma. No tool crib: plasma heads don't take one.".to_string(),
+                "Mount: reference head. Other heads' offsets are measured from it.".to_string(),
+                "Shared axes: X, Y.".to_string(),
+            ]
+        );
+        let laser = head_lines(&draft.heads[1], draft.reference_head.as_deref(), "mm");
+        assert_eq!(laser[1], "Mount: no offset from `plasma` entered yet.");
+        let mill = campanion_cli::parse_profile(
+            r#"{"format":"campanion-machine/3","name":"M","units":"mm","type":"gantry","heads":[
+            {"id":"spindle","kind":"spindle","process":"milling","changer":{"crib":"spindle","tools":[{"id":"em6","t":1,"cutter":{"diameter":6}},{"id":"em3"}]}}]}"#,
+        )
+        .expect("mill");
+        let draft = ProfileDraft::from_file("m", &mill);
+        let lines = head_lines(&draft.heads[0], None, "mm");
+        assert_eq!(lines[0], "Kind: spindle. Crib: spindle (2 tools): em6 (T1, 6 mm), em3 (no T)");
+        let picker: Vec<&str> = campanion_cli::heads::tools_for_op(&mill.heads[0]).iter().map(|tool| tool.id.as_str()).collect();
+        assert_eq!(picker, vec!["em6", "em3"]);
+    }
+
+    #[test]
+    fn save_refuses_a_crib_on_a_plasma_head() {
+        let dir = std::env::temp_dir().join(format!("campanion-gui-heads-{}", std::process::id()));
+        let store = ProfileStore::from_dir(dir.clone());
+        let mut ui = MachinesUi::open(store);
+        let mut refused = screenshot_example_plasma_laser("Peers");
+        refused.heads[0].changer = Some(campanion_cli::HeadChanger {
+            crib: None,
+            tools: vec![campanion_cli::ChangerTool { id: "a".to_string(), name: String::new(), offset: None, sequence: None, t: None, attrs: None }],
+        });
+        ui.open_unsaved("peers", &refused, 0);
+        ui.save_draft();
+        assert!(ui.status.starts_with("Not saved: machine setup (1 problem):"), "{}", ui.status);
+        assert!(ui.status.contains("(P1)"), "{}", ui.status);
+        assert!(!dir.join("machines").join("peers.json").exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
