@@ -829,6 +829,7 @@ pub fn run_job(job: &FffJob, base: &Path, store: &ProfileStore) -> Result<FffOut
         overhang_speeds: job.process.overhang_speeds.clone(),
         support: job.process.support,
         gap_fill_speed: job.process.gap_fill_speed,
+        wave: None,
         speeds: job.process.speeds,
         temps: Temps {
             nozzle: filament.nozzle_temp,

@@ -851,11 +851,13 @@ pub enum PrintFeature {
     SupportInterface,
     /// Fill of a gap too narrow for a full bead.
     GapFill,
+    /// Wave overhang front: an overhang filled with fronts grown from its supported edge.
+    WaveOverhang,
 }
 
 impl PrintFeature {
     /// Every feature, in a stable order.
-    pub const ALL: [PrintFeature; 13] = [
+    pub const ALL: [PrintFeature; 14] = [
         Self::ExternalPerimeter,
         Self::Perimeter,
         Self::Infill,
@@ -869,6 +871,7 @@ impl PrintFeature {
         Self::Support,
         Self::SupportInterface,
         Self::GapFill,
+        Self::WaveOverhang,
     ];
 
     /// File and report name.
@@ -887,6 +890,7 @@ impl PrintFeature {
             Self::Support => "support",
             Self::SupportInterface => "support_interface",
             Self::GapFill => "gap_fill",
+            Self::WaveOverhang => "wave_overhang",
         }
     }
 }

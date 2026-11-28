@@ -25,9 +25,9 @@ mod support;
 pub mod wave;
 
 pub use error::{FffError, Result};
-pub use plan::{PathKind, PrintLayer, PrintPath, SliceWarning, SlicedPrint, plan_layers, slice};
+pub use plan::{PathKind, PrintLayer, PrintPath, SliceWarning, SlicedPrint, WaveSummary, plan_layers, slice};
 pub use program::{
-    ALL_KINDS, BridgeParams, Cooling, FanPlan, OverhangSpeed, PrintParams, Speeds, SupportSpeeds, Temps, build_program, feature_of, filament_area,
+    WAVE_END, WAVE_FRONT, WAVE_START, WaveParams, ALL_KINDS, BridgeParams, Cooling, FanPlan, OverhangSpeed, PrintParams, Speeds, SupportSpeeds, Temps, build_program, feature_of, filament_area,
     filament_per_mm, verify_options, width_of,
 };
 pub use settings::{

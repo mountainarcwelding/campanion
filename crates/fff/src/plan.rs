@@ -19,15 +19,22 @@
 //! width are dropped. Per island, walls print from the innermost to the external one, then the
 //! skins and infill, each next piece the nearest one to the nozzle. Islands are visited nearest
 //! first. On layer 0 the skirt and the brim print before the part.
+//!
+//! With wave overhangs on (see [`crate::wave`]), an island's overhang is filled with wave fronts
+//! instead of skin: walls further in than the kept outer walls give way to the waves, skin and
+//! infill keep out of the covered area, and the island prints as clipped inner walls, fills,
+//! the fronts strictly in order, then the kept walls (innermost first), which lie against the
+//! wave's outer edge.
 
 use campanion_mesh::Mesh;
 
 use crate::error::{FffError, Result, invalid};
 use crate::poly::{self, P2};
-use crate::region::offset_island;
+use crate::region::{islands_of, offset_island, regions_of, subtract_all};
 use crate::scan::{self, EdgeSet, Spans};
 use crate::settings::{InfillPattern, MAX_LAYERS, Seam, SliceSettings, TopFill, bead_spacing};
 use crate::slice::{Island, WeldedMesh};
+use crate::wave::{WavePlan, WaveStop, plan_waves, split_runs};
 
 /// What a printed path is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -58,6 +65,8 @@ pub enum PathKind {
     SupportInterface,
     /// Fill of a gap too narrow for a full bead (variable width).
     GapFill,
+    /// Wave overhang front.
+    WaveOverhang,
 }
 
 /// One extrusion path, in print order. A closed path returns to its first point.
@@ -76,12 +85,14 @@ pub struct PrintPath {
     /// Per-segment fraction of the bead resting on the layer below (walls, when overhangs are
     /// measured). Empty: fully supported.
     pub support: Vec<f64>,
+    /// For wave fronts: `(region, front index)`. Fronts of one region print in index order.
+    pub front: Option<(u32, u32)>,
 }
 
 impl PrintPath {
     /// A constant-width, fully supported path.
     pub fn new(kind: PathKind, width: f64, points: Vec<P2>, closed: bool) -> Self {
-        Self { kind, width, points, closed, widths: Vec::new(), support: Vec::new() }
+        Self { kind, width, points, closed, widths: Vec::new(), support: Vec::new(), front: None }
     }
 }
 
@@ -111,6 +122,11 @@ pub enum SliceWarning {
     OverAir { layer: usize, area: f64 },
     /// An island could not be offset (for example too many segments) and was left out.
     Skipped { layer: usize, message: String },
+    /// An overhang has no supported edge, so no wave can start there. `supported`: supports
+    /// are on and print under it.
+    WaveUnseeded { layer: usize, area: f64, at: P2, supported: bool },
+    /// Wave front pieces were left out because they would not touch the front before them.
+    WaveDropped { layer: usize, pieces: usize },
 }
 
 impl std::fmt::Display for SliceWarning {
@@ -128,6 +144,13 @@ impl std::fmt::Display for SliceWarning {
                 write!(f, "layer {layer}: about {area:.1} mm² of skin prints over nothing (needs support or a bridge; not handled yet)")
             }
             Self::Skipped { layer, message } => write!(f, "layer {layer}: an island was left out: {message}"),
+            Self::WaveUnseeded { layer, area, at, supported } => {
+                let tail = if *supported { "supports print under it" } else { "it needs support (process.support is off)" };
+                write!(f, "layer {layer}: an overhang of {area:.1} mm² near ({:.2}, {:.2}) has no supported edge for waves; {tail}", at[0], at[1])
+            }
+            Self::WaveDropped { layer, pieces } => {
+                write!(f, "layer {layer}: {pieces} wave front piece(s) left out because they would not touch the front before them")
+            }
         }
     }
 }
@@ -141,6 +164,25 @@ pub struct SlicedPrint {
     pub warnings: Vec<SliceWarning>,
     /// Model height after placing it on the bed, millimetres.
     pub model_height: f64,
+    /// Wave overhangs planned, in layer order.
+    pub waves: Vec<WaveSummary>,
+}
+
+/// One island's waves on one layer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaveSummary {
+    /// Layer index.
+    pub layer: usize,
+    /// Region number (the island's index on the layer), as in [`PrintPath::front`].
+    pub region: u32,
+    /// Fronts planned.
+    pub fronts: usize,
+    /// Overhang area handed to the waves, square millimetres.
+    pub overhang_area: f64,
+    /// Area the fronts cover, square millimetres.
+    pub covered_area: f64,
+    /// Why propagation stopped.
+    pub stop: WaveStop,
 }
 
 impl SlicedPrint {
@@ -185,10 +227,16 @@ pub fn slice(mesh: &Mesh, settings: &SliceSettings, shift_xy: [f64; 2]) -> Resul
         }
         raw.push(islands);
     }
+    let mut summaries = Vec::new();
+    let waves: Vec<Vec<Option<WavePlan>>> = match settings.wave {
+        Some(wv) => wave_pass(&raw, &specs, settings, &wv, &mut warnings, &mut summaries),
+        None => Vec::new(),
+    };
+    let covered: Vec<Vec<Island>> = waves.iter().map(|l| l.iter().flatten().flat_map(|p| p.covered.iter().cloned()).collect()).collect();
     let mut supports = match settings.support {
         Some(sp) => {
             let heights: Vec<f64> = specs.iter().map(|(_, h)| *h).collect();
-            crate::support::support_paths(&raw, &heights, settings, &sp)?
+            crate::support::support_paths(&raw, &heights, settings, &sp, &covered)?
         }
         None => Vec::new(),
     };
@@ -209,8 +257,9 @@ pub fn slice(mesh: &Mesh, settings: &SliceSettings, shift_xy: [f64; 2]) -> Resul
             order_open(std::mem::take(sup), &mut cursor, &mut paths);
         }
         let mut parts = Vec::new();
-        for island in islands {
-            match island_paths(island, index, top, h, settings, &raw, &mut warnings) {
+        for (i, island) in islands.iter().enumerate() {
+            let plan = waves.get(index).and_then(|l| l.get(i)).and_then(Option::as_ref);
+            match island_paths(island, index, top, h, settings, &raw, plan, i as u32, &mut warnings) {
                 Ok(Some(part)) => parts.push(part),
                 Ok(None) => {}
                 Err(err) => warnings.push(SliceWarning::Skipped { layer: index, message: err.to_string() }),
@@ -235,7 +284,77 @@ pub fn slice(mesh: &Mesh, settings: &SliceSettings, shift_xy: [f64; 2]) -> Resul
         let comb = crate::comb::Comb::new(&regions, w_ext / 2.0).unwrap_or_default();
         layers.push(PrintLayer { index, z: top, height: h, paths, comb });
     }
-    Ok(SlicedPrint { layers, warnings, model_height })
+    Ok(SlicedPrint { layers, warnings, model_height, waves: summaries })
+}
+
+/// Where the material of the kept outer walls ends: the inset, from the island outline, of the
+/// inside edge of wall `kept − 1` (0 when no wall is kept). Matches the ring spacing of
+/// [`island_paths`].
+fn kept_wall_inset(layer: usize, h: f64, s: &SliceSettings, kept: u32) -> f64 {
+    let kept = kept.min(s.perimeters);
+    if kept == 0 {
+        return 0.0;
+    }
+    let w_ext = crate::program::width_of(PathKind::ExternalPerimeter, layer, s);
+    let w_per = crate::program::width_of(PathKind::Perimeter, layer, s);
+    let (s_ext, s_per) = (bead_spacing(w_ext, h), bead_spacing(w_per, h));
+    if kept == 1 {
+        return w_ext / 2.0 + s_ext / 2.0;
+    }
+    w_ext / 2.0 + s_ext / 2.0 + s_per / 2.0 + (kept - 2) as f64 * s_per + s_per / 2.0
+}
+
+/// Plan the waves of every island on every layer above the first.
+fn wave_pass(
+    raw: &[Vec<Island>],
+    specs: &[(f64, f64)],
+    s: &SliceSettings,
+    wv: &crate::settings::Wave,
+    warnings: &mut Vec<SliceWarning>,
+    summaries: &mut Vec<WaveSummary>,
+) -> Vec<Vec<Option<WavePlan>>> {
+    let mut out = Vec::with_capacity(raw.len());
+    for (layer, islands) in raw.iter().enumerate() {
+        let mut row = Vec::with_capacity(islands.len());
+        let below = layer.checked_sub(1).and_then(|l| raw.get(l));
+        let h = specs.get(layer).map_or(s.layer_height, |x| x.1);
+        for (i, island) in islands.iter().enumerate() {
+            let Some(below) = below else {
+                row.push(None);
+                continue;
+            };
+            let keep = kept_wall_inset(layer, h, s, wv.outer_perimeters);
+            match plan_waves(island, below, keep, wv) {
+                Ok(Some(plan)) => {
+                    for u in &plan.unseeded {
+                        let at = u.outer.first().copied().unwrap_or([0.0, 0.0]);
+                        warnings.push(SliceWarning::WaveUnseeded { layer, area: u.area(), at, supported: s.support.is_some() });
+                    }
+                    if plan.dropped > 0 {
+                        warnings.push(SliceWarning::WaveDropped { layer, pieces: plan.dropped });
+                    }
+                    if !plan.fronts.is_empty() {
+                        summaries.push(WaveSummary {
+                            layer,
+                            region: i as u32,
+                            fronts: plan.fronts.len(),
+                            overhang_area: plan.overhang_area,
+                            covered_area: plan.covered_area,
+                            stop: plan.stop,
+                        });
+                    }
+                    row.push(Some(plan));
+                }
+                Ok(None) => row.push(None),
+                Err(err) => {
+                    warnings.push(SliceWarning::Skipped { layer, message: format!("wave overhang not planned: {err}") });
+                    row.push(None);
+                }
+            }
+        }
+        out.push(row);
+    }
+    out
 }
 
 /// Walls and fill of one island before ordering.
@@ -244,8 +363,11 @@ struct Part {
     walls: Vec<PrintPath>,
     /// Skin and infill segments.
     fills: Vec<PrintPath>,
-    /// Monotonic top strokes, printed last and in this order.
+    /// Monotonic top strokes, printed after the fills and in this order.
     ordered: Vec<PrintPath>,
+    /// Wave fronts, printed after `ordered` and strictly in this order. When there are any,
+    /// `walls` print last.
+    waves: Vec<PrintPath>,
 }
 
 pub(crate) fn loops_of(island: &Island) -> impl Iterator<Item = &Vec<P2>> {
@@ -259,8 +381,15 @@ fn island_paths(
     h: f64,
     s: &SliceSettings,
     raw: &[Vec<Island>],
+    wave: Option<&WavePlan>,
+    region: u32,
     warnings: &mut Vec<SliceWarning>,
 ) -> Result<Option<Part>> {
+    let wave = wave.filter(|p| !p.fronts.is_empty() && !p.covered.is_empty());
+    let covered: &[Island] = wave.map_or(&[][..], |p| p.covered.as_slice());
+    let in_covered = |p: P2| covered.iter().any(|c| c.contains(p));
+    let kept = s.wave.map_or(u32::MAX, |w| w.outer_perimeters);
+    let mut clipped: Vec<PrintPath> = Vec::new();
     let w_ext = crate::program::width_of(PathKind::ExternalPerimeter, layer, s);
     let w_per = crate::program::width_of(PathKind::Perimeter, layer, s);
     let s_ext = bead_spacing(w_ext, h);
@@ -291,9 +420,19 @@ fn island_paths(
         let mut ring_paths = Vec::new();
         for off in &offs {
             for l in loops_of(off) {
-                if l.len() >= 3 {
-                    ring_paths.push(PrintPath::new(kind, width, l.clone(), true));
+                if l.len() < 3 {
+                    continue;
                 }
+                if wave.is_some() && ring >= kept && l.iter().any(|p| in_covered(*p)) {
+                    // Walls further in than the kept ones give way to the waves.
+                    for (pts, closed) in split_runs(l, true, (width / 4.0).max(1e-3), &|p| !in_covered(p)) {
+                        if poly::path_length(&pts, closed) >= width {
+                            clipped.push(PrintPath::new(kind, width, pts, closed));
+                        }
+                    }
+                    continue;
+                }
+                ring_paths.push(PrintPath::new(kind, width, l.clone(), true));
             }
         }
         walls_by_ring.push(ring_paths);
@@ -304,8 +443,12 @@ fn island_paths(
         }
     }
     let walls: Vec<PrintPath> = walls_by_ring.into_iter().rev().flatten().collect();
-    let fill_area = offset_island(island, distance + last_spacing / 2.0)?;
+    let mut fill_area = offset_island(island, distance + last_spacing / 2.0)?;
+    if wave.is_some() && !fill_area.is_empty() {
+        fill_area = islands_of(&subtract_all(&regions_of(&fill_area)?, &regions_of(covered)?)?);
+    }
     let (mut fills, ordered) = fill_paths(&fill_area, layer, z, h, s, raw, warnings)?;
+    let gap_from = fills.len();
     if let Some(g) = s.gap_fill {
         let s_solid = bead_spacing(crate::program::width_of(PathKind::Solid, layer, s), h);
         for (k, (d, spacing)) in rings.iter().enumerate() {
@@ -322,7 +465,24 @@ fn island_paths(
             fills.extend(gap_fill_paths(&inner, &opening, layer, h, s, g));
         }
     }
-    Ok(Some(Part { walls, fills, ordered }))
+    let mut waves = Vec::new();
+    if let (Some(plan), Some(wv)) = (wave, s.wave) {
+        // Gap fill does not go into the waves' area.
+        let mut k = 0usize;
+        fills.retain(|f| {
+            k += 1;
+            k <= gap_from || !f.points.iter().any(|p| in_covered(*p))
+        });
+        fills.extend(clipped);
+        for (index, front) in plan.fronts.iter().enumerate() {
+            for piece in front {
+                let mut path = PrintPath::new(PathKind::WaveOverhang, wv.line_width, piece.points.clone(), piece.closed);
+                path.front = Some((region, index as u32));
+                waves.push(path);
+            }
+        }
+    }
+    Ok(Some(Part { walls, fills, ordered, waves }))
 }
 
 /// Coverage spans of the raw outlines of a range of layers, intersected; `None` layers count as
@@ -1270,7 +1430,10 @@ fn order_parts(mut parts: Vec<Part>, layer: usize, cursor: &mut Option<P2>, last
             None => 0,
         };
         let part = parts.swap_remove(pick);
-        for mut wall in part.walls {
+        let waves = part.waves;
+        let walls_last = !waves.is_empty();
+        let mut place_walls = |walls: Vec<PrintPath>, cursor: &mut Option<P2>, out: &mut Vec<PrintPath>| {
+            for mut wall in walls {
             let key = ((layer as u64) << 32) ^ loop_index;
             loop_index += 1;
             wall.points = place_seam_at(&wall.points, seam, *last_seam, *cursor, key);
@@ -1279,6 +1442,13 @@ fn order_parts(mut parts: Vec<Part>, layer: usize, cursor: &mut Option<P2>, last
             }
             *cursor = wall.points.first().copied();
             out.push(wall);
+            }
+        };
+        let mut late_walls = Vec::new();
+        if walls_last {
+            late_walls = part.walls;
+        } else {
+            place_walls(part.walls, cursor, out);
         }
         let ordered = part.ordered;
         let mut fills = part.fills;
@@ -1313,6 +1483,11 @@ fn order_parts(mut parts: Vec<Part>, layer: usize, cursor: &mut Option<P2>, last
             *cursor = f.points.last().copied();
             out.push(f);
         }
+        for f in waves {
+            *cursor = if f.closed { f.points.first().copied() } else { f.points.last().copied() };
+            out.push(f);
+        }
+        place_walls(late_walls, cursor, out);
     }
     if layer_seam.is_some() {
         *last_seam = layer_seam;

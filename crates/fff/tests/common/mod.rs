@@ -76,6 +76,7 @@ pub fn params() -> PrintParams {
         overhang_speeds: Vec::new(),
         support: None,
         gap_fill_speed: None,
+        wave: None,
     }
 }
 

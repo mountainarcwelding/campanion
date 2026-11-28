@@ -18,6 +18,13 @@
 //!    only) down to, at most, the minimum speed. With a volumetric limit, each feature's speed is
 //!    capped so the melt rate stays at or below it.
 //! 5. At the end: one retraction, fan off, nozzle and bed targets 0 without waiting.
+//! 6. Wave overhang fronts (see [`crate::wave`]) print with the user's wave values: a fixed
+//!    volume per millimetre of path (times the flow multiplier), the wave speed (not slowed for
+//!    layer cooling, still capped by the melt-rate limit), the wave fan, and the wave travel
+//!    speed between fronts. Each run of fronts is wrapped in `WAVE_OVERHANG_START` /
+//!    `WAVE_OVERHANG_END` comments; when the wave nozzle temperature differs from the normal one
+//!    it is set without waiting at the start and set back at the end. Before each front piece a
+//!    `WAVE_FRONT region=R index=K` comment names its front, for the verifier.
 
 use std::collections::BTreeMap;
 
@@ -83,6 +90,28 @@ pub struct SupportSpeeds {
     pub interface: f64,
 }
 
+/// How wave overhang fronts print. Every value is the user's; there are no defaults.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaveParams {
+    /// Plastic per millimetre of front, cubic millimetres (independent of layer height).
+    pub flow_mm3_per_mm: f64,
+    /// Front speed, millimetres per second.
+    pub speed: f64,
+    /// Travel speed between fronts, millimetres per second.
+    pub travel_speed: f64,
+    /// Part fan while printing fronts, fraction of full speed.
+    pub fan: f64,
+    /// Nozzle target while printing fronts, °C (set without waiting).
+    pub nozzle_temp: f64,
+}
+
+/// Comment before each run of wave fronts.
+pub const WAVE_START: &str = "WAVE_OVERHANG_START";
+/// Comment after each run of wave fronts.
+pub const WAVE_END: &str = "WAVE_OVERHANG_END";
+/// Prefix of the comment naming each front piece: `WAVE_FRONT region=R index=K`.
+pub const WAVE_FRONT: &str = "WAVE_FRONT";
+
 /// Part fan as fractions of full speed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FanPlan {
@@ -132,6 +161,8 @@ pub struct PrintParams {
     pub support: Option<SupportSpeeds>,
     /// Gap fill speed, millimetres per second; required when the slice has gap fill.
     pub gap_fill_speed: Option<f64>,
+    /// Wave overhang values; required when the slice has wave fronts.
+    pub wave: Option<WaveParams>,
     /// Relative Z lift after the last extrusion, millimetres. When absent, `zhop` is used;
     /// if both are absent the nozzle is lifted to `approach_height` when that is higher.
     pub end_lift: Option<f64>,
@@ -159,11 +190,12 @@ pub fn feature_of(kind: PathKind) -> PrintFeature {
         PathKind::Support => PrintFeature::Support,
         PathKind::SupportInterface => PrintFeature::SupportInterface,
         PathKind::GapFill => PrintFeature::GapFill,
+        PathKind::WaveOverhang => PrintFeature::WaveOverhang,
     }
 }
 
 /// Every path kind.
-pub const ALL_KINDS: [PathKind; 13] = [
+pub const ALL_KINDS: [PathKind; 14] = [
     PathKind::ExternalPerimeter,
     PathKind::Perimeter,
     PathKind::Infill,
@@ -177,6 +209,7 @@ pub const ALL_KINDS: [PathKind; 13] = [
     PathKind::Support,
     PathKind::SupportInterface,
     PathKind::GapFill,
+    PathKind::WaveOverhang,
 ];
 
 /// Extrusion width of a kind on a layer.
@@ -192,6 +225,7 @@ pub fn width_of(kind: PathKind, layer: usize, s: &SliceSettings) -> f64 {
         PathKind::Top => s.widths.top,
         PathKind::Support | PathKind::SupportInterface => s.support.map_or(s.widths.solid, |sp| sp.line_width),
         PathKind::Skirt | PathKind::Brim => s.widths.first_layer,
+        PathKind::WaveOverhang => s.wave.map_or(s.widths.solid, |w| w.line_width),
     }
 }
 
@@ -222,6 +256,8 @@ fn speed_of(kind: PathKind, layer: usize, p: &PrintParams) -> f64 {
         PathKind::Support => p.support.map_or(p.speeds.solid, |sp| sp.support),
         PathKind::SupportInterface => p.support.map_or(p.speeds.solid, |sp| sp.interface),
         PathKind::GapFill => p.gap_fill_speed.unwrap_or(p.speeds.solid),
+        // Wave fronts need wave values; build_program refuses them otherwise.
+        PathKind::WaveOverhang => p.wave.map_or(p.speeds.solid, |w| w.speed),
     }
 }
 
@@ -236,8 +272,19 @@ pub fn overhang_cap(fraction: f64, table: &[OverhangSpeed]) -> Option<f64> {
     table.iter().find(|o| fraction <= o.overlap + 1e-9).map(|o| o.speed)
 }
 
-/// Filament per millimetre of a path of `kind`: bridges scale the bead by the bridge flow ratio.
+/// Whether a kind keeps its own speed when a layer is slowed for cooling.
+fn keeps_speed(kind: PathKind) -> bool {
+    is_bridge(kind) || kind == PathKind::WaveOverhang
+}
+
+/// Filament per millimetre of a path of `kind`: bridges scale the bead by the bridge flow ratio;
+/// wave fronts use the user's volume per millimetre.
 fn kind_per_mm(kind: PathKind, width: f64, height: f64, p: &PrintParams) -> f64 {
+    if kind == PathKind::WaveOverhang
+        && let Some(w) = p.wave
+    {
+        return w.flow_mm3_per_mm * p.flow_multiplier / filament_area(p.filament_diameter);
+    }
     let base = filament_per_mm(width, height, p);
     match (is_bridge(kind), p.bridge) {
         (true, Some(b)) => base * b.flow_ratio,
@@ -336,6 +383,19 @@ impl PrintParams {
         {
             bad.push(format!("gap fill speed must be positive (got {v})"));
         }
+        if let Some(w) = self.wave {
+            for (n, v) in [("wave flow", w.flow_mm3_per_mm), ("wave speed", w.speed), ("wave travel speed", w.travel_speed)] {
+                if !(v.is_finite() && v > 0.0) {
+                    bad.push(format!("{n} must be positive (got {v})"));
+                }
+            }
+            if !(w.fan.is_finite() && (0.0..=1.0).contains(&w.fan)) {
+                bad.push(format!("wave fan must be between 0 and 1 (got {})", w.fan));
+            }
+            if !(w.nozzle_temp.is_finite() && (0.0..=1000.0).contains(&w.nozzle_temp)) {
+                bad.push(format!("wave nozzle temp must be between 0 and 1000 °C (got {})", w.nozzle_temp));
+            }
+        }
         if !(self.retract_min_travel.is_finite() && self.retract_min_travel >= 0.0) {
             bad.push("retract min travel must be zero or more".into());
         }
@@ -368,6 +428,8 @@ struct Builder<'a> {
     feature: Option<PathKind>,
     /// The path printed last (points, closed) when nothing has moved since, for a wipe.
     last_path: Option<(Vec<P2>, bool)>,
+    /// XY travel speed in use (the wave travel speed between fronts).
+    travel_speed: f64,
 }
 
 fn pose(x: f64, y: f64, z: f64) -> Result<Pose> {
@@ -459,7 +521,7 @@ impl Builder<'_> {
         let travel_z = z.max(cur[2]) + hop;
         self.rapid([cur[0], cur[1], travel_z], p.speeds.z, false, true)?;
         for q in via.iter().chain(std::iter::once(&to)) {
-            self.rapid([q[0], q[1], travel_z], p.speeds.travel, true, false)?;
+            self.rapid([q[0], q[1], travel_z], self.travel_speed, true, false)?;
         }
         self.rapid([to[0], to[1], z], p.speeds.z, false, true)?;
         if retract {
@@ -563,6 +625,16 @@ impl Builder<'_> {
     }
 }
 
+/// Close a run of wave fronts: the end comment and the normal nozzle target when it changed.
+fn end_wave(b: &mut Builder<'_>, nozzle: f64) {
+    if let Some(wp) = b.p.wave
+        && wp.nozzle_temp != nozzle
+    {
+        b.event(Event::Heater { heater: Heater::Nozzle, celsius: nozzle, wait: false });
+    }
+    b.event(Event::Comment { text: WAVE_END.into() });
+}
+
 fn layer_time(paths: &[PrintPath], p: &PrintParams, speed: &dyn Fn(PathKind, f64) -> f64) -> f64 {
     let mut t = 0.0;
     let mut cur: Option<P2> = None;
@@ -595,7 +667,11 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
     if has(PathKind::GapFill) && p.gap_fill_speed.is_none() {
         return Err(invalid("the slice has gap fill: gap fill speed is required"));
     }
-    let mut b = Builder { p, blocks: Vec::new(), pos: [None; 3], feature: None, last_path: None };
+    if has(PathKind::WaveOverhang) && p.wave.is_none() {
+        return Err(invalid("the slice has wave overhangs: wave flow, speed, travel speed, fan and nozzle temperature are required"));
+    }
+    let mut b = Builder { p, blocks: Vec::new(), pos: [None; 3], feature: None, last_path: None, travel_speed: p.speeds.travel };
+    let mut in_wave = false;
     let t = p.temps;
     b.event(Event::Heater { heater: Heater::Bed, celsius: t.bed_first_layer, wait: false });
     b.event(Event::Heater { heater: Heater::Nozzle, celsius: t.nozzle_first_layer, wait: false });
@@ -635,16 +711,33 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
             }
         }
         for path in &layer.paths {
+            let is_wave = path.kind == PathKind::WaveOverhang;
+            if in_wave && !is_wave {
+                end_wave(&mut b, t.nozzle);
+                in_wave = false;
+            }
+            if is_wave && let Some(wp) = p.wave {
+                if in_wave {
+                    b.travel_speed = wp.travel_speed;
+                } else {
+                    b.event(Event::Comment { text: WAVE_START.into() });
+                    if wp.nozzle_temp != t.nozzle {
+                        b.event(Event::Heater { heater: Heater::Nozzle, celsius: wp.nozzle_temp, wait: false });
+                    }
+                    in_wave = true;
+                }
+            }
             let base = capped(path.kind, path.width);
-            // Bridges keep their own speed: slowing them for cooling would let them sag.
-            let mut feed = if is_bridge(path.kind) { base } else { base * slow };
+            // Bridges and wave fronts keep their own speed: slowing them for cooling would let them sag.
+            let mut feed = if keeps_speed(path.kind) { base } else { base * slow };
             if let Some(c) = p.cooling
-                && !is_bridge(path.kind)
+                && !keeps_speed(path.kind)
             {
                 feed = feed.max(c.min_speed.min(base));
             }
-            let want_fan = match (is_bridge(path.kind), p.bridge) {
-                (true, Some(bp)) => bp.fan,
+            let want_fan = match (is_bridge(path.kind), p.bridge, is_wave, p.wave) {
+                (true, Some(bp), _, _) => bp.fan,
+                (_, _, true, Some(wp)) => wp.fan,
                 _ => level,
             };
             if fan_level != Some(want_fan) {
@@ -652,7 +745,19 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
                 b.fan_before(path, layer.z, &layer.comb, want_fan)?;
                 fan_level = Some(want_fan);
             }
+            if let Some((region, index)) = path.front {
+                // Travel first so the comment sits right before the front's first extrusion.
+                if let Some(first) = path.points.first().copied() {
+                    b.travel(first, layer.z, &layer.comb)?;
+                }
+                b.event(Event::Comment { text: format!("{WAVE_FRONT} region={region} index={index}") });
+            }
             b.path(path, layer.z, h, feed, &layer.comb)?;
+            b.travel_speed = p.speeds.travel;
+        }
+        if in_wave {
+            end_wave(&mut b, t.nozzle);
+            in_wave = false;
         }
     }
     let last = b.tip().map_err(|_| invalid("nothing to print: the slice has no paths"))?;
