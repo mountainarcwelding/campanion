@@ -51,6 +51,8 @@ struct HeadDraft {
     post: String,
     materials: Vec<MaterialDraft>,
     changer: Option<campanion_cli::HeadChanger>,
+    /// Kept as loaded; not edited in the GUI yet.
+    tool_change: Option<campanion_cli::HeadToolChange>,
 }
 
 #[derive(Clone)]
@@ -547,7 +549,7 @@ fn parse_work_area(draft: &ProfileDraft) -> Result<Option<WorkArea>, String> {
 
 impl HeadDraft {
     fn blank(id: String, process: &str) -> Self {
-        Self { id, name: String::new(), process: process.to_string(), post: String::new(), materials: Vec::new(), changer: None }
+        Self { id, name: String::new(), process: process.to_string(), post: String::new(), materials: Vec::new(), changer: None, tool_change: None }
     }
 
     fn from_head(head: &MachineHead) -> Self {
@@ -558,6 +560,7 @@ impl HeadDraft {
             post: head.post.clone().unwrap_or_default(),
             materials: head.materials.iter().map(MaterialDraft::from_entry).collect(),
             changer: head.changer.clone(),
+            tool_change: head.tool_change.clone(),
         }
     }
 
@@ -580,6 +583,7 @@ impl HeadDraft {
             max_power: None,
             materials: materials?,
             changer: self.changer.clone(),
+            tool_change: self.tool_change.clone(),
         })
     }
 }
@@ -881,6 +885,7 @@ pub fn screenshot_example(name: &str) -> MachineFile {
                 post_delay: None,
             }],
             changer: None,
+            tool_change: None,
         }],
     }
 }
@@ -926,6 +931,7 @@ pub fn first_user_laser_profile() -> MachineFile {
                 post_delay: None,
             }],
             changer: None,
+            tool_change: None,
         }],
     }
 }

@@ -708,11 +708,19 @@ pub struct JobTool {
     assembly: Option<ToolAssembly>,
     /// Wire diameter in millimetres when the tool is a wire. `None` for other tools.
     wire: Option<f64>,
+    /// Operator's approximate tool length, millimetres, for a tool-length probe. Never defaulted.
+    approx_length: Option<f64>,
 }
 
 impl JobTool {
     pub fn id(&self) -> u32 {
         self.id
+    }
+
+    /// Operator's approximate tool length in millimetres, when entered. A probe tool change
+    /// starts its probe this far (plus the setter clearance) above the setter.
+    pub fn approx_length(&self) -> Option<f64> {
+        self.approx_length
     }
 
     /// Diameter or kerf, in millimetres, as `campanion-path` stores it.
@@ -2554,14 +2562,19 @@ fn parse_tools(value: &Value, scale: f64) -> Result<Vec<JobTool>, JobFileError> 
 
 fn parse_tool_value(value: &Value, scale: f64) -> Result<JobTool, JobFileError> {
     let map = object(value, "tool").map_err(from_cli)?;
-    check_keys(map, &["id", "name", "diameter", "kerf", "wire", "shape", "speed", "assembly", "cutter_sense", "upcut_length"], "tool")
-        .map_err(from_cli)?;
+    check_keys(
+        map,
+        &["id", "name", "diameter", "kerf", "wire", "shape", "speed", "assembly", "cutter_sense", "upcut_length", "approx_length"],
+        "tool",
+    )
+    .map_err(from_cli)?;
     let mut scaled = map.clone();
     scaled.remove("shape");
     scaled.remove("speed");
     scaled.remove("assembly");
     scaled.remove("cutter_sense");
     scaled.remove("upcut_length");
+    scaled.remove("approx_length");
     scale_key(&mut scaled, "diameter", scale)?;
     scale_key(&mut scaled, "kerf", scale)?;
     scale_key(&mut scaled, "wire", scale)?;
@@ -2598,7 +2611,11 @@ fn parse_tool_value(value: &Value, scale: f64) -> Result<JobTool, JobFileError> 
     let ir =
         if optional(map, "shape").is_some() { ir.with_shape(ir_shape(shape)).map_err(|err| JobFileError::invalid(err.to_string()))? } else { ir };
     let wire = optional(map, "wire").map(|value| as_f64(value, "wire").map_err(from_cli)).transpose()?.map(|value| value * scale);
-    Ok(JobTool { id: parsed.ir().id(), path_tool, ir, shape, speed, assembly, wire })
+    let approx_length = match optional(map, "approx_length") {
+        Some(value) => Some(positive_length(value, scale, "approx_length")?),
+        None => None,
+    };
+    Ok(JobTool { id: parsed.ir().id(), path_tool, ir, shape, speed, assembly, wire, approx_length })
 }
 
 /// Resolve one physical cutter per tool ID before planning or writing any output.

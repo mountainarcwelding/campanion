@@ -1,7 +1,7 @@
 {
   "id": "mach4",
   "name": "Mach4",
-  "description": "Metric three-axis Mach4 mill/router. Explicit incremental IJK, arcs and helices in all planes. Decimal P dwell seconds; integer P milliseconds. No rotary axes or automatic tool-length compensation.",
+  "description": "Metric three-axis Mach4 mill/router. Explicit incremental IJK, arcs and helices in all planes. Decimal P dwell seconds; integer P milliseconds. No rotary axes. Tool change: G53 G0 Z0 (or the machine profile retract_z), T M6, then G43 H with the length from the tool table; spindle and coolant off around the change.",
   "units": "mm",
   "line_numbers": {
     "enabled": false,
@@ -94,6 +94,17 @@
   "tool_change": [
     "T{tool} M6"
   ],
+  "tool_change_sequence": {
+    "retract": [
+      "G53 G0 Z{retract_z}"
+    ],
+    "length": [
+      "G43 H{tool}"
+    ],
+    "references": [
+      "https://support.machmotion.com/books/software/page/mach4-g-code-and-m-code-reference (G53, G43 H, G31 probe)"
+    ]
+  },
   "coolant": {
     "flood": [
       "M8"

@@ -441,8 +441,8 @@ fn mach3_header_is_unnumbered_and_ends_with_m30() {
     for code in ["G21", "G90", "G17", "G40", "G49", "G80"] {
         assert!(text.lines().any(|line| line == code), "{code} missing in {text}");
     }
-    assert!(text.contains("T7 M6"), "{text}");
-    assert!(!text.contains("G43"), "{text}");
+    // Safe tool change: machine-home retract, change, then the length offset for that tool.
+    assert!(text.contains("G53 G0 Z0\nT7 M6\nG43 H7\n"), "{text}");
     assert!(text.contains("G4 P0.5"), "{text}");
     assert!(text.lines().any(|line| line == "M3"), "{text}");
     assert!(!text.contains('%'), "{text}");

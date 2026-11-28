@@ -72,9 +72,9 @@ pub use jobfile::{
     hash_bytes, load, parse, source_path,
 };
 pub use profiles::{
-    BedSize, ChangerTool, FORMAT_TAG_V1, HeadChanger, HeadOffset, JobMachineRef, JobType, MachineFile, MachineHead, MachineKind, MaterialEntry,
-    PROCESS_IDS, PowerUnit, PowerValue, ProfileStore, WorkArea, effective_post, job_type_for, kind_from_process, load_job_ref, load_path,
-    parse_profile, profile_to_json, selected_head, valid_profile_id, with_store,
+    BedSize, ChangerTool, FORMAT_TAG_V1, HeadChanger, HeadOffset, HeadToolChange, JobMachineRef, JobType, MachineFile, MachineHead, MachineKind,
+    MaterialEntry, PROCESS_IDS, PowerUnit, PowerValue, ProfileStore, ToolLengthMode, ToolSetter, WorkArea, effective_post, job_type_for,
+    kind_from_process, load_job_ref, load_path, parse_profile, profile_to_json, selected_head, valid_profile_id, with_store,
 };
 
 const HELP: &str = "\

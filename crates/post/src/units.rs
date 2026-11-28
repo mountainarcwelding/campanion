@@ -26,7 +26,7 @@ fn check(text: &str, post: &PostDef, written: bool) -> Result<()> {
             return Err(invalid("g-code exceeds line limits"));
         }
         let stripped = strip_comments(line);
-        if stripped.trim() == "%" {
+        if stripped.trim() == "%" || post.is_probe_expression_line(post.without_line_number(&stripped)) {
             continue;
         }
         let words = tokenize(&stripped)?;

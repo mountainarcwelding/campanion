@@ -108,7 +108,7 @@ Each gantry head has a unique `id` and a `process` of `milling`, `routing`, `tur
 `plasma`, `waterjet`, `oxyfuel`, `wire_edm`, `sla`, or `fdm`. `kind` defaults to a value
 derived from `process` when omitted (`laser`, `plasma`, `spindle` for milling/routing,
 `extruder` for FDM, otherwise the process id). `name`, `post`, `offset`, `safe_z`,
-`max_power`, `materials`, and `changer` may be omitted. A head post, when set, overrides the
+`max_power`, `materials`, `changer`, and `tool_change` may be omitted. A head post, when set, overrides the
 machine-level post. `offset` is all three of `x`, `y`, and `z` together; there is no implied
 zero for a missing axis. `safe_z` and `max_power` are stored only when entered.
 
@@ -118,6 +118,71 @@ all three of `x`, `y`, and `z` together when present. `sequence` is an optional 
 id from the user's machine definition; CAMpanion does not invent change codes. An empty tool
 list is refused. The changer is stored and round-tripped; tool changes from it are not posted
 yet.
+
+### Tool change (`tool_change`)
+
+`tool_change` sets how a mill or router head changes tools on a post with a safe tool-change
+sequence (`linuxcnc`, `linuxcnc_router`, `mach3`, `mach4`). Every number in it is entered by
+you; nothing is defaulted, and a missing probe value is refused.
+
+```json
+"tool_change": {
+  "length": "probe",
+  "retract_z": -2,
+  "spin_up_dwell": 1.5,
+  "probe": { "x": -10, "y": -20, "setter_z": -150, "clearance": 10, "overtravel": 15, "feed": 100 }
+}
+```
+
+- `length` (required) is `controller` or `probe`.
+  - `controller`: the controller's M6 macro (or the operator) measures the tool and stores its
+    length in the tool table. CAMpanion writes `G43 H{tool}` after the change to apply it.
+  - `probe`: CAMpanion writes a tool-setter probe cycle after the change, stores the measured
+    length in the tool table, then writes `G43 H{tool}`. This needs `probe` and an
+    `approx_length` on every job tool (see the job file docs). Only the LinuxCNC posts have a
+    probe cycle; on a post without one, `probe` is refused, so use `controller` there.
+- `retract_z` (optional) is the machine-coordinate Z for the retract before the change, written
+  as `G53 G0 Z{retract_z}`. **Convention:** when omitted, CAMpanion writes `G53 G0 Z0`, the top
+  of Z travel on a machine whose Z home is at the top (machine Z0 at the top and negative Z
+  downward, as on most LinuxCNC and Mach mills and routers). If your machine homes Z
+  elsewhere, or Z0 is not a safe height, set `retract_z`. It is a length in profile units.
+- `spin_up_dwell` (optional) is seconds to wait after the spindle restarts following a change.
+  Omitted, no dwell is written.
+- `probe` (required with `length` `probe`, refused with `controller`): `x`, `y` are the setter
+  position in machine coordinates. `setter_z` is the machine Z of a tool whose gauge line
+  (zero length) touches the setter. `clearance` is how far above the expected trip point the
+  probe move starts. `overtravel` is how far past the expected trip point the probe may go
+  before the move fails. `feed` is the probe feed. All six are required; lengths and feed are
+  in profile units (feed per minute). `clearance`, `overtravel` and `feed` must be greater
+  than zero.
+
+The LinuxCNC probe cycle, for each change:
+
+```
+G53 G0 Z{retract_z}            (retract)
+T{tool} M6
+G49                             (cancel length offset)
+G53 G0 X{x} Y{y}
+G53 G0 Z{setter_z + approx_length + clearance}
+G38.2 Z[#5422-{clearance + overtravel}] F{feed}
+G10 L1 P{tool} Z[#5063+#5023-#5422-[{setter_z}]]
+G53 G0 Z{retract_z}
+G43 H{tool}
+```
+
+`G38.2` alarms if the probe does not trip within the travel. `#5063` is the probed Z,
+`#5023` and `#5422` are the current machine and work Z, so the stored length is the machine Z
+at the trip point minus `setter_z`. References: LinuxCNC G-code (G38.2, G10 L1, G43, G53) and
+parameters (#5061-#5069, #5021-#5029, #5420-#5428) documentation. The start height is refused
+when it would be above the retract height.
+
+After the change and `G43`, the first move is a rapid in X and Y at the retract height, then a
+separate move down in Z. The spindle and coolant are turned off before the retract and back on
+(with the same speed) after `G43`. Without a machine profile, a safe post uses `controller`
+length and `G53 G0 Z0`.
+
+This output has not been proven on a machine. Dry-run the first program with the spindle off
+and a hand on feed hold.
 
 A material entry must have a `name`. Optional fields are `kerf`, `diameter`, `wire`, `depth`,
 `step_down`, `cut_feed`, `plunge_feed`, `power`, `passes`, `pierce_delay`, and `post_delay`.

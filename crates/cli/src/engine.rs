@@ -215,7 +215,8 @@ fn post_job_inner(job: &JobFile, document: &Document, post_spec: &str, refuse_of
     }
     let post_def = post::load_spec(Path::new(post_spec))?;
     run::require_spindle_speeds(job, &post_def)?;
-    let text = post::render(document.program(), &post_def, job.tolerance().chord())?;
+    let change = crate::profiles::tool_change_setup(job)?;
+    let text = post::render_with(document.program(), &post_def, job.tolerance().chord(), &change)?;
     let mut warnings = Vec::new();
     if text.contains("power was not set") {
         warnings.push("process power was not set; writing S0 (beam off)".to_string());

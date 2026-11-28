@@ -128,13 +128,19 @@ fn m3_speeds(nc: &str) -> Result<Vec<u32>, String> {
     Ok(speeds)
 }
 
+/// A G0..G3 block in the part frame. A `G53` retract is a machine-coordinate move and is not one.
+fn is_part_motion(code: &str) -> bool {
+    let words: Vec<&str> = code.split_whitespace().collect();
+    !words.contains(&"G53") && words.iter().any(|word| matches!(*word, "G0" | "G1" | "G2" | "G3"))
+}
+
 fn first_motion_after<'a>(nc: &'a str, marker: &str) -> Result<&'a str, String> {
     let Some(at) = nc.find(marker) else {
         return Err(format!("missing {marker}"));
     };
     for line in nc[at..].lines().skip(1) {
         let code = strip_comments(line);
-        if code.split_whitespace().any(|word| matches!(word, "G0" | "G1" | "G2" | "G3")) {
+        if is_part_motion(&code) {
             return Ok(&nc[at..]);
         }
     }
@@ -151,7 +157,7 @@ fn change_before_motion(nc: &str, marker: &str, tool: u32) -> Result<(), String>
         if words.contains(&"M6") && words.contains(&want.as_str()) {
             saw_change = true;
         }
-        if words.iter().any(|word| matches!(*word, "G0" | "G1" | "G2" | "G3")) {
+        if is_part_motion(&code) {
             if saw_change {
                 return Ok(());
             }
@@ -281,6 +287,139 @@ fn missing_speed_is_allowed_when_the_template_has_no_speed() -> Result<(), Strin
     let changes = tool_change_ids(&nc);
     if changes != [2, 1] {
         return Err(format!("tool changes {changes:?}, expected [2, 1]\n{nc}"));
+    }
+    Ok(())
+}
+
+/// A user mill profile with a `tool_change` block, written next to the job.
+fn write_mill_profile(dir: &Path, tool_change: &str) -> Result<String, String> {
+    let profile = format!(
+        r#"{{"format":"campanion-machine/2","name":"Test mill","units":"mm","type":"gantry","heads":[{{"id":"spindle","process":"milling","tool_change":{tool_change}}}]}}"#
+    );
+    let path = dir.join("mill.json");
+    std::fs::write(&path, profile).map_err(|err| err.to_string())?;
+    path_arg(&path)
+}
+
+fn job_with_machine(hash: &str, tools: &str, profile: &str) -> String {
+    let base = job_json(hash, tools, &format!("[{SLOT_OP},{OUTLINE_OP}]"));
+    let mut value: serde_json::Value = serde_json::from_str(&base).unwrap_or_default();
+    value["machine"] = serde_json::json!({ "path": profile });
+    value.to_string()
+}
+
+fn audit_ok(dir: &Path, nc_name: &str, post: &str) -> Result<(), String> {
+    let output = campanion(dir, &["audit", nc_name, "--post", post])?;
+    if output.status.code() != Some(0) {
+        return Err(format!("audit {post}: {}", text(&output.stderr)?));
+    }
+    Ok(())
+}
+
+#[test]
+fn multi_tool_job_writes_g53_g43_and_split_rapids_on_every_safe_post() -> Result<(), String> {
+    let dir = temp_dir("campanion-tool-change-safe")?;
+    let hash = write_part(&dir)?;
+    let job = two_tool_job(&hash);
+    for post in ["linuxcnc", "linuxcnc_router", "mach3", "mach4"] {
+        let name = format!("safe-{post}.nc");
+        let nc = run_posted(&dir, &job, &name, post)?;
+        audit_ok(&dir, &name, post)?;
+        let lines: Vec<String> = nc
+            .lines()
+            .map(strip_comments)
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+                let words: Vec<&str> =
+                    line.split_whitespace().filter(|word| !(word.starts_with('N') && word[1..].chars().all(|c| c.is_ascii_digit()))).collect();
+                words.join(" ")
+            })
+            .collect();
+        let changes: Vec<usize> = lines.iter().enumerate().filter(|(_, line)| line.ends_with("M6")).map(|(index, _)| index).collect();
+        if changes.len() != 2 {
+            return Err(format!("{post}: expected 2 tool changes\n{nc}"));
+        }
+        for at in changes {
+            let get = |offset: isize| lines.get(at.wrapping_add_signed(offset)).cloned().unwrap_or_default();
+            let tool = get(0).split_whitespace().next().unwrap_or_default().trim_start_matches('T').to_string();
+            if !get(-1).starts_with("G53 G0 Z0") {
+                return Err(format!("{post}: no G53 retract before {}\n{nc}", get(0)));
+            }
+            if get(1) != format!("G43 H{tool}") {
+                return Err(format!("{post}: no G43 H{tool} after {}\n{nc}", get(0)));
+            }
+            if !get(2).starts_with("G0 X") || get(2).contains('Z') || !get(3).contains('Z') {
+                return Err(format!("{post}: X Y then Z expected after the change: `{}` then `{}`\n{nc}", get(2), get(3)));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn machine_profile_retract_override_and_probe_cycle_reach_the_post() -> Result<(), String> {
+    let dir = temp_dir("campanion-tool-change-profile")?;
+    let hash = write_part(&dir)?;
+    let profile = write_mill_profile(
+        &dir,
+        r#"{"length":"probe","retract_z":-2,"probe":{"x":-10,"y":-20,"setter_z":-150,"clearance":10,"overtravel":15,"feed":100}}"#,
+    )?;
+    let tools = r#"[{"id":1,"diameter":6.0,"speed":12000,"approx_length":50},{"id":2,"diameter":3.0,"speed":8000,"approx_length":40}]"#;
+    let nc = run_posted(&dir, &job_with_machine(&hash, tools, &profile), "probe.nc", "linuxcnc")?;
+    audit_ok(&dir, "probe.nc", "linuxcnc")?;
+    for needle in [
+        "G53 G0 Z-2.0000\nN",
+        "G53 G0 X-10.0000 Y-20.0000",
+        "G53 G0 Z-100.0000",
+        "G53 G0 Z-90.0000",
+        "G38.2 Z[#5422-25.0000] F100.0000",
+        "G10 L1 P2 Z[#5063+#5023-#5422-[-150.0000]]",
+        "G10 L1 P1 Z[#5063+#5023-#5422-[-150.0000]]",
+    ] {
+        if !nc.contains(needle) {
+            return Err(format!("missing `{needle}`\n{nc}"));
+        }
+    }
+    if nc.contains("G53 G0 Z0") {
+        return Err(format!("override still wrote machine Z0\n{nc}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn probe_profile_refuses_a_tool_without_approx_length() -> Result<(), String> {
+    let dir = temp_dir("campanion-tool-change-no-approx")?;
+    let hash = write_part(&dir)?;
+    let profile =
+        write_mill_profile(&dir, r#"{"length":"probe","probe":{"x":-10,"y":-20,"setter_z":-150,"clearance":10,"overtravel":15,"feed":100}}"#)?;
+    let tools = r#"[{"id":1,"diameter":6.0,"speed":12000,"approx_length":50},{"id":2,"diameter":3.0,"speed":8000}]"#;
+    std::fs::write(dir.join("job.json"), job_with_machine(&hash, tools, &profile)).map_err(|err| err.to_string())?;
+    let out = dir.join("out.nc");
+    let _ = std::fs::remove_file(&out);
+    let out_arg = path_arg(&out)?;
+    let output = campanion(&dir, &["run", "job.json", "-o", &out_arg, "--post", "linuxcnc"])?;
+    let stderr = text(&output.stderr)?;
+    if output.status.code() == Some(0) || !stderr.contains("tool 2 has no approx_length") {
+        return Err(format!("exit {:?} stderr {stderr}", output.status.code()));
+    }
+    if out.exists() {
+        return Err("a refused job wrote G-code".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn probe_profile_missing_a_probe_value_is_refused() -> Result<(), String> {
+    let dir = temp_dir("campanion-tool-change-no-feed")?;
+    let hash = write_part(&dir)?;
+    let profile = write_mill_profile(&dir, r#"{"length":"probe","probe":{"x":-10,"y":-20,"setter_z":-150,"clearance":10,"overtravel":15}}"#)?;
+    let tools = r#"[{"id":1,"diameter":6.0,"speed":12000,"approx_length":50},{"id":2,"diameter":3.0,"speed":8000,"approx_length":40}]"#;
+    std::fs::write(dir.join("job.json"), job_with_machine(&hash, tools, &profile)).map_err(|err| err.to_string())?;
+    let out_arg = path_arg(&dir.join("out.nc"))?;
+    let output = campanion(&dir, &["run", "job.json", "-o", &out_arg, "--post", "linuxcnc"])?;
+    let stderr = text(&output.stderr)?;
+    if output.status.code() == Some(0) || !stderr.contains("probe.feed is required") {
+        return Err(format!("exit {:?} stderr {stderr}", output.status.code()));
     }
     Ok(())
 }

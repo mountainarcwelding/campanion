@@ -1,7 +1,7 @@
 {
   "id": "mach3",
   "name": "Mach3",
-  "description": "Millimetre dialect for Mach3. Absolute moves, cutter compensation and tool length cancelled, incremental IJK arcs and helices, dwell P in seconds, no line numbers. A axis with degrees-per-minute feed when the angle changes.",
+  "description": "Millimetre dialect for Mach3. Absolute moves, cutter compensation and tool length cancelled, incremental IJK arcs and helices, dwell P in seconds, no line numbers. A axis with degrees-per-minute feed when the angle changes. Tool change: G53 G0 Z0 (or the machine profile retract_z), T M6, then G43 H with the length from the tool table; spindle and coolant off around the change.",
   "units": "mm",
   "line_numbers": { "enabled": false, "start": 10, "step": 10, "prefix": "N" },
   "decimals": { "linear": 4, "feed": 3, "dwell": 3 },
@@ -29,6 +29,13 @@
     "other": { "on": ["M3 S{speed}"], "off": ["M5"] }
   },
   "tool_change": ["T{tool} M6"],
+  "tool_change_sequence": {
+    "retract": ["G53 G0 Z{retract_z}"],
+    "length": ["G43 H{tool}"],
+    "references": [
+      "Mach3 Mill G-code reference: G53 machine-coordinate move, G43 H tool length offset, M6 tool change macro"
+    ]
+  },
   "cutter_comp": { "left": ["G41"], "right": ["G42"], "off": ["G40"] },
   "coolant": { "flood": ["M8"], "mist": ["M7"], "off": ["M9"] },
   "comments": { "style": "paren" },

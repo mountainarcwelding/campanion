@@ -295,6 +295,12 @@ cutter and a 12 mm upcut length at the tip.
 `speed` is optional. It is a spindle speed in rpm: positive, finite, and at most 100000. It is not
 scaled by `units`. Omitted, the tool has no speed. An operation may set `speed` too; see below.
 
+`approx_length` is optional: the operator's approximate tool length (gauge line to tip), a
+positive length in `units`. It is only used when the selected machine head has
+`tool_change.length` `probe`: the probe cycle starts that far above the setter plus the
+profile's clearance, and the probe measures the exact length. With probe mode, a tool without
+`approx_length` is refused. It is never defaulted. See [Tool changes](#tool-changes).
+
 `shape` is optional and only meaningful on a diameter tool. `"flat"` is the default. `"ball"` is a
 ball nose whose sphere radius is half the diameter. `{"bull": corner_radius}` is a bull nose;
 `corner_radius` is a length in `units`, greater than 0 and strictly less than the tool radius.
@@ -425,6 +431,18 @@ kind does this: profile, pocket, face, drill, chamfer, engrave, surface, rough, 
 wrap, rotary finish, and indexed or tilted work. A post that has a `tool_change` template
 emits it (`T{tool} M6` on mach3, linuxcnc and haas; haas also writes `G43 H{tool}`). Lathe
 jobs already write a tool change when the tool id changes; that path is unchanged.
+
+`linuxcnc`, `linuxcnc_router`, `mach3` and `mach4` write a safe tool change. Before the change,
+cutter compensation, the spindle and coolant are turned off and Z retracts in machine
+coordinates (`G53 G0 Z0` by default: the top of Z on a machine homed at the top; the machine
+profile's `tool_change.retract_z` overrides it). After `T{tool} M6` comes `G43 H{tool}`, the
+spindle and coolant come back on (with the profile's `spin_up_dwell` when set), and the first
+move is a rapid in X and Y at the retract height, then a separate move in Z. A feed move right
+after a change is refused. With a machine profile whose head sets `tool_change.length` `probe`,
+the LinuxCNC posts also write a tool-setter probe cycle before `G43`. See
+[the machine profile docs](machine-profile.md#tool-change-tool_change). Other posts keep
+their earlier tool-change output and refuse a machine profile `tool_change` block. Not proven on
+a machine.
 
 ### Spindle speed
 

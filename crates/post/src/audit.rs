@@ -373,11 +373,40 @@ impl<'a> Parser<'a> {
             }
             return Ok(());
         }
+        if self.post.is_probe_expression_line(self.post.without_line_number(trimmed)) {
+            // Controller expressions from this post's tool-length probe template. The probe
+            // leaves the part position unknown until the next full rapid.
+            self.take_probe_line(line_no, trimmed)?;
+            return Ok(());
+        }
         let mut words = lex(trimmed, line_no, self.post)?;
         if self.post.line_numbers.enabled {
             self.take_sequence(line_no, &mut words)?;
         }
         self.interpret(line_no, &words)
+    }
+
+    /// A tool-length probe expression line. Its line number is checked, probing and tool-table
+    /// writes are refused while cutter compensation is on, and the modal feed is cleared because
+    /// the probe block sets its own `F`.
+    fn take_probe_line(&mut self, line_no: usize, trimmed: &str) -> Result<()> {
+        if self.post.line_numbers.enabled {
+            let body = self.post.without_line_number(trimmed);
+            let head = trimmed.get(..trimmed.len().saturating_sub(body.len())).unwrap_or("");
+            let mut words = lex(head.trim(), line_no, self.post)?;
+            self.take_sequence(line_no, &mut words)?;
+            if !words.is_empty() {
+                return Err(fail(line_no, "unexpected words before the probe expression"));
+            }
+        }
+        if self.cutter_comp != CutterComp::Off {
+            return Err(fail(line_no, "tool-length probe while cutter compensation is on"));
+        }
+        if self.feed_mode != FeedMode::PerMinute {
+            return Err(fail(line_no, "tool-length probe needs units-per-minute feed"));
+        }
+        self.feed = None;
+        Ok(())
     }
 
     fn take_sequence(&mut self, line_no: usize, words: &mut Vec<Word>) -> Result<()> {

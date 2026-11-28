@@ -55,14 +55,15 @@ fn startup_tool_change_process_and_shutdown() {
         ClBlock::Event(Event::ProcessOn { process: ProcessKind::Spindle, params: ProcessParams::new().speed(Some(12000.0)).expect("speed") }),
         ClBlock::Event(Event::Coolant { mode: CoolantMode::Flood }),
         ClBlock::Event(Event::Coolant { mode: CoolantMode::Mist }),
+        // The first move after a change is a rapid: X Y at the retract height, then Z.
+        rapid([0.0, 0.0, 5.0]),
         ClBlock::Motion(ClMotion::Linear { to: pose([10.0, 0.0, 5.0]), feed: 100.0, role: MoveRole::Cut, power: None }),
         // Intentionally leave the spindle and coolant on: program shutdown must stop both.
     ]);
     let text = roundtrip(&p);
     assert!(text.starts_with("(mach4-test)\nG21\nG90\nG91.1\nG94\nG17\nG40\nG49\nG80\n"), "{text}");
-    assert!(text.contains("T7 M6\nM3 S12000\nM8\nM7\n"), "{text}");
+    assert!(text.contains("G53 G0 Z0\nT7 M6\nG43 H7\nM3 S12000\nM8\nM7\nG0 X0 Y0\nX0 Y0 Z5\n"), "{text}");
     assert!(text.ends_with("M5\nM9\nM30\n"), "{text}");
-    assert!(!text.contains("G43") && !text.contains("G53"), "{text}");
     assert!(!text.lines().any(|l| l.starts_with('N') || l.starts_with('O')), "{text}");
 }
 

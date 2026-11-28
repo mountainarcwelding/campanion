@@ -164,6 +164,41 @@ pub struct MachineHead {
     /// Nested changer on this head, when entered. Child tools carry user-supplied offsets
     /// and an optional change-sequence id. No change codes are invented.
     pub changer: Option<HeadChanger>,
+    /// Safe tool-change values for this head, when entered. Omitted: the controller measures
+    /// length and the retract is machine Z0.
+    pub tool_change: Option<HeadToolChange>,
+}
+
+/// How a head changes tools. Every number is user-entered; nothing is defaulted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeadToolChange {
+    /// Machine Z (G53) for the retract before and after a change, millimetres. `None` writes
+    /// machine Z0, the top of travel on a controller whose Z homes at the top.
+    pub retract_z: Option<f64>,
+    /// `controller` or `probe`.
+    pub length: ToolLengthMode,
+    /// Dwell after the spindle starts following a change, seconds.
+    pub spin_up_dwell: Option<f64>,
+}
+
+/// Tool-length measurement on a head.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ToolLengthMode {
+    /// The controller's M6 handling (macro, remap, or manual touch-off) owns the tool table.
+    Controller,
+    /// CAMpanion writes the post's probe cycle at this setter.
+    Probe(ToolSetter),
+}
+
+/// A fixed tool setter in machine coordinates. Lengths in millimetres, feed in millimetres per minute.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ToolSetter {
+    pub x: f64,
+    pub y: f64,
+    pub setter_z: f64,
+    pub clearance: f64,
+    pub overtravel: f64,
+    pub feed: f64,
 }
 
 /// A nested tool changer on a gantry head.
@@ -751,6 +786,9 @@ fn head_to_json(head: &MachineHead, scale: f64) -> Value {
     if let Some(changer) = &head.changer {
         map.insert("changer".to_string(), changer_to_json(changer, scale));
     }
+    if let Some(change) = &head.tool_change {
+        map.insert("tool_change".to_string(), tool_change_to_json(change, scale));
+    }
     Value::Object(map)
 }
 
@@ -853,7 +891,7 @@ fn parse_head(value: &Value, scale: f64, index: usize, v1: bool) -> Result<Machi
     let allowed = if v1 {
         ["id", "name", "process", "post", "materials"].as_slice()
     } else {
-        ["id", "name", "kind", "process", "post", "offset", "safe_z", "max_power", "materials", "changer"].as_slice()
+        ["id", "name", "kind", "process", "post", "offset", "safe_z", "max_power", "materials", "changer", "tool_change"].as_slice()
     };
     check_keys(map, allowed, &what).map_err(|err| err.to_string())?;
     let id = as_str(require(map, "id")?, &format!("{what}.id")).map_err(|err| err.to_string())?.to_string();
@@ -901,7 +939,114 @@ fn parse_head(value: &Value, scale: f64, index: usize, v1: bool) -> Result<Machi
         Some(value) => Some(parse_changer(value, scale, &format!("{what}.changer"))?),
         None => None,
     };
-    Ok(MachineHead { id, name, kind, process, post, offset, safe_z, max_power, materials, changer })
+    let tool_change = match optional(map, "tool_change") {
+        Some(value) => Some(parse_tool_change(value, scale, &format!("{what}.tool_change"))?),
+        None => None,
+    };
+    Ok(MachineHead { id, name, kind, process, post, offset, safe_z, max_power, materials, changer, tool_change })
+}
+
+/// `{ "length": "controller" | "probe", "retract_z"?, "spin_up_dwell"?, "probe"? }`.
+///
+/// `length` is required. `probe` is required with `length: "probe"` and refused otherwise; all six
+/// of its values are required. Lengths are in profile units; `probe.feed` is profile units per
+/// minute. `spin_up_dwell` is seconds.
+fn parse_tool_change(value: &Value, scale: f64, what: &str) -> Result<HeadToolChange, String> {
+    let map = object(value, what).map_err(|err| err.to_string())?;
+    check_keys(map, &["length", "retract_z", "spin_up_dwell", "probe"], what).map_err(|err| err.to_string())?;
+    let retract_z = optional_length(map, "retract_z", scale).map_err(|err| format!("{what}: {err}"))?;
+    let spin_up_dwell = optional_plain(map, "spin_up_dwell").map_err(|err| format!("{what}: {err}"))?;
+    if let Some(dwell) = spin_up_dwell
+        && dwell <= 0.0
+    {
+        return Err(format!("{what}.spin_up_dwell must be greater than zero"));
+    }
+    let mode = as_str(require(map, "length").map_err(|err| format!("{what}: {err}"))?, &format!("{what}.length")).map_err(|err| err.to_string())?;
+    let length = match mode {
+        "controller" => {
+            if optional(map, "probe").is_some() {
+                return Err(format!("{what}.probe is only valid with length `probe`"));
+            }
+            ToolLengthMode::Controller
+        }
+        "probe" => {
+            let probe_what = format!("{what}.probe");
+            let Some(probe) = optional(map, "probe") else {
+                return Err(format!("{probe_what} is required with length `probe`: enter the setter x, y, setter_z, clearance, overtravel and feed"));
+            };
+            let probe_map = object(probe, &probe_what).map_err(|err| err.to_string())?;
+            check_keys(probe_map, &["x", "y", "setter_z", "clearance", "overtravel", "feed"], &probe_what).map_err(|err| err.to_string())?;
+            let need = |key: &str| -> Result<f64, String> {
+                optional_length(probe_map, key, scale)
+                    .map_err(|err| format!("{probe_what}: {err}"))?
+                    .ok_or_else(|| format!("{probe_what}.{key} is required; CAMpanion does not assume a probe value"))
+            };
+            let setter = ToolSetter {
+                x: need("x")?,
+                y: need("y")?,
+                setter_z: need("setter_z")?,
+                clearance: need("clearance")?,
+                overtravel: need("overtravel")?,
+                feed: need("feed")?,
+            };
+            for (key, value) in [("clearance", setter.clearance), ("overtravel", setter.overtravel), ("feed", setter.feed)] {
+                if value <= 0.0 {
+                    return Err(format!("{probe_what}.{key} must be greater than zero"));
+                }
+            }
+            ToolLengthMode::Probe(setter)
+        }
+        other => return Err(format!("{what}.length must be `controller` or `probe`, not `{other}`")),
+    };
+    Ok(HeadToolChange { retract_z, length, spin_up_dwell })
+}
+
+fn tool_change_to_json(change: &HeadToolChange, scale: f64) -> Value {
+    let mut map = Map::new();
+    match change.length {
+        ToolLengthMode::Controller => {
+            map.insert("length".to_string(), json!("controller"));
+        }
+        ToolLengthMode::Probe(setter) => {
+            map.insert("length".to_string(), json!("probe"));
+            map.insert(
+                "probe".to_string(),
+                json!({
+                    "x": setter.x / scale,
+                    "y": setter.y / scale,
+                    "setter_z": setter.setter_z / scale,
+                    "clearance": setter.clearance / scale,
+                    "overtravel": setter.overtravel / scale,
+                    "feed": setter.feed / scale,
+                }),
+            );
+        }
+    }
+    if let Some(z) = change.retract_z {
+        map.insert("retract_z".to_string(), json!(z / scale));
+    }
+    if let Some(dwell) = change.spin_up_dwell {
+        map.insert("spin_up_dwell".to_string(), json!(dwell));
+    }
+    Value::Object(map)
+}
+
+impl HeadToolChange {
+    /// Post-crate values for this head, with the job's approximate tool lengths (millimetres).
+    pub fn to_setup(&self, approx_lengths: std::collections::BTreeMap<u32, f64>) -> campanion_post::ToolChangeSetup {
+        let length = match self.length {
+            ToolLengthMode::Controller => campanion_post::ToolLength::Controller,
+            ToolLengthMode::Probe(s) => campanion_post::ToolLength::Probe(campanion_post::ProbeSetup {
+                x: s.x,
+                y: s.y,
+                setter_z: s.setter_z,
+                clearance: s.clearance,
+                overtravel: s.overtravel,
+                feed: s.feed,
+            }),
+        };
+        campanion_post::ToolChangeSetup { retract_z: self.retract_z, length, spin_up_dwell: self.spin_up_dwell, approx_lengths }
+    }
 }
 
 fn parse_changer(value: &Value, scale: f64, what: &str) -> Result<HeadChanger, String> {
@@ -1142,6 +1287,24 @@ fn optional_plain(map: &Map<String, Value>, key: &str) -> Result<Option<f64>, St
     }
 }
 
+/// Tool-change values for posting `job`: the selected head's `tool_change` and the job's
+/// `approx_length` per tool. A job without a machine profile, or a head without `tool_change`,
+/// gets the default (controller length, machine Z0 retract, no dwell).
+pub fn tool_change_setup(job: &crate::jobfile::JobFile) -> Result<campanion_post::ToolChangeSetup, CliError> {
+    let approx: std::collections::BTreeMap<u32, f64> =
+        job.tools().iter().filter_map(|tool| tool.approx_length().map(|length| (tool.id(), length))).collect();
+    let Some(reference) = job.machine() else {
+        return Ok(campanion_post::ToolChangeSetup { approx_lengths: approx, ..Default::default() });
+    };
+    let store = ProfileStore::from_env()?;
+    let profile = load_job_ref(reference, &store)?;
+    let head = selected_head(&profile, reference)?;
+    Ok(match &head.tool_change {
+        Some(change) => change.to_setup(approx),
+        None => campanion_post::ToolChangeSetup { approx_lengths: approx, ..Default::default() },
+    })
+}
+
 /// Resolve the job's machine reference and refuse a toolpath that leaves the entered work area.
 pub fn validate_job_machine(job: &crate::jobfile::JobFile, program: &campanion_ir::Program) -> Result<(), CliError> {
     let Some(reference) = job.machine() else {
@@ -1187,6 +1350,7 @@ impl MachineFile {
                 max_power: None,
                 materials: Vec::new(),
                 changer: None,
+                tool_change: None,
             }],
             kinematics: None,
             rx_buffer: None,
@@ -1512,5 +1676,64 @@ mod tests {
             "heads": [{ "id": "laser", "process": "laser" }]
         }"#;
         assert!(parse_profile(zero).is_err());
+    }
+
+    fn mill_with(tool_change: &str) -> String {
+        format!(
+            r#"{{"format":"campanion-machine/2","name":"Mill","units":"mm","type":"gantry","heads":[{{"id":"spindle","process":"milling","tool_change":{tool_change}}}]}}"#
+        )
+    }
+
+    #[test]
+    fn tool_change_probe_round_trips_and_scales_inches() {
+        let text = mill_with(
+            r#"{"length":"probe","retract_z":-2,"spin_up_dwell":1.5,"probe":{"x":-10,"y":-20,"setter_z":-150,"clearance":10,"overtravel":15,"feed":100}}"#,
+        );
+        let profile = parse_profile(&text).expect("parse");
+        let change = profile.heads[0].tool_change.clone().expect("tool_change");
+        assert_eq!(change.retract_z, Some(-2.0));
+        assert_eq!(change.spin_up_dwell, Some(1.5));
+        assert_eq!(
+            change.length,
+            ToolLengthMode::Probe(ToolSetter { x: -10.0, y: -20.0, setter_z: -150.0, clearance: 10.0, overtravel: 15.0, feed: 100.0 })
+        );
+        let again = parse_profile(&profile_to_json(&profile).to_string()).expect("reparse");
+        assert_eq!(again.heads[0].tool_change, profile.heads[0].tool_change);
+        let inch = text.replace(r#""units":"mm""#, r#""units":"inch""#);
+        let inch = parse_profile(&inch).expect("inch");
+        let change = inch.heads[0].tool_change.clone().expect("tool_change");
+        let (retract_z, spin_up_dwell) = (change.retract_z, change.spin_up_dwell);
+        let setter = match change.length {
+            ToolLengthMode::Probe(setter) => Some(setter),
+            ToolLengthMode::Controller => None,
+        }
+        .expect("probe mode");
+        assert!((setter.setter_z + 150.0 * 25.4).abs() < 1e-9);
+        assert!((setter.feed - 100.0 * 25.4).abs() < 1e-9);
+        assert_eq!(retract_z, Some(-2.0 * 25.4));
+        assert_eq!(spin_up_dwell, Some(1.5), "seconds are not scaled");
+    }
+
+    #[test]
+    fn tool_change_refuses_missing_probe_values_and_invents_none() {
+        let missing_block = parse_profile(&mill_with(r#"{"length":"probe"}"#)).expect_err("no probe block");
+        assert!(missing_block.contains("probe is required"), "{missing_block}");
+        for key in ["x", "y", "setter_z", "clearance", "overtravel", "feed"] {
+            let mut probe = serde_json::json!({"x":-10,"y":-20,"setter_z":-150,"clearance":10,"overtravel":15,"feed":100});
+            probe.as_object_mut().expect("object").remove(key);
+            let text = mill_with(&serde_json::json!({"length":"probe","probe":probe}).to_string());
+            let err = parse_profile(&text).expect_err(key);
+            assert!(err.contains(&format!("probe.{key} is required")), "{key}: {err}");
+        }
+        let zero_feed = mill_with(r#"{"length":"probe","probe":{"x":0,"y":0,"setter_z":-150,"clearance":10,"overtravel":15,"feed":0}}"#);
+        assert!(parse_profile(&zero_feed).expect_err("zero feed").contains("feed must be greater than zero"));
+        let stray = mill_with(r#"{"length":"controller","probe":{"x":0}}"#);
+        assert!(parse_profile(&stray).expect_err("stray probe").contains("only valid with length `probe`"));
+        assert!(parse_profile(&mill_with(r#"{"retract_z":-5}"#)).expect_err("no length").contains("length"));
+        assert!(parse_profile(&mill_with(r#"{"length":"guess"}"#)).is_err());
+        let controller = parse_profile(&mill_with(r#"{"length":"controller"}"#)).expect("controller");
+        let change = controller.heads[0].tool_change.clone().expect("tool_change");
+        assert_eq!(change, HeadToolChange { retract_z: None, length: ToolLengthMode::Controller, spin_up_dwell: None });
+        assert!(parse_profile(sample()).expect("sample").heads[0].tool_change.is_none());
     }
 }
