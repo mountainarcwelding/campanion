@@ -81,7 +81,10 @@ impl std::fmt::Display for WaveIssue {
                 "layer {layer}: wave front {front} of region {region} comes within {distance:.3} mm of the layer below (inside the supported width)"
             ),
             Self::Spacing { layer, region, front, distance } => {
-                write!(f, "layer {layer}: wave front {front} of region {region} is {distance:.3} mm from the front before; it should keep the spacing")
+                write!(
+                    f,
+                    "layer {layer}: wave front {front} of region {region} is {distance:.3} mm from the front before; it should keep the spacing"
+                )
             }
             Self::Unanchored { layer, region, front, distance, max } => write!(
                 f,
@@ -338,4 +341,119 @@ fn sample(points: &[P], step: f64) -> Vec<(P, f64)> {
         along += len;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+    use crate::{ClPath, CompensationMode, Feeds, MoveRole, Pose, Vec3};
+
+    // Example geometry for tests only (not machine data).
+    const CHECK: FffWaveCheck =
+        FffWaveCheck { supported_width: 0.2, spacing: 0.5, line_width: 0.5, seed_reach: 1.5, end_margin: 1.0, tolerance: 0.02 };
+
+    fn pose(x: f64, y: f64, z: f64) -> Pose {
+        Pose::new(Vec3::new(x, y, z).expect("tip"), Vec3::new(0.0, 0.0, 1.0).expect("axis")).expect("pose")
+    }
+    fn rapid(x: f64, y: f64, z: f64) -> ClBlock {
+        ClBlock::Motion(ClMotion::Rapid { to: pose(x, y, z), feed: Some(6000.0) })
+    }
+    fn print(x: f64, y: f64, z: f64) -> ClBlock {
+        ClBlock::Motion(ClMotion::Linear { to: pose(x, y, z), feed: 120.0, role: MoveRole::Cut, power: None, extrude_mm: Some(0.01) })
+    }
+    fn ev(e: Event) -> ClBlock {
+        ClBlock::Event(e)
+    }
+    fn front(region: u32, index: u32) -> ClBlock {
+        ev(Event::Comment { text: format!("{WAVE_FRONT_COMMENT} region={region} index={index}") })
+    }
+    fn program(blocks: Vec<ClBlock>) -> Program {
+        let path = ClPath::try_new(
+            None,
+            None,
+            CompensationMode::Off,
+            Feeds::try_new(1200.0, None, None, None, None).expect("feeds"),
+            None,
+            Vec::new(),
+            blocks,
+        )
+        .expect("path");
+        Program::try_new(None, Vec::new(), None, vec![path], Vec::new(), Vec::new(), None).expect("program")
+    }
+    /// Layer 0: a wall along x = 0.25, y 0..10. Layer 1: fronts at x = 0.25 + 0.2 + 0.25 + 0.5k
+    /// from y 0 to 10 (each starts at y 0), shifted by `shift(k)`.
+    fn ledge(fronts: &[(u32, f64, f64)]) -> Vec<ClBlock> {
+        let mut b = vec![
+            ev(Event::Layer { index: 0, z: 0.2 }),
+            ev(Event::Feature { feature: PrintFeature::ExternalPerimeter }),
+            rapid(0.25, 0.0, 0.2),
+            print(0.25, 10.0, 0.2),
+            ev(Event::Layer { index: 1, z: 0.4 }),
+            ev(Event::Feature { feature: PrintFeature::WaveOverhang }),
+        ];
+        for (k, x, y0) in fronts {
+            b.push(rapid(*x, *y0, 0.4));
+            b.push(front(0, *k));
+            b.push(print(*x, 10.0, 0.4));
+        }
+        b
+    }
+    fn x(k: u32) -> f64 {
+        0.25 + 0.2 + 0.25 + 0.5 * f64::from(k)
+    }
+
+    #[test]
+    fn good_fronts_pass() {
+        let fronts: Vec<(u32, f64, f64)> = (0..5).map(|k| (k, x(k), 0.0)).collect();
+        assert!(check_waves(&program(ledge(&fronts)), &CHECK).is_empty());
+    }
+
+    #[test]
+    fn a_front_over_the_layer_below_is_flagged() {
+        let fronts = vec![(0, 0.35, 0.0)];
+        let issues = check_waves(&program(ledge(&fronts)), &CHECK);
+        assert!(issues.iter().any(|i| matches!(i, WaveIssue::OverSupported { .. })), "{issues:?}");
+    }
+
+    #[test]
+    fn fronts_too_close_or_too_far_are_flagged() {
+        let close = vec![(0, x(0), 0.0), (1, x(0) + 0.3, 0.0)];
+        let issues = check_waves(&program(ledge(&close)), &CHECK);
+        assert!(issues.iter().any(|i| matches!(i, WaveIssue::Spacing { front: 1, .. })), "{issues:?}");
+        let far = vec![(0, x(0), 0.0), (1, x(0) + 0.7, 0.0)];
+        let issues = check_waves(&program(ledge(&far)), &CHECK);
+        assert!(issues.iter().any(|i| matches!(i, WaveIssue::Spacing { front: 1, .. })), "{issues:?}");
+    }
+
+    #[test]
+    fn a_front_starting_away_from_earlier_material_is_flagged() {
+        // Front 1 starts 1 mm beyond the end of front 0.
+        let mut b = ledge(&[(0, x(0), 0.0)]);
+        b.push(rapid(x(1), 11.0, 0.4));
+        b.push(front(0, 1));
+        b.push(print(x(1), 0.0, 0.4));
+        let issues = check_waves(&program(b), &CHECK);
+        assert!(issues.iter().any(|i| matches!(i, WaveIssue::Unanchored { front: 1, .. })), "{issues:?}");
+        // Front 0 far from the layer below.
+        let issues = check_waves(&program(ledge(&[(0, 3.0, 0.0)])), &CHECK);
+        assert!(issues.iter().any(|i| matches!(i, WaveIssue::Unanchored { front: 0, .. })), "{issues:?}");
+    }
+
+    #[test]
+    fn fronts_out_of_order_are_flagged() {
+        let fronts = vec![(0, x(0), 0.0), (2, x(2), 0.0), (1, x(1), 0.0)];
+        let issues = check_waves(&program(ledge(&fronts)), &CHECK);
+        assert!(issues.iter().any(|i| matches!(i, WaveIssue::Order { .. })), "{issues:?}");
+    }
+
+    #[test]
+    fn a_wave_move_without_a_marker_is_flagged() {
+        let mut b = ledge(&[]);
+        b.push(rapid(x(0), 0.0, 0.4));
+        b.push(print(x(0), 10.0, 0.4));
+        let issues = check_waves(&program(b), &CHECK);
+        assert_eq!(issues, vec![WaveIssue::Unmarked { layer: 1 }]);
+    }
 }

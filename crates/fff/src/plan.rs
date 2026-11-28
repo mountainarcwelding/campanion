@@ -34,7 +34,7 @@ use crate::region::{grow_all, intersect_all, islands_of, offset_island, regions_
 use crate::scan::{self, EdgeSet, Spans};
 use crate::settings::{InfillPattern, MAX_LAYERS, Seam, SliceSettings, TopFill, bead_spacing};
 use crate::slice::{Island, WeldedMesh};
-use crate::wave::{WavePlan, WaveStop, plan_waves, split_runs};
+use crate::wave::{SIMPLIFY_FRONT_MM, WavePlan, WaveStop, plan_waves, simplify_open, split_runs};
 
 /// What a printed path is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -398,9 +398,9 @@ fn island_paths(
     region: u32,
     warnings: &mut Vec<SliceWarning>,
 ) -> Result<Option<Part>> {
-    let wave = wave.filter(|p| !p.fronts.is_empty() && !p.covered.is_empty());
-    let covered: &[Island] = wave.map_or(&[][..], |p| p.covered.as_slice());
-    let in_covered = |p: P2| covered.iter().any(|c| c.contains(p));
+    let wave = wave.filter(|p| !p.fronts.is_empty() && !p.handled.is_empty());
+    let handled: &[Island] = wave.map_or(&[][..], |p| p.handled.as_slice());
+    let in_handled = |p: P2| handled.iter().any(|c| c.contains(p));
     let kept = s.wave.map_or(u32::MAX, |w| w.outer_perimeters);
     let mut clipped: Vec<PrintPath> = Vec::new();
     let w_ext = crate::program::width_of(PathKind::ExternalPerimeter, layer, s);
@@ -436,14 +436,17 @@ fn island_paths(
                 if l.len() < 3 {
                     continue;
                 }
-                if wave.is_some() && ring >= kept && l.iter().any(|p| in_covered(*p)) {
+                if wave.is_some() && ring >= kept {
                     // Walls further in than the kept ones give way to the waves.
-                    for (pts, closed) in split_runs(l, true, (width / 4.0).max(1e-3), &|p| !in_covered(p)) {
-                        if poly::path_length(&pts, closed) >= width {
-                            clipped.push(PrintPath::new(kind, width, pts, closed));
+                    let runs = split_runs(l, true, (width / 4.0).max(1e-3), &|p| !in_handled(p));
+                    if !matches!(runs.as_slice(), [(_, true)]) {
+                        for (pts, closed) in runs {
+                            if poly::path_length(&pts, closed) >= width {
+                                clipped.push(PrintPath::new(kind, width, simplify_open(&pts, SIMPLIFY_FRONT_MM, closed), closed));
+                            }
                         }
+                        continue;
                     }
-                    continue;
                 }
                 ring_paths.push(PrintPath::new(kind, width, l.clone(), true));
             }
@@ -458,7 +461,7 @@ fn island_paths(
     let walls: Vec<PrintPath> = walls_by_ring.into_iter().rev().flatten().collect();
     let mut fill_area = offset_island(island, distance + last_spacing / 2.0)?;
     if wave.is_some() && !fill_area.is_empty() {
-        fill_area = islands_of(&subtract_all(&regions_of(&fill_area)?, &regions_of(covered)?)?);
+        fill_area = islands_of(&subtract_all(&regions_of(&fill_area)?, &regions_of(handled)?)?);
     }
     let (mut fills, ordered) = fill_paths(&fill_area, layer, z, h, s, raw, warnings)?;
     let gap_from = fills.len();
@@ -484,7 +487,7 @@ fn island_paths(
         let mut k = 0usize;
         fills.retain(|f| {
             k += 1;
-            k <= gap_from || !f.points.iter().any(|p| in_covered(*p))
+            k <= gap_from || !f.points.iter().any(|p| in_handled(*p))
         });
         fills.extend(clipped);
         for (index, front) in plan.fronts.iter().enumerate() {
@@ -1447,14 +1450,14 @@ fn order_parts(mut parts: Vec<Part>, layer: usize, cursor: &mut Option<P2>, last
         let walls_last = !waves.is_empty();
         let mut place_walls = |walls: Vec<PrintPath>, cursor: &mut Option<P2>, out: &mut Vec<PrintPath>| {
             for mut wall in walls {
-            let key = ((layer as u64) << 32) ^ loop_index;
-            loop_index += 1;
-            wall.points = place_seam_at(&wall.points, seam, *last_seam, *cursor, key);
-            if wall.kind == PathKind::ExternalPerimeter && layer_seam.is_none() {
-                layer_seam = wall.points.first().copied();
-            }
-            *cursor = wall.points.first().copied();
-            out.push(wall);
+                let key = ((layer as u64) << 32) ^ loop_index;
+                loop_index += 1;
+                wall.points = place_seam_at(&wall.points, seam, *last_seam, *cursor, key);
+                if wall.kind == PathKind::ExternalPerimeter && layer_seam.is_none() {
+                    layer_seam = wall.points.first().copied();
+                }
+                *cursor = wall.points.first().copied();
+                out.push(wall);
             }
         };
         let mut late_walls = Vec::new();

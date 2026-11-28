@@ -41,6 +41,58 @@ const ON_EDGE_MM: f64 = 1e-3;
 const TRIM_SLACK_MM: f64 = crate::region::SIMPLIFY_MM + crate::region::ARC_CHORD_MM + 0.0025;
 const TIE_MM: f64 = 0.02;
 
+/// Points closer than this, millimetres, to the line through their neighbours are dropped from
+/// a front (a geometry tolerance, well under the arc chord error of the offsets).
+pub(crate) const SIMPLIFY_FRONT_MM: f64 = 0.001;
+
+/// Drop points within `tol` of the chord between kept neighbours (Douglas–Peucker). Closed
+/// loops keep their first point.
+pub(crate) fn simplify_open(points: &[P2], tol: f64, closed: bool) -> Vec<P2> {
+    let mut pts: Vec<P2> = points.to_vec();
+    if closed && let Some(first) = points.first() {
+        pts.push(*first);
+    }
+    let n = pts.len();
+    if n < 3 {
+        return points.to_vec();
+    }
+    let mut keep = vec![false; n];
+    if let Some(a) = keep.first_mut() {
+        *a = true;
+    }
+    if let Some(z) = keep.last_mut() {
+        *z = true;
+    }
+    let mut stack = vec![(0usize, n - 1)];
+    while let Some((i, j)) = stack.pop() {
+        if j <= i + 1 {
+            continue;
+        }
+        let (Some(a), Some(b)) = (pts.get(i).copied(), pts.get(j).copied()) else { continue };
+        let mut best = (0usize, -1.0);
+        for k in i + 1..j {
+            if let Some(p) = pts.get(k) {
+                let d = poly::point_segment_distance(*p, a, b);
+                if d > best.1 {
+                    best = (k, d);
+                }
+            }
+        }
+        if best.1 > tol {
+            if let Some(f) = keep.get_mut(best.0) {
+                *f = true;
+            }
+            stack.push((i, best.0));
+            stack.push((best.0, j));
+        }
+    }
+    let mut out: Vec<P2> = pts.iter().zip(&keep).filter(|(_, k)| **k).map(|(p, _)| *p).collect();
+    if closed {
+        out.pop();
+    }
+    out
+}
+
 /// One printed piece of a front.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Front {
@@ -74,6 +126,10 @@ pub struct WavePlan {
     pub covered_area: f64,
     /// Overhang pieces with no supported edge: they need support.
     pub unseeded: Vec<Island>,
+    /// The part of the overhang the waves take over: `covered` grown by one wave width (the
+    /// slivers between the last front and the kept walls), within the seeded overhang pieces.
+    /// Skin, infill and the walls further in than the kept ones keep out of it.
+    pub handled: Vec<Island>,
     /// Pieces dropped because no point was within one wave width of the previous front.
     pub dropped: usize,
     /// Why propagation stopped.
@@ -327,13 +383,22 @@ pub fn plan_waves(island: &Island, below: &[Island], keep: f64, w: &Wave) -> Res
     };
     let covered_area = area_of(&covered_regions);
     let mut unseeded = Vec::new();
+    let mut seeded = Vec::new();
     for piece in &big {
         let hit = area_of(&intersect_all(std::slice::from_ref(piece), &covered_regions)?);
         if hit <= 1e-9 {
             unseeded.extend(islands_of(std::slice::from_ref(piece)));
+        } else {
+            seeded.push(piece.clone());
         }
     }
-    Ok(Some(WavePlan { fronts, covered: islands_of(&covered_regions), overhang_area, covered_area, unseeded, dropped, stop }))
+    let handled =
+        if covered_regions.is_empty() { Vec::new() } else { islands_of(&intersect_all(&grow_all(&covered_regions, w.line_width)?, &seeded)?) };
+    let fronts = fronts
+        .into_iter()
+        .map(|f| f.into_iter().map(|p| Front { points: simplify_open(&p.points, SIMPLIFY_FRONT_MM, p.closed), closed: p.closed }).collect())
+        .collect();
+    Ok(Some(WavePlan { fronts, covered: islands_of(&covered_regions), overhang_area, covered_area, unseeded, handled, dropped, stop }))
 }
 
 /// Orient and order the pieces of one front. Each open piece starts at its best-supported

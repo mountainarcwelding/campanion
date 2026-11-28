@@ -616,7 +616,8 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
             }
             wave = Some(w);
         }
-        if let (Some(flow_mm3_per_mm), Some(speed), Some(travel_speed), Some(fan), Some(nozzle_temp)) = (flow, speed, travel_speed, fan, nozzle_temp) {
+        if let (Some(flow_mm3_per_mm), Some(speed), Some(travel_speed), Some(fan), Some(nozzle_temp)) = (flow, speed, travel_speed, fan, nozzle_temp)
+        {
             wave_params = Some(WaveParams { flow_mm3_per_mm, speed, travel_speed, fan: fan / 100.0, nozzle_temp });
         }
     }

@@ -56,7 +56,13 @@ enum Want {
 /// `heights` each layer's height.
 /// `waved` holds each layer's area covered by wave overhangs (may be empty): no support is
 /// needed under it.
-pub(crate) fn support_paths(raw: &[Vec<Island>], heights: &[f64], s: &SliceSettings, sp: &Support, waved: &[Vec<Island>]) -> Result<Vec<Vec<PrintPath>>> {
+pub(crate) fn support_paths(
+    raw: &[Vec<Island>],
+    heights: &[f64],
+    s: &SliceSettings,
+    sp: &Support,
+    waved: &[Vec<Island>],
+) -> Result<Vec<Vec<PrintPath>>> {
     let n = raw.len();
     let mut out: Vec<Vec<PrintPath>> = vec![Vec::new(); n];
     if n == 0 {
