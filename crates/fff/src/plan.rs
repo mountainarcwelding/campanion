@@ -52,6 +52,12 @@ pub enum PathKind {
     Bridge,
     /// The first solid layer over sparse infill.
     InternalBridge,
+    /// Support under an overhang.
+    Support,
+    /// Dense support layers right under the part.
+    SupportInterface,
+    /// Fill of a gap too narrow for a full bead (variable width).
+    GapFill,
 }
 
 /// One extrusion path, in print order. A closed path returns to its first point.
@@ -65,6 +71,18 @@ pub struct PrintPath {
     pub points: Vec<P2>,
     /// Closed loop.
     pub closed: bool,
+    /// Per-segment widths, millimetres, for variable-width paths (gap fill). Empty: `width`.
+    pub widths: Vec<f64>,
+    /// Per-segment fraction of the bead resting on the layer below (walls, when overhangs are
+    /// measured). Empty: fully supported.
+    pub support: Vec<f64>,
+}
+
+impl PrintPath {
+    /// A constant-width, fully supported path.
+    pub fn new(kind: PathKind, width: f64, points: Vec<P2>, closed: bool) -> Self {
+        Self { kind, width, points, closed, widths: Vec::new(), support: Vec::new() }
+    }
 }
 
 /// One printed layer.
@@ -255,7 +273,7 @@ fn island_paths(
         for off in &offs {
             for l in loops_of(off) {
                 if l.len() >= 3 {
-                    ring_paths.push(PrintPath { kind, width, points: l.clone(), closed: true });
+                    ring_paths.push(PrintPath::new(kind, width, l.clone(), true));
                 }
             }
         }
@@ -489,7 +507,7 @@ fn scan_pass(
         };
         for chain in chains {
             let points = chain.into_iter().map(|p| poly::rotate(p, cos_out, sin_out)).collect();
-            out.push(PrintPath { kind, width, points, closed: false });
+            out.push(PrintPath::new(kind, width, points, false));
         }
     }
     out
@@ -518,7 +536,7 @@ fn gyroid_pass(area: &[Island], layer: usize, z: f64, h: f64, s: &SliceSettings,
     let area_loops: Vec<Vec<P2>> = area.iter().flat_map(|i| loops_of(i).cloned()).collect();
     let area_set = edge_set(&area_loops);
     let chains = join_pieces(curves, 3.0 * spacing / s.infill_density, &area_set);
-    Ok(chains.into_iter().map(|points| PrintPath { kind: PathKind::Infill, width, points, closed: false }).collect())
+    Ok(chains.into_iter().map(|points| PrintPath::new(PathKind::Infill, width, points, false)).collect())
 }
 
 /// Bridge direction for an infill area over `below` (the anchored support), tried at 0°, 1°, ...
@@ -720,7 +738,7 @@ fn skirt_and_brim(islands: &[Island], s: &SliceSettings, h: f64) -> Result<Vec<P
                     if k + 1 == brim.loops {
                         brim_outer.extend(off.outer.iter().copied());
                     }
-                    brims.push(PrintPath { kind: PathKind::Brim, width: w, points: off.outer, closed: true });
+                    brims.push(PrintPath::new(PathKind::Brim, w, off.outer, true));
                 }
             }
         }
@@ -735,7 +753,7 @@ fn skirt_and_brim(islands: &[Island], s: &SliceSettings, h: f64) -> Result<Vec<P
             for k in (0..skirt.loops).rev() {
                 let d = edge + skirt.distance + w / 2.0 + f64::from(k) * spacing;
                 for off in offset_island(&base, -d)? {
-                    out.push(PrintPath { kind: PathKind::Skirt, width: w, points: off.outer, closed: true });
+                    out.push(PrintPath::new(PathKind::Skirt, w, off.outer, true));
                 }
             }
         }

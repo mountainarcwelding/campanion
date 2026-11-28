@@ -25,8 +25,11 @@ pub mod slice;
 pub use error::{FffError, Result};
 pub use plan::{PathKind, PrintLayer, PrintPath, SliceWarning, SlicedPrint, plan_layers, slice};
 pub use program::{
-    ALL_KINDS, BridgeParams, Cooling, FanPlan, PrintParams, Speeds, Temps, build_program, feature_of, filament_area, filament_per_mm, verify_options,
-    width_of,
+    ALL_KINDS, BridgeParams, Cooling, FanPlan, OverhangSpeed, PrintParams, Speeds, SupportSpeeds, Temps, build_program, feature_of, filament_area,
+    filament_per_mm, verify_options, width_of,
 };
-pub use settings::{Bridges, Brim, InfillPattern, MAX_LAYERS, Seam, Skirt, SliceSettings, TopFill, Widths, bead_area, bead_spacing};
+pub use settings::{
+    Bridges, Brim, GapFill, InfillPattern, MAX_LAYERS, Seam, Skirt, SliceSettings, Support, SupportPattern, TopFill, Widths, bead_area, bead_spacing,
+    gap_bead_width,
+};
 pub use slice::{Island, WeldedMesh};

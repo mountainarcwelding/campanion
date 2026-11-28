@@ -845,11 +845,17 @@ pub enum PrintFeature {
     Bridge,
     /// The first solid layer laid over sparse infill.
     InternalBridge,
+    /// Support material.
+    Support,
+    /// Dense support layers right under the part.
+    SupportInterface,
+    /// Fill of a gap too narrow for a full bead.
+    GapFill,
 }
 
 impl PrintFeature {
     /// Every feature, in a stable order.
-    pub const ALL: [PrintFeature; 10] = [
+    pub const ALL: [PrintFeature; 13] = [
         Self::ExternalPerimeter,
         Self::Perimeter,
         Self::Infill,
@@ -860,6 +866,9 @@ impl PrintFeature {
         Self::Brim,
         Self::Bridge,
         Self::InternalBridge,
+        Self::Support,
+        Self::SupportInterface,
+        Self::GapFill,
     ];
 
     /// File and report name.
@@ -875,6 +884,9 @@ impl PrintFeature {
             Self::Brim => "brim",
             Self::Bridge => "bridge",
             Self::InternalBridge => "internal_bridge",
+            Self::Support => "support",
+            Self::SupportInterface => "support_interface",
+            Self::GapFill => "gap_fill",
         }
     }
 }

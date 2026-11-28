@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use campanion_fff::{
-    BridgeParams, Bridges, Brim, Cooling, FanPlan, InfillPattern, PrintParams, Seam, Skirt, SliceSettings, SliceWarning, SlicedPrint, Speeds, Temps,
-    TopFill, Widths, build_program, verify_options,
+    BridgeParams, Bridges, Brim, Cooling, FanPlan, GapFill, InfillPattern, OverhangSpeed, PrintParams, Seam, Skirt, SliceSettings, SliceWarning,
+    SlicedPrint, Speeds, Support, SupportPattern, SupportSpeeds, Temps, TopFill, Widths, build_program, verify_options,
 };
 use campanion_ir::{Document, verify_fff};
 use campanion_post::{EMode, FffPost, FffSetup, builtin_fff, builtin_fff_ids, compare_fff, load_fff_post, post_fff, read_back_fff};
@@ -259,6 +259,9 @@ pub struct Process {
     pub end_lift: Option<f64>,
     pub wipe: Option<f64>,
     pub bridge: Option<BridgeParams>,
+    pub support: Option<SupportSpeeds>,
+    pub gap_fill_speed: Option<f64>,
+    pub overhang_speeds: Vec<OverhangSpeed>,
 }
 
 /// A loaded FFF job.
@@ -298,6 +301,9 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
             "end_lift",
             "wipe",
             "bridge",
+            "support",
+            "gap_fill",
+            "overhang_speeds",
         ],
         p,
     );
@@ -313,8 +319,15 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
     let bottom_layers = k.whole(map, "bottom_layers", p);
     let (mut density, mut angle) = (None, None);
     let mut pattern = None;
+    let mut infill_anchor = None;
     if let Some(i) = k.obj(map, "infill", p, true) {
-        k.allow(i, &["density_percent", "angle_deg", "pattern"], "process.infill.");
+        k.allow(i, &["density_percent", "angle_deg", "pattern", "anchor_length"], "process.infill.");
+        infill_anchor = k.opt_num(i, "anchor_length", "process.infill.");
+        if let Some(a) = infill_anchor
+            && !(a.is_finite() && a > 0.0)
+        {
+            k.bad.push("process.infill.anchor_length must be more than 0 mm".into());
+        }
         density = k.num(i, "density_percent", "process.infill.");
         angle = k.num(i, "angle_deg", "process.infill.");
         pattern = match k.text(i, "pattern", "process.infill.") {
@@ -441,6 +454,136 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
             bridge = Some(BridgeParams { flow_ratio: flow / 100.0, speed, fan: fan / 100.0 });
         }
     }
+    let positive = |k: &mut Keys, v: Option<f64>, name: &str| {
+        if let Some(v) = v
+            && !(v.is_finite() && v > 0.0)
+        {
+            k.bad.push(format!("{name} must be more than 0"));
+        }
+    };
+    let mut gap_fill = None;
+    let mut gap_fill_speed = None;
+    if let Some(g) = k.obj(map, "gap_fill", p, false) {
+        let gp = "process.gap_fill.";
+        k.allow(g, &["min_width", "speed"], gp);
+        let min_width = k.num(g, "min_width", gp);
+        let speed = k.num(g, "speed", gp);
+        positive(k, min_width, "process.gap_fill.min_width");
+        positive(k, speed, "process.gap_fill.speed");
+        if let (Some(min_width), Some(speed)) = (min_width, speed) {
+            gap_fill = Some(GapFill { min_width });
+            gap_fill_speed = Some(speed);
+        }
+    }
+    let mut support = None;
+    let mut support_speeds = None;
+    if let Some(sm) = k.obj(map, "support", p, false) {
+        let sp = "process.support.";
+        k.allow(
+            sm,
+            &[
+                "overhang_angle_deg",
+                "pattern",
+                "spacing",
+                "angle_deg",
+                "line_width",
+                "z_gap",
+                "xy_gap",
+                "interface_layers",
+                "interface_spacing",
+                "speed",
+                "interface_speed",
+            ],
+            sp,
+        );
+        let angle = k.num(sm, "overhang_angle_deg", sp);
+        let pattern = match k.text(sm, "pattern", sp) {
+            Some("lines") => Some(SupportPattern::Lines),
+            Some("grid") => Some(SupportPattern::Grid),
+            Some(other) => {
+                k.bad.push(format!("process.support.pattern must be `lines` or `grid`, not `{other}`"));
+                None
+            }
+            None => None,
+        };
+        let spacing = k.num(sm, "spacing", sp);
+        let line_angle = k.num(sm, "angle_deg", sp);
+        let line_width = k.num(sm, "line_width", sp);
+        let z_gap = k.num(sm, "z_gap", sp);
+        let xy_gap = k.num(sm, "xy_gap", sp);
+        let interface_layers = k.whole(sm, "interface_layers", sp);
+        let interface_spacing = k.num(sm, "interface_spacing", sp);
+        let speed = k.num(sm, "speed", sp);
+        let interface_speed = k.num(sm, "interface_speed", sp);
+        for (v, n) in [
+            (spacing, "process.support.spacing"),
+            (line_width, "process.support.line_width"),
+            (interface_spacing, "process.support.interface_spacing"),
+            (speed, "process.support.speed"),
+            (interface_speed, "process.support.interface_speed"),
+        ] {
+            positive(k, v, n);
+        }
+        if let Some(a) = angle
+            && !(a > 0.0 && a < 90.0)
+        {
+            k.bad.push("process.support.overhang_angle_deg must be between 0 and 90 (exclusive)".into());
+        }
+        for (v, n) in [(z_gap, "process.support.z_gap"), (xy_gap, "process.support.xy_gap")] {
+            if let Some(v) = v
+                && !(v.is_finite() && v >= 0.0)
+            {
+                k.bad.push(format!("{n} must be zero or more"));
+            }
+        }
+        if let (
+            Some(overhang_angle_deg),
+            Some(pattern),
+            Some(spacing),
+            Some(angle_deg),
+            Some(line_width),
+            Some(z_gap),
+            Some(xy_gap),
+            Some(interface_layers),
+            Some(interface_spacing),
+            Some(speed),
+            Some(interface_speed),
+        ) = (angle, pattern, spacing, line_angle, line_width, z_gap, xy_gap, interface_layers, interface_spacing, speed, interface_speed)
+        {
+            support =
+                Some(Support { overhang_angle_deg, pattern, spacing, angle_deg, line_width, z_gap, xy_gap, interface_layers, interface_spacing });
+            support_speeds = Some(SupportSpeeds { support: speed, interface: interface_speed });
+        }
+    }
+    let mut overhang_speeds = Vec::new();
+    match map.get("overhang_speeds") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(rows)) if !rows.is_empty() => {
+            for (i, row) in rows.iter().enumerate() {
+                let rp = format!("process.overhang_speeds[{i}].");
+                let Some(r) = row.as_object() else {
+                    k.bad.push(format!("process.overhang_speeds[{i}] must be an object"));
+                    continue;
+                };
+                k.allow(r, &["overlap_percent", "speed"], &rp);
+                let overlap = k.num(r, "overlap_percent", &rp);
+                let speed = k.num(r, "speed", &rp);
+                if let Some(o) = overlap
+                    && !(o.is_finite() && (0.0..=100.0).contains(&o))
+                {
+                    k.bad.push(format!("{rp}overlap_percent must be between 0 and 100"));
+                }
+                positive(k, speed, &format!("{rp}speed"));
+                if let (Some(o), Some(speed)) = (overlap, speed) {
+                    overhang_speeds.push(OverhangSpeed { overlap: o / 100.0, speed });
+                }
+            }
+            if overhang_speeds.windows(2).any(|w| w[1].overlap <= w[0].overlap) {
+                k.bad.push("process.overhang_speeds must list overlap_percent in increasing order, each once".into());
+            }
+        }
+        Some(_) => k.bad.push("process.overhang_speeds must be a non-empty list of {overlap_percent, speed}".into()),
+    }
     if approach_height.is_none() && zhop.is_none() {
         k.missing.push("process.approach_height (required when zhop is not set)".into());
     }
@@ -467,6 +610,10 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
             infill_pattern: pattern?,
             top_fill: top_fill?,
             bridges,
+            infill_anchor,
+            gap_fill,
+            support,
+            measure_overhangs: !overhang_speeds.is_empty(),
         },
         speeds: Speeds {
             perimeter: speed[0],
@@ -484,6 +631,9 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
         end_lift,
         wipe,
         bridge,
+        support: support_speeds,
+        gap_fill_speed,
+        overhang_speeds,
     })
 }
 
@@ -675,6 +825,9 @@ pub fn run_job(job: &FffJob, base: &Path, store: &ProfileStore) -> Result<FffOut
         end_lift: job.process.end_lift,
         wipe: job.process.wipe,
         bridge: job.process.bridge,
+        overhang_speeds: job.process.overhang_speeds.clone(),
+        support: job.process.support,
+        gap_fill_speed: job.process.gap_fill_speed,
         speeds: job.process.speeds,
         temps: Temps {
             nozzle: filament.nozzle_temp,

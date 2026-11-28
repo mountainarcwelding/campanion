@@ -44,6 +44,10 @@ fn settings() -> SliceSettings {
         infill_pattern: InfillPattern::Lines,
         top_fill: TopFill::Zigzag,
         bridges: None,
+        infill_anchor: None,
+        gap_fill: None,
+        support: None,
+        measure_overhangs: false,
     }
 }
 
@@ -65,6 +69,9 @@ fn params() -> PrintParams {
         fan: FanPlan { first_layer: 0.0, from_layer: 2, normal: 1.0 },
         cooling: Some(Cooling { min_layer_time: 10.0, min_speed: 10.0 }),
         max_volumetric: Some(12.0),
+        overhang_speeds: Vec::new(),
+        support: None,
+        gap_fill_speed: None,
     }
 }
 

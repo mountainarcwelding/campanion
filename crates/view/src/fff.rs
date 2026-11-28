@@ -46,6 +46,9 @@ pub fn feature_color(feature: Option<PrintFeature>) -> [u8; 4] {
         Some(PrintFeature::Brim) => [60, 185, 180, 255],
         Some(PrintFeature::Bridge) => [120, 200, 255, 255],
         Some(PrintFeature::InternalBridge) => [150, 130, 255, 255],
+        Some(PrintFeature::Support) => [120, 230, 120, 255],
+        Some(PrintFeature::SupportInterface) => [40, 160, 90, 255],
+        Some(PrintFeature::GapFill) => [250, 250, 250, 255],
         None => [200, 200, 200, 255],
     }
 }
@@ -63,6 +66,9 @@ pub fn feature_label(feature: PrintFeature) -> &'static str {
         PrintFeature::Brim => "Brim",
         PrintFeature::Bridge => "Bridge",
         PrintFeature::InternalBridge => "Internal bridge",
+        PrintFeature::Support => "Support",
+        PrintFeature::SupportInterface => "Support interface",
+        PrintFeature::GapFill => "Gap fill",
     }
 }
 

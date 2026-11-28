@@ -54,6 +54,9 @@ pub struct FffVerifyOptions {
     /// allowed when this is set and the moves of one wipe add up to at most this. `None`
     /// refuses any retraction while moving.
     pub wipe_max: Option<f64>,
+    /// Features printed with a varying bead (gap fill): filament per millimetre may lie anywhere
+    /// in `(min, max)`, given for layer 0 and for later layers. Overrides `flow` for the feature.
+    pub flow_range: BTreeMap<PrintFeature, ((f64, f64), (f64, f64))>,
 }
 
 /// One rule broken by an extruder program. `block` is the index within its toolpath.
@@ -396,15 +399,24 @@ pub fn verify_fff(program: &Program, options: &FffVerifyOptions) -> FffReport {
                             }
                             let first = layer.is_none_or(|(index, _)| index == 0);
                             let table = if first { &options.flow_first_layer } else { &options.flow };
-                            match feature.and_then(|f| table.get(&f)) {
-                                Some(per_mm) => {
-                                    let expected = d3 * per_mm;
-                                    let tol = options.relative_tolerance * expected.max(length) + 1e-9;
-                                    if (length - expected).abs() > tol {
-                                        push(&mut report, FffIssue::ExtrusionMismatch { toolpath, block, expected, found: length });
-                                    }
+                            let range = feature.and_then(|f| options.flow_range.get(&f)).map(|r| if first { r.0 } else { r.1 });
+                            if let Some((lo, hi)) = range {
+                                let tol = options.relative_tolerance * (d3 * hi).max(length) + 1e-9;
+                                if length < d3 * lo - tol || length > d3 * hi + tol {
+                                    let expected = if length < d3 * lo { d3 * lo } else { d3 * hi };
+                                    push(&mut report, FffIssue::ExtrusionMismatch { toolpath, block, expected, found: length });
                                 }
-                                None => push(&mut report, FffIssue::UndeclaredFlow { toolpath, block, feature }),
+                            } else {
+                                match feature.and_then(|f| table.get(&f)) {
+                                    Some(per_mm) => {
+                                        let expected = d3 * per_mm;
+                                        let tol = options.relative_tolerance * expected.max(length) + 1e-9;
+                                        if (length - expected).abs() > tol {
+                                            push(&mut report, FffIssue::ExtrusionMismatch { toolpath, block, expected, found: length });
+                                        }
+                                    }
+                                    None => push(&mut report, FffIssue::UndeclaredFlow { toolpath, block, feature }),
+                                }
                             }
                             if let (Some(limit), Some(feed)) = (options.max_volumetric, feed)
                                 && d3 > STILL_MM
@@ -479,6 +491,7 @@ mod tests {
             relative_tolerance: 1e-6,
             approach_height: APPROACH,
             wipe_max: None,
+            flow_range: BTreeMap::new(),
         }
     }
     fn program(blocks: Vec<ClBlock>) -> Program {

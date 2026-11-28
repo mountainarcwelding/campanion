@@ -2219,6 +2219,21 @@
           "const": "internal_bridge",
           "description": "The first solid layer laid over sparse infill.",
           "type": "string"
+        },
+        {
+          "const": "support",
+          "description": "Support material.",
+          "type": "string"
+        },
+        {
+          "const": "support_interface",
+          "description": "Dense support layers right under the part.",
+          "type": "string"
+        },
+        {
+          "const": "gap_fill",
+          "description": "Fill of a gap too narrow for a full bead.",
+          "type": "string"
         }
       ]
     },
