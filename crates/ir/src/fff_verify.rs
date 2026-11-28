@@ -50,6 +50,10 @@ pub struct FffVerifyOptions {
     /// Absolute Z, millimetres, at which the first XY approach must travel. A user-supplied
     /// value (the job's `approach_height`, or first-layer height plus z-hop).
     pub approach_height: f64,
+    /// Longest wipe, millimetres: a move that retracts while travelling in XY at constant Z is
+    /// allowed when this is set and the moves of one wipe add up to at most this. `None`
+    /// refuses any retraction while moving.
+    pub wipe_max: Option<f64>,
 }
 
 /// One rule broken by an extruder program. `block` is the index within its toolpath.
@@ -67,6 +71,8 @@ pub enum FffIssue {
     NeedlessRetraction { toolpath: usize, block: usize, length: f64 },
     /// Filament was pushed while retracted.
     ExtrudeWhileRetracted { toolpath: usize, block: usize },
+    /// One wipe moved further than the allowed wipe distance.
+    WipeTooLong { toolpath: usize, block: usize, length: f64, max: f64 },
     /// A second retraction before the first was recovered.
     DoubleRetraction { toolpath: usize, block: usize },
     /// A recovery with nothing retracted, or of a different length.
@@ -111,6 +117,9 @@ impl fmt::Display for FffIssue {
                 write!(f, "toolpath {toolpath} block {block}: travel of {length:.3} mm is within the retraction threshold but was retracted")
             }
             Self::ExtrudeWhileRetracted { toolpath, block } => write!(f, "toolpath {toolpath} block {block}: extrusion while retracted"),
+            Self::WipeTooLong { toolpath, block, length, max } => {
+                write!(f, "toolpath {toolpath} block {block}: wipe of {length:.3} mm is longer than the {max:.3} mm wipe distance")
+            }
             Self::DoubleRetraction { toolpath, block } => write!(f, "toolpath {toolpath} block {block}: retraction while already retracted"),
             Self::BadRecovery { toolpath, block, retracted, recovered } => {
                 write!(f, "toolpath {toolpath} block {block}: recovered {recovered:.5} mm with {retracted:.5} mm retracted")
@@ -231,6 +240,7 @@ pub fn verify_fff(program: &Program, options: &FffVerifyOptions) -> FffReport {
     let mut heated = false;
     let mut cold_reported = false;
     let mut retracted = 0.0_f64;
+    let mut wiping: Option<f64> = None;
     let mut travel = Travel::new();
     for (toolpath, path) in program.toolpaths().iter().enumerate() {
         for (block, item) in path.blocks().iter().enumerate() {
@@ -317,6 +327,9 @@ pub fn verify_fff(program: &Program, options: &FffVerifyOptions) -> FffReport {
                     if z_at_last_extrude.is_some() && cmd_z && !cmd_xy && pos[2].is_some_and(|z| z > z_at_last_extrude.unwrap_or(z) + STILL_MM) {
                         lifted_after_extrude = true;
                     }
+                    if !matches!(extrude, Some(l) if l < 0.0 && d3 > STILL_MM) {
+                        wiping = None;
+                    }
                     match extrude {
                         None => {
                             if dxy > STILL_MM {
@@ -346,7 +359,31 @@ pub fn verify_fff(program: &Program, options: &FffVerifyOptions) -> FffReport {
                         }
                         Some(length) => {
                             if length < 0.0 {
-                                push(&mut report, FffIssue::RetractWhileMoving { toolpath, block });
+                                let flat = (d3 - dxy).abs() <= STILL_MM;
+                                match options.wipe_max {
+                                    Some(max) if flat => {
+                                        let so_far = match wiping {
+                                            Some(w) => w,
+                                            None => {
+                                                if retracted > 0.0 {
+                                                    push(&mut report, FffIssue::DoubleRetraction { toolpath, block });
+                                                }
+                                                report.retractions += 1;
+                                                0.0
+                                            }
+                                        };
+                                        let total = so_far + dxy;
+                                        if total > max + 1e-6 {
+                                            push(&mut report, FffIssue::WipeTooLong { toolpath, block, length: total, max });
+                                        }
+                                        wiping = Some(total);
+                                        retracted += -length;
+                                        // A wipe moves the nozzle while retracted: it counts as retracted travel.
+                                        travel.length += dxy;
+                                        travel.any_retracted = true;
+                                    }
+                                    _ => push(&mut report, FffIssue::RetractWhileMoving { toolpath, block }),
+                                }
                                 report.filament_mm += length;
                                 continue;
                             }
@@ -441,6 +478,7 @@ mod tests {
             max_volumetric: None,
             relative_tolerance: 1e-6,
             approach_height: APPROACH,
+            wipe_max: None,
         }
     }
     fn program(blocks: Vec<ClBlock>) -> Program {

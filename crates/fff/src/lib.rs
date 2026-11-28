@@ -11,6 +11,7 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod comb;
 mod error;
 mod gyroid;
 mod plan;
@@ -24,7 +25,8 @@ pub mod slice;
 pub use error::{FffError, Result};
 pub use plan::{PathKind, PrintLayer, PrintPath, SliceWarning, SlicedPrint, plan_layers, slice};
 pub use program::{
-    ALL_KINDS, Cooling, FanPlan, PrintParams, Speeds, Temps, build_program, feature_of, filament_area, filament_per_mm, verify_options, width_of,
+    ALL_KINDS, BridgeParams, Cooling, FanPlan, PrintParams, Speeds, Temps, build_program, feature_of, filament_area, filament_per_mm, verify_options,
+    width_of,
 };
-pub use settings::{Brim, InfillPattern, MAX_LAYERS, Seam, Skirt, SliceSettings, TopFill, Widths, bead_area, bead_spacing};
+pub use settings::{Bridges, Brim, InfillPattern, MAX_LAYERS, Seam, Skirt, SliceSettings, TopFill, Widths, bead_area, bead_spacing};
 pub use slice::{Island, WeldedMesh};

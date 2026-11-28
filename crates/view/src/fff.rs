@@ -44,6 +44,8 @@ pub fn feature_color(feature: Option<PrintFeature>) -> [u8; 4] {
         Some(PrintFeature::Bottom) => [90, 150, 240, 255],
         Some(PrintFeature::Skirt) => [90, 205, 125, 255],
         Some(PrintFeature::Brim) => [60, 185, 180, 255],
+        Some(PrintFeature::Bridge) => [120, 200, 255, 255],
+        Some(PrintFeature::InternalBridge) => [150, 130, 255, 255],
         None => [200, 200, 200, 255],
     }
 }
@@ -59,6 +61,8 @@ pub fn feature_label(feature: PrintFeature) -> &'static str {
         PrintFeature::Bottom => "Bottom skin",
         PrintFeature::Skirt => "Skirt",
         PrintFeature::Brim => "Brim",
+        PrintFeature::Bridge => "Bridge",
+        PrintFeature::InternalBridge => "Internal bridge",
     }
 }
 

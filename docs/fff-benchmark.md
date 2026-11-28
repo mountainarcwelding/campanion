@@ -61,3 +61,36 @@ Only one setting changes per row, in both programs: `infill.pattern` (`fill_patt
   travel breaks (+26 retractions), the expected cost of laying every row in order.
 - The first solid layer over sparse infill (Z 9.4) is still about 25 % lighter than PrusaSlicer's
   internal bridge layer; bridges are planned for the next release.
+
+## F2 second part (0.35.0)
+
+Re-run with CAMpanion 0.35.0 and PrusaSlicer 2.8.1 using the same comparison script, extended to
+count wipe moves (moves with negative E) and to measure bridge moves on one layer. Both programs
+get the same bridge values: flow 80 %, 25 mm/s, fan 100 %. PrusaSlicer has `thick_bridges`,
+`overhangs` and dynamic overhang speeds turned off, because CAMpanion has neither thick bridges
+nor bridged perimeters. Output only; neither has been printed.
+
+| Variant | Filament CAMpanion / PrusaSlicer (mm) | Path length (mm) | Retractions in place / wipe moves | Bounds |
+| --- | --- | --- | --- | --- |
+| Block, lines (routing only) | 706.7 / 773.7 (−8.7 %) | 20 862 / 22 668 (−8.0 %) | 302 / 0 vs 217 / 0 | ≤ 0.02 mm |
+| Block, internal bridges | 702.2 / 773.7 (−9.2 %) | 20 862 / 22 668 (−8.0 %) | 302 / 0 vs 217 / 0 | ≤ 0.02 mm |
+| Block, wipe (CAMpanion 1.5 mm, PrusaSlicer `wipe = 1`) | 706.7 / 773.7 (−8.7 %) | 20 862 / 22 668 (−8.0 %) | 1 / 920 vs 50 / 527 | ≤ 0.02 mm |
+| Two pillars under a deck (`examples/fff/bridge_deck.stl`) | 1 166.6 / 1 271.5 (−8.2 %) | 35 181 / 37 514 (−6.2 %) | 236 / 0 vs 245 / 0 | ≤ 0.02 mm |
+
+- **Travel routing** does not change the extrusion: filament and path length are the same as in
+  0.34 for the block. The tests check that no travel inside an island crosses its external
+  perimeter. The script does not measure travel paths.
+- **Wipe**: CAMpanion wipes on every retracted travel after printing, so only the end-of-print
+  retraction stays in place. One wipe is written as several moves when it follows a curve or turns
+  a corner, which is why it shows more wipe moves.
+- **Bridge direction**: on the deck's first layer (Z 10.2), both programs lay the bridge lines
+  along X, from pillar to pillar (the most common direction by length is 0° in both).
+- **Bridge extrusion**: on that layer CAMpanion's bridge moves extrude 30.7 mm against
+  PrusaSlicer's 39.5 mm. PrusaSlicer's bridge lines also cover 1 418 mm of path against 1 117 mm;
+  they run further onto the pillars than CAMpanion's anchor of one bead spacing. The whole layer is
+  17 % lighter; the layer above is within 4 %.
+- **Internal bridges** (block, Z 9.4): the lengths match (604 / 612 mm of bridge path, both at
+  45°). CAMpanion extrudes about 37 % less there, because it lays a solid bead at the user's 80 %
+  flow, while PrusaSlicer's internal bridge extrudes about 1.6 times as much per millimetre. Until
+  a print shows which is better, `flow_percent` is the user's control. Z 9.2 (the last sparse
+  layer) is still lighter than PrusaSlicer's, because CAMpanion has no infill anchors yet (0.36).

@@ -48,6 +48,10 @@ pub enum PathKind {
     Skirt,
     /// Brim.
     Brim,
+    /// Skin across a gap with nothing under it.
+    Bridge,
+    /// The first solid layer over sparse infill.
+    InternalBridge,
 }
 
 /// One extrusion path, in print order. A closed path returns to its first point.
@@ -74,6 +78,8 @@ pub struct PrintLayer {
     pub height: f64,
     /// Paths in print order.
     pub paths: Vec<PrintPath>,
+    /// Travel routing regions: the inside of each island's external perimeter centre line.
+    pub comb: crate::comb::Comb,
 }
 
 /// Something the user should know about the slice. None of these stops the slice.
@@ -183,7 +189,16 @@ pub fn slice(mesh: &Mesh, settings: &SliceSettings, shift_xy: [f64; 2]) -> Resul
             }
         }
         order_parts(parts, index, &mut cursor, &mut last_seam, settings.seam, &mut paths);
-        layers.push(PrintLayer { index, z: top, height: h, paths });
+        let w_ext = crate::program::width_of(PathKind::ExternalPerimeter, index, settings);
+        let mut regions = Vec::new();
+        for island in islands {
+            // An island too thin to offset has no inside to route through; travels near it stay straight.
+            if let Ok(offs) = offset_island(island, w_ext / 2.0) {
+                regions.extend(offs);
+            }
+        }
+        let comb = crate::comb::Comb::new(&regions, w_ext / 2.0).unwrap_or_default();
+        layers.push(PrintLayer { index, z: top, height: h, paths, comb });
     }
     Ok(SlicedPrint { layers, warnings, model_height })
 }
@@ -298,7 +313,23 @@ fn fill_paths(
     let mut over_air = 0.0;
     let mut fills = Vec::new();
     let mut ordered = Vec::new();
-    let skins = scan_pass(area, layer, h, s, raw, layer_angle, &[PathKind::Top, PathKind::Bottom, PathKind::Solid], 1.0, &mut over_air);
+    // Bridging: the layer below counts as support only one solid bead spacing in from its edge,
+    // so bridge lines run that far onto it at both ends (the anchor).
+    let bridging = s.bridges.is_some() && layer > 0;
+    let anchored_below: Option<Vec<Island>> = if bridging {
+        let anchor = bead_spacing(crate::program::width_of(PathKind::Solid, layer, s), h);
+        let below = raw.get(layer - 1).map_or(&[][..], Vec::as_slice);
+        Some(below.iter().filter_map(|i| offset_island(i, anchor).ok()).flatten().collect())
+    } else {
+        None
+    };
+    let internal = layer > 0 && s.infill_density < 1.0 && s.bridges.is_some_and(|b| b.internal);
+    let ctx = Ctx { below: anchored_below.as_deref(), internal };
+    let mut skin_kinds = vec![PathKind::Top, PathKind::Bottom, PathKind::Solid];
+    if internal {
+        skin_kinds.push(PathKind::InternalBridge);
+    }
+    let skins = scan_pass(area, layer, h, s, raw, layer_angle, &skin_kinds, 1.0, &ctx, &mut over_air);
     for path in skins {
         if path.kind == PathKind::Top && s.top_fill == TopFill::Monotonic {
             ordered.push(path);
@@ -306,16 +337,21 @@ fn fill_paths(
             fills.push(path);
         }
     }
+    if let Some(below) = ctx.below
+        && let Some(angle) = bridge_angle(area, layer, h, s, below, layer_angle)
+    {
+        fills.extend(scan_pass(area, layer, h, s, raw, angle, &[PathKind::Bridge], 1.0, &ctx, &mut over_air));
+    }
     if s.infill_density > 0.0 {
         match s.infill_pattern {
-            InfillPattern::Lines => fills.extend(scan_pass(area, layer, h, s, raw, layer_angle, &[PathKind::Infill], 1.0, &mut over_air)),
+            InfillPattern::Lines => fills.extend(scan_pass(area, layer, h, s, raw, layer_angle, &[PathKind::Infill], 1.0, &ctx, &mut over_air)),
             InfillPattern::Grid => {
                 // Both directions every layer at twice the spacing: the same material per layer.
                 for angle in [s.infill_angle_deg, s.infill_angle_deg + 90.0] {
-                    fills.extend(scan_pass(area, layer, h, s, raw, angle, &[PathKind::Infill], 2.0, &mut over_air));
+                    fills.extend(scan_pass(area, layer, h, s, raw, angle, &[PathKind::Infill], 2.0, &ctx, &mut over_air));
                 }
             }
-            InfillPattern::Gyroid => fills.extend(gyroid_pass(area, layer, z, h, s, raw)?),
+            InfillPattern::Gyroid => fills.extend(gyroid_pass(area, layer, z, h, s, raw, &ctx)?),
         }
     }
     if over_air > 0.0 {
@@ -324,12 +360,32 @@ fn fill_paths(
     Ok((fills, ordered))
 }
 
+/// Bridge planning for one layer's fill.
+struct Ctx<'a> {
+    /// When bridging: the layer below, inset by the anchor. It replaces that layer as support.
+    below: Option<&'a [Island]>,
+    /// Lay solid fill over sparse infill as an internal bridge.
+    internal: bool,
+}
+
 /// Coverage sets of the `top_layers` above and `bottom_layers` below, in a frame turned by
 /// `(cos, sin)`.
-fn neighbour_sets(layer: usize, s: &SliceSettings, raw: &[Vec<Island>], cos: f64, sin: f64) -> (Vec<Option<EdgeSet>>, Vec<Option<EdgeSet>>) {
+fn neighbour_sets(
+    layer: usize,
+    s: &SliceSettings,
+    raw: &[Vec<Island>],
+    cos: f64,
+    sin: f64,
+    ctx: &Ctx,
+) -> (Vec<Option<EdgeSet>>, Vec<Option<EdgeSet>>) {
     let neighbour = |i: isize| -> Option<EdgeSet> {
         let index = usize::try_from(i).ok()?;
         let islands = raw.get(index)?;
+        // When bridging, the layer directly below supports only its anchored (inset) area.
+        let islands = match ctx.below {
+            Some(below) if index + 1 == layer => below,
+            _ => islands.as_slice(),
+        };
         Some(edge_set(&rotated_loops(islands, cos, sin)))
     };
     let li = layer as isize;
@@ -349,6 +405,7 @@ fn scan_pass(
     angle_deg: f64,
     kinds: &[PathKind],
     spacing_scale: f64,
+    ctx: &Ctx,
     over_air: &mut f64,
 ) -> Vec<PrintPath> {
     let angle = angle_deg.to_radians();
@@ -358,7 +415,17 @@ fn scan_pass(
     let own = rotated_loops(area, cos_in, sin_in);
     let own_set = edge_set(&own);
     let Some(b) = poly::bounds(own.iter().flatten()) else { return Vec::new() };
-    let (above_all, below_all) = neighbour_sets(layer, s, raw, cos_in, sin_in);
+    let (above_all, below_all) = neighbour_sets(layer, s, raw, cos_in, sin_in, ctx);
+    // Layers whose coverage makes the layer below sparse infill: from `bottom_layers` under it
+    // to `top_layers` over it, itself included. Empty unless internal bridges are on.
+    let sparse_below: Vec<Option<EdgeSet>> = if ctx.internal {
+        let lo = layer as isize - 1 - s.bottom_layers as isize;
+        let hi = layer as isize - 1 + s.top_layers as isize;
+        (lo..=hi).map(|i| usize::try_from(i).ok().and_then(|i| raw.get(i)).map(|islands| edge_set(&rotated_loops(islands, cos_in, sin_in)))).collect()
+    } else {
+        vec![None]
+    };
+    let bridging = ctx.below.is_some();
     let above_one: Vec<Option<EdgeSet>> = above_all.first().cloned().into_iter().collect();
     let below_one: Vec<Option<EdgeSet>> = below_all.first().cloned().into_iter().collect();
     let mut out = Vec::new();
@@ -389,14 +456,21 @@ fn scan_pass(
             }
             let cov_above1 = coverage(&above_one, y);
             let cov_below1 = coverage(&below_one, y);
+            let solid = || {
+                let mid = scan::intersect(&scan::intersect(&inside, &cov_above1), &cov_below1);
+                let all = scan::intersect(&coverage(&above_all, y), &coverage(&below_all, y));
+                scan::subtract(&mid, &all)
+            };
             let keep = match kind {
+                // When bridging, skin over nothing is a bridge, whatever is above it.
+                PathKind::Top if bridging => scan::subtract(&scan::intersect(&inside, &cov_below1), &cov_above1),
                 PathKind::Top => scan::subtract(&inside, &cov_above1),
+                PathKind::Bottom if bridging => Vec::new(),
                 PathKind::Bottom => scan::subtract(&scan::intersect(&inside, &cov_above1), &cov_below1),
-                PathKind::Solid => {
-                    let mid = scan::intersect(&scan::intersect(&inside, &cov_above1), &cov_below1);
-                    let all = scan::intersect(&coverage(&above_all, y), &coverage(&below_all, y));
-                    scan::subtract(&mid, &all)
-                }
+                PathKind::Bridge => scan::subtract(&inside, &cov_below1),
+                PathKind::Solid if ctx.internal => scan::subtract(&solid(), &coverage(&sparse_below, y)),
+                PathKind::Solid => solid(),
+                PathKind::InternalBridge => scan::intersect(&solid(), &coverage(&sparse_below, y)),
                 _ => {
                     let all = scan::intersect(&coverage(&above_all, y), &coverage(&below_all, y));
                     scan::intersect(&inside, &all)
@@ -423,7 +497,7 @@ fn scan_pass(
 
 /// Gyroid sparse infill, clipped to the infill area inset by half a line width and to the
 /// region covered by every skin layer above and below (where sparse infill belongs).
-fn gyroid_pass(area: &[Island], layer: usize, z: f64, h: f64, s: &SliceSettings, raw: &[Vec<Island>]) -> Result<Vec<PrintPath>> {
+fn gyroid_pass(area: &[Island], layer: usize, z: f64, h: f64, s: &SliceSettings, raw: &[Vec<Island>], ctx: &Ctx) -> Result<Vec<PrintPath>> {
     let width = crate::program::width_of(PathKind::Infill, layer, s);
     let spacing = bead_spacing(width, h);
     let mut inset = Vec::new();
@@ -433,7 +507,7 @@ fn gyroid_pass(area: &[Island], layer: usize, z: f64, h: f64, s: &SliceSettings,
     let loops: Vec<Vec<P2>> = inset.iter().flat_map(|i| loops_of(i).cloned()).collect();
     let Some(b) = poly::bounds(loops.iter().flatten()) else { return Ok(Vec::new()) };
     let own = edge_set(&loops);
-    let (above, below) = neighbour_sets(layer, s, raw, 1.0, 0.0);
+    let (above, below) = neighbour_sets(layer, s, raw, 1.0, 0.0, ctx);
     let inside = |p: P2| -> bool {
         let at = |spans: &Spans| spans.iter().any(|(x0, x1)| p[0] > *x0 && p[0] < *x1);
         at(&own.spans(p[1])) && at(&coverage(&above, p[1])) && at(&coverage(&below, p[1]))
@@ -445,6 +519,69 @@ fn gyroid_pass(area: &[Island], layer: usize, z: f64, h: f64, s: &SliceSettings,
     let area_set = edge_set(&area_loops);
     let chains = join_pieces(curves, 3.0 * spacing / s.infill_density, &area_set);
     Ok(chains.into_iter().map(|points| PrintPath { kind: PathKind::Infill, width, points, closed: false }).collect())
+}
+
+/// Bridge direction for an infill area over `below` (the anchored support), tried at 0°, 1°, ...
+/// 179° from `start_deg`. A run over nothing is anchored when it has support at both ends inside
+/// the area. The direction with the least unanchored run length wins (within 1 % of the run
+/// length over nothing); among those, the one whose longest run is shortest, so lines go from
+/// support to support the short way. `None` when nothing in the area is over nothing.
+fn bridge_angle(area: &[Island], layer: usize, h: f64, s: &SliceSettings, below: &[Island], start_deg: f64) -> Option<f64> {
+    let width = crate::program::width_of(PathKind::Bridge, layer, s);
+    let spacing = bead_spacing(width, h);
+    if !(spacing.is_finite() && spacing > 0.0) {
+        return None;
+    }
+    // (degrees, unanchored length, longest run)
+    let mut best: Option<(f64, f64, f64)> = None;
+    let mut tolerance = 0.0;
+    for step in 0..180u32 {
+        let deg = start_deg + f64::from(step);
+        let angle = deg.to_radians();
+        let (cos_in, sin_in) = ((-angle).cos(), (-angle).sin());
+        let own = rotated_loops(area, cos_in, sin_in);
+        let own_set = edge_set(&own);
+        let below_set = edge_set(&rotated_loops(below, cos_in, sin_in));
+        let b = poly::bounds(own.iter().flatten())?;
+        let k0 = (b[1] / spacing).floor() as i64 - 1;
+        let k1 = (b[3] / spacing).ceil() as i64 + 1;
+        if k1 - k0 > 2_000_000 {
+            return None;
+        }
+        let (mut longest, mut free, mut total) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for k in k0..=k1 {
+            let y = (k as f64 + 0.5) * spacing;
+            let support = below_set.spans(y);
+            for span in scan::shrink(&own_set.spans(y), spacing / 2.0) {
+                for (x0, x1) in scan::subtract(&vec![span], &support) {
+                    let run = x1 - x0;
+                    if run < width {
+                        continue;
+                    }
+                    longest = longest.max(run);
+                    total += run;
+                    let anchored = x0 > span.0 + 1e-9 && x1 < span.1 - 1e-9;
+                    if !anchored {
+                        free += run;
+                    }
+                }
+            }
+        }
+        if step == 0 {
+            if total <= 0.0 {
+                return None;
+            }
+            tolerance = 0.01 * total;
+        }
+        let better = match best {
+            None => true,
+            Some((_, best_free, best_longest)) => free < best_free - tolerance || (free <= best_free + tolerance && longest < best_longest - 1e-9),
+        };
+        if better {
+            best = Some((deg, free, longest));
+        }
+    }
+    best.map(|(deg, _, _)| deg)
 }
 
 /// Greedy nearest-end joining of open pieces. A piece joins the current chain when the gap from

@@ -841,12 +841,26 @@ pub enum PrintFeature {
     Skirt,
     /// Brim attached to the part.
     Brim,
+    /// Skin laid across a gap with nothing under it.
+    Bridge,
+    /// The first solid layer laid over sparse infill.
+    InternalBridge,
 }
 
 impl PrintFeature {
     /// Every feature, in a stable order.
-    pub const ALL: [PrintFeature; 8] =
-        [Self::ExternalPerimeter, Self::Perimeter, Self::Infill, Self::Solid, Self::Top, Self::Bottom, Self::Skirt, Self::Brim];
+    pub const ALL: [PrintFeature; 10] = [
+        Self::ExternalPerimeter,
+        Self::Perimeter,
+        Self::Infill,
+        Self::Solid,
+        Self::Top,
+        Self::Bottom,
+        Self::Skirt,
+        Self::Brim,
+        Self::Bridge,
+        Self::InternalBridge,
+    ];
 
     /// File and report name.
     pub fn as_str(self) -> &'static str {
@@ -859,6 +873,8 @@ impl PrintFeature {
             Self::Bottom => "bottom",
             Self::Skirt => "skirt",
             Self::Brim => "brim",
+            Self::Bridge => "bridge",
+            Self::InternalBridge => "internal_bridge",
         }
     }
 }

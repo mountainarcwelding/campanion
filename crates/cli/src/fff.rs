@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use campanion_fff::{
-    Brim, Cooling, FanPlan, InfillPattern, PrintParams, Seam, Skirt, SliceSettings, SliceWarning, SlicedPrint, Speeds, Temps, TopFill, Widths,
-    build_program, verify_options,
+    BridgeParams, Bridges, Brim, Cooling, FanPlan, InfillPattern, PrintParams, Seam, Skirt, SliceSettings, SliceWarning, SlicedPrint, Speeds, Temps,
+    TopFill, Widths, build_program, verify_options,
 };
 use campanion_ir::{Document, verify_fff};
 use campanion_post::{EMode, FffPost, FffSetup, builtin_fff, builtin_fff_ids, compare_fff, load_fff_post, post_fff, read_back_fff};
@@ -257,6 +257,8 @@ pub struct Process {
     pub zhop: Option<f64>,
     pub approach_height: Option<f64>,
     pub end_lift: Option<f64>,
+    pub wipe: Option<f64>,
+    pub bridge: Option<BridgeParams>,
 }
 
 /// A loaded FFF job.
@@ -294,6 +296,8 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
             "zhop",
             "approach_height",
             "end_lift",
+            "wipe",
+            "bridge",
         ],
         p,
     );
@@ -388,6 +392,55 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
     let zhop = k.opt_num(map, "zhop", p);
     let approach_height = k.opt_num(map, "approach_height", p);
     let end_lift = k.opt_num(map, "end_lift", p);
+    let mut wipe = None;
+    if let Some(wm) = k.obj(map, "wipe", p, false) {
+        k.allow(wm, &["distance"], "process.wipe.");
+        wipe = k.num(wm, "distance", "process.wipe.");
+        if let Some(d) = wipe
+            && !(d.is_finite() && d > 0.0)
+        {
+            k.bad.push("process.wipe.distance must be a positive number of millimetres".into());
+        }
+    }
+    let mut bridges = None;
+    let mut bridge = None;
+    if let Some(bm) = k.obj(map, "bridge", p, false) {
+        let bp = "process.bridge.";
+        k.allow(bm, &["internal", "flow_percent", "speed", "fan_percent"], bp);
+        let internal = match bm.get("internal") {
+            Some(Value::Bool(b)) => Some(*b),
+            None | Some(Value::Null) => {
+                k.missing.push("process.bridge.internal".into());
+                None
+            }
+            Some(_) => {
+                k.bad.push("process.bridge.internal must be true or false".into());
+                None
+            }
+        };
+        let flow = k.num(bm, "flow_percent", bp);
+        let speed = k.num(bm, "speed", bp);
+        let fan = k.num(bm, "fan_percent", bp);
+        if let Some(f) = flow
+            && !(f.is_finite() && f > 0.0)
+        {
+            k.bad.push("process.bridge.flow_percent must be more than 0".into());
+        }
+        if let Some(v) = speed
+            && !(v.is_finite() && v > 0.0)
+        {
+            k.bad.push("process.bridge.speed must be more than 0 mm/s".into());
+        }
+        if let Some(f) = fan
+            && !(f.is_finite() && (0.0..=100.0).contains(&f))
+        {
+            k.bad.push("process.bridge.fan_percent must be between 0 and 100".into());
+        }
+        if let (Some(internal), Some(flow), Some(speed), Some(fan)) = (internal, flow, speed, fan) {
+            bridges = Some(Bridges { internal });
+            bridge = Some(BridgeParams { flow_ratio: flow / 100.0, speed, fan: fan / 100.0 });
+        }
+    }
     if approach_height.is_none() && zhop.is_none() {
         k.missing.push("process.approach_height (required when zhop is not set)".into());
     }
@@ -413,6 +466,7 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
             seam: seam?,
             infill_pattern: pattern?,
             top_fill: top_fill?,
+            bridges,
         },
         speeds: Speeds {
             perimeter: speed[0],
@@ -428,6 +482,8 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
         zhop,
         approach_height,
         end_lift,
+        wipe,
+        bridge,
     })
 }
 
@@ -617,6 +673,8 @@ pub fn run_job(job: &FffJob, base: &Path, store: &ProfileStore) -> Result<FffOut
         zhop: job.process.zhop,
         approach_height: job.process.approach_height,
         end_lift: job.process.end_lift,
+        wipe: job.process.wipe,
+        bridge: job.process.bridge,
         speeds: job.process.speeds,
         temps: Temps {
             nozzle: filament.nozzle_temp,

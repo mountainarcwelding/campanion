@@ -25,6 +25,7 @@ use campanion_ir::{
     ClBlock, ClMotion, ClPath, CompensationMode, Event, Feeds, FffVerifyOptions, Heater, MoveRole, Pose, PrintFeature, Program, Vec3,
 };
 
+use crate::comb::Comb;
 use crate::error::{FffError, Result, invalid};
 use crate::plan::{PathKind, PrintPath, SlicedPrint};
 use crate::poly::{self, P2};
@@ -52,6 +53,17 @@ pub struct Temps {
     pub nozzle_first_layer: f64,
     pub bed: f64,
     pub bed_first_layer: f64,
+}
+
+/// How bridges print. Every value is the user's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BridgeParams {
+    /// Bridge extrusion as a fraction of the solid bead (1 = same as solid).
+    pub flow_ratio: f64,
+    /// Bridge speed, millimetres per second. Not slowed for layer cooling.
+    pub speed: f64,
+    /// Part fan while bridging, fraction of full speed.
+    pub fan: f64,
 }
 
 /// Part fan as fractions of full speed.
@@ -92,6 +104,11 @@ pub struct PrintParams {
     /// Absolute Z for the first XY approach, millimetres. When absent, first-layer height
     /// plus `zhop` is used; if both are absent the job is refused.
     pub approach_height: Option<f64>,
+    /// Wipe distance, millimetres: on a retraction after printing, move back along the path just
+    /// printed for up to this far while retracting. `None` retracts in place.
+    pub wipe: Option<f64>,
+    /// Bridge values; required when the slice has bridge paths.
+    pub bridge: Option<BridgeParams>,
     /// Relative Z lift after the last extrusion, millimetres. When absent, `zhop` is used;
     /// if both are absent the nozzle is lifted to `approach_height` when that is higher.
     pub end_lift: Option<f64>,
@@ -114,11 +131,13 @@ pub fn feature_of(kind: PathKind) -> PrintFeature {
         PathKind::Bottom => PrintFeature::Bottom,
         PathKind::Skirt => PrintFeature::Skirt,
         PathKind::Brim => PrintFeature::Brim,
+        PathKind::Bridge => PrintFeature::Bridge,
+        PathKind::InternalBridge => PrintFeature::InternalBridge,
     }
 }
 
 /// Every path kind.
-pub const ALL_KINDS: [PathKind; 8] = [
+pub const ALL_KINDS: [PathKind; 10] = [
     PathKind::ExternalPerimeter,
     PathKind::Perimeter,
     PathKind::Infill,
@@ -127,6 +146,8 @@ pub const ALL_KINDS: [PathKind; 8] = [
     PathKind::Bottom,
     PathKind::Skirt,
     PathKind::Brim,
+    PathKind::Bridge,
+    PathKind::InternalBridge,
 ];
 
 /// Extrusion width of a kind on a layer.
@@ -138,7 +159,7 @@ pub fn width_of(kind: PathKind, layer: usize, s: &SliceSettings) -> f64 {
         PathKind::ExternalPerimeter => s.widths.external_perimeter,
         PathKind::Perimeter => s.widths.perimeter,
         PathKind::Infill => s.widths.infill,
-        PathKind::Solid | PathKind::Bottom => s.widths.solid,
+        PathKind::Solid | PathKind::Bottom | PathKind::Bridge | PathKind::InternalBridge => s.widths.solid,
         PathKind::Top => s.widths.top,
         PathKind::Skirt | PathKind::Brim => s.widths.first_layer,
     }
@@ -165,6 +186,22 @@ fn speed_of(kind: PathKind, layer: usize, p: &PrintParams) -> f64 {
         PathKind::Solid | PathKind::Bottom => p.speeds.solid,
         PathKind::Top => p.speeds.top,
         PathKind::Skirt | PathKind::Brim => p.speeds.first_layer,
+        // Bridge paths need bridge values; build_program refuses them otherwise.
+        PathKind::Bridge | PathKind::InternalBridge => p.bridge.map_or(p.speeds.solid, |b| b.speed),
+    }
+}
+
+/// Whether a kind is printed with the bridge values.
+pub fn is_bridge(kind: PathKind) -> bool {
+    matches!(kind, PathKind::Bridge | PathKind::InternalBridge)
+}
+
+/// Filament per millimetre of a path of `kind`: bridges scale the bead by the bridge flow ratio.
+fn kind_per_mm(kind: PathKind, width: f64, height: f64, p: &PrintParams) -> f64 {
+    let base = filament_per_mm(width, height, p);
+    match (is_bridge(kind), p.bridge) {
+        (true, Some(b)) => base * b.flow_ratio,
+        _ => base,
     }
 }
 
@@ -218,6 +255,22 @@ impl PrintParams {
         if !(self.retract_length.is_finite() && self.retract_length >= 0.0) {
             bad.push("retract length must be zero or more".into());
         }
+        if let Some(w) = self.wipe
+            && !(w.is_finite() && w > 0.0)
+        {
+            bad.push("wipe distance must be a positive number".into());
+        }
+        if let Some(b) = self.bridge {
+            if !(b.flow_ratio.is_finite() && b.flow_ratio > 0.0) {
+                bad.push(format!("bridge flow ratio must be positive (got {})", b.flow_ratio));
+            }
+            if !(b.speed.is_finite() && b.speed > 0.0) {
+                bad.push(format!("bridge speed must be positive (got {})", b.speed));
+            }
+            if !(b.fan.is_finite() && (0.0..=1.0).contains(&b.fan)) {
+                bad.push(format!("bridge fan must be between 0 and 1 (got {})", b.fan));
+            }
+        }
         if !(self.retract_min_travel.is_finite() && self.retract_min_travel >= 0.0) {
             bad.push("retract min travel must be zero or more".into());
         }
@@ -248,6 +301,8 @@ struct Builder<'a> {
     /// approach can raise Z without writing X/Y.
     pos: [Option<f64>; 3],
     feature: Option<PathKind>,
+    /// The path printed last (points, closed) when nothing has moved since, for a wipe.
+    last_path: Option<(Vec<P2>, bool)>,
 }
 
 fn pose(x: f64, y: f64, z: f64) -> Result<Pose> {
@@ -304,8 +359,9 @@ impl Builder<'_> {
         Ok(())
     }
 
-    /// Travel to `to` at layer height `z`.
-    fn travel(&mut self, to: P2, z: f64) -> Result<()> {
+    /// Travel to `to` at layer height `z`, routed inside the part through `comb` when both ends
+    /// are in one region.
+    fn travel(&mut self, to: P2, z: f64, comb: &Comb) -> Result<()> {
         let p = self.p;
         if self.pos.iter().any(Option::is_none) {
             // Start Z is unknown after the user's start G-code. Raise to the
@@ -315,16 +371,31 @@ impl Builder<'_> {
             self.rapid([to[0], to[1], approach], p.speeds.travel, true, false)?;
             return self.rapid([to[0], to[1], z], p.speeds.z, false, true);
         }
-        let cur = self.tip()?;
-        let d = poly::dist([cur[0], cur[1]], to);
-        let retract = d > p.retract_min_travel && p.retract_length > 0.0;
+        let start = self.tip()?;
+        let planned = {
+            let from = [start[0], start[1]];
+            let mut route = vec![from];
+            route.extend(comb.route(from, to).unwrap_or_default());
+            route.push(to);
+            poly::path_length(&route, false)
+        };
+        let retract = planned > p.retract_min_travel && p.retract_length > 0.0;
+        let trail = self.last_path.take();
         if retract {
-            self.filament(-p.retract_length, MoveRole::Retract)?;
+            match (p.wipe, trail) {
+                (Some(distance), Some((points, closed))) => self.wipe(&points, closed, distance, start[2])?,
+                _ => self.filament(-p.retract_length, MoveRole::Retract)?,
+            }
         }
+        let cur = self.tip()?;
+        let from = [cur[0], cur[1]];
+        let via = comb.route(from, to).unwrap_or_default();
         let hop = if retract { p.zhop.unwrap_or(0.0) } else { 0.0 };
         let travel_z = z.max(cur[2]) + hop;
         self.rapid([cur[0], cur[1], travel_z], p.speeds.z, false, true)?;
-        self.rapid([to[0], to[1], travel_z], p.speeds.travel, true, false)?;
+        for q in via.iter().chain(std::iter::once(&to)) {
+            self.rapid([q[0], q[1], travel_z], p.speeds.travel, true, false)?;
+        }
         self.rapid([to[0], to[1], z], p.speeds.z, false, true)?;
         if retract {
             self.filament(p.retract_length, MoveRole::Plunge)?;
@@ -332,14 +403,71 @@ impl Builder<'_> {
         Ok(())
     }
 
-    fn path(&mut self, path: &PrintPath, z: f64, h: f64, feed_mm_s: f64) -> Result<()> {
+    /// Retract while moving back over the path just printed, up to `distance`. The whole
+    /// retraction is spread over the wipe, and the feed is capped so the filament is pulled no
+    /// faster than the retraction speed.
+    fn wipe(&mut self, points: &[P2], closed: bool, distance: f64, z: f64) -> Result<()> {
+        let p = self.p;
+        // Closed loops end where they start: carry on round the loop. Open paths: go back.
+        let trail: Vec<P2> =
+            if closed { points.iter().skip(1).chain(points.first()).copied().collect() } else { points.iter().rev().skip(1).copied().collect() };
+        let mut cur = match (closed, points.first(), points.last()) {
+            (true, Some(f), _) => *f,
+            (false, _, Some(l)) => *l,
+            _ => return self.filament(-p.retract_length, MoveRole::Retract),
+        };
+        let mut moves: Vec<(P2, f64)> = Vec::new();
+        let mut left = distance;
+        for q in trail {
+            let d = poly::dist(cur, q);
+            if d <= 0.0 {
+                continue;
+            }
+            if d >= left {
+                let t = left / d;
+                let end = [cur[0] + t * (q[0] - cur[0]), cur[1] + t * (q[1] - cur[1])];
+                moves.push((end, left));
+                break;
+            }
+            moves.push((q, d));
+            left -= d;
+            cur = q;
+        }
+        let total: f64 = moves.iter().map(|m| m.1).sum();
+        if total <= 1e-3 {
+            return self.filament(-p.retract_length, MoveRole::Retract);
+        }
+        let feed = p.speeds.travel.min(total * p.retract_speed / p.retract_length);
+        for (q, d) in moves {
+            self.blocks.push(ClBlock::Motion(ClMotion::Linear {
+                to: pose(q[0], q[1], z)?,
+                feed: feed * 60.0,
+                role: MoveRole::Retract,
+                power: None,
+                extrude_mm: Some(-p.retract_length * d / total),
+            }));
+            self.pos = [Some(q[0]), Some(q[1]), Some(z)];
+        }
+        Ok(())
+    }
+
+    /// Travel to the start of `path`, then set the fan.
+    fn fan_before(&mut self, path: &PrintPath, z: f64, comb: &Comb, fraction: f64) -> Result<()> {
+        if let Some(first) = path.points.first().copied() {
+            self.travel(first, z, comb)?;
+        }
+        self.event(Event::Fan { fraction });
+        Ok(())
+    }
+
+    fn path(&mut self, path: &PrintPath, z: f64, h: f64, feed_mm_s: f64, comb: &Comb) -> Result<()> {
         let Some(first) = path.points.first().copied() else { return Ok(()) };
-        self.travel(first, z)?;
+        self.travel(first, z, comb)?;
         if self.feature != Some(path.kind) {
             self.event(Event::Feature { feature: feature_of(path.kind) });
             self.feature = Some(path.kind);
         }
-        let per_mm = filament_per_mm(path.width, h, self.p);
+        let per_mm = kind_per_mm(path.kind, path.width, h, self.p);
         let closing = if path.closed { Some(first) } else { None };
         let mut cur = first;
         for q in path.points.iter().skip(1).copied().chain(closing) {
@@ -357,6 +485,7 @@ impl Builder<'_> {
             cur = q;
             self.pos = [Some(q[0]), Some(q[1]), Some(z)];
         }
+        self.last_path = Some((path.points.clone(), path.closed));
         Ok(())
     }
 }
@@ -382,7 +511,11 @@ fn layer_time(paths: &[PrintPath], p: &PrintParams, speed: &dyn Fn(PathKind, f64
 /// Build the extruder program.
 pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>) -> Result<Program> {
     p.validate()?;
-    let mut b = Builder { p, blocks: Vec::new(), pos: [None; 3], feature: None };
+    let bridged = print.layers.iter().any(|l| l.paths.iter().any(|path| is_bridge(path.kind)));
+    if bridged && p.bridge.is_none() {
+        return Err(invalid("the slice has bridges: bridge flow ratio, speed and fan are required"));
+    }
+    let mut b = Builder { p, blocks: Vec::new(), pos: [None; 3], feature: None, last_path: None };
     let t = p.temps;
     b.event(Event::Heater { heater: Heater::Bed, celsius: t.bed_first_layer, wait: false });
     b.event(Event::Heater { heater: Heater::Nozzle, celsius: t.nozzle_first_layer, wait: false });
@@ -408,8 +541,9 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
         let h = layer.height;
         let capped = |kind: PathKind, width: f64| -> f64 {
             let base = speed_of(kind, layer.index, p);
+            let fil_area = filament_area(p.filament_diameter);
             match p.max_volumetric {
-                Some(limit) => base.min(limit / (bead_area(width, h) * p.flow_multiplier)),
+                Some(limit) => base.min(limit / (kind_per_mm(kind, width, h, p) * fil_area)),
                 None => base,
             }
         };
@@ -422,11 +556,23 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
         }
         for path in &layer.paths {
             let base = capped(path.kind, path.width);
-            let mut feed = base * slow;
-            if let Some(c) = p.cooling {
+            // Bridges keep their own speed: slowing them for cooling would let them sag.
+            let mut feed = if is_bridge(path.kind) { base } else { base * slow };
+            if let Some(c) = p.cooling
+                && !is_bridge(path.kind)
+            {
                 feed = feed.max(c.min_speed.min(base));
             }
-            b.path(path, layer.z, h, feed)?;
+            let want_fan = match (is_bridge(path.kind), p.bridge) {
+                (true, Some(bp)) => bp.fan,
+                _ => level,
+            };
+            if fan_level != Some(want_fan) {
+                // Switch the fan where the nozzle is about to print the path, after the travel.
+                b.fan_before(path, layer.z, &layer.comb, want_fan)?;
+                fan_level = Some(want_fan);
+            }
+            b.path(path, layer.z, h, feed, &layer.comb)?;
         }
     }
     let last = b.tip().map_err(|_| invalid("nothing to print: the slice has no paths"))?;
@@ -461,8 +607,8 @@ pub fn verify_options(settings: &SliceSettings, p: &PrintParams, bed: [f64; 4], 
     let mut flow_first_layer = BTreeMap::new();
     let mut flow = BTreeMap::new();
     for kind in ALL_KINDS {
-        flow_first_layer.insert(feature_of(kind), filament_per_mm(width_of(kind, 0, settings), settings.first_layer_height, p));
-        flow.insert(feature_of(kind), filament_per_mm(width_of(kind, 1, settings), settings.layer_height, p));
+        flow_first_layer.insert(feature_of(kind), kind_per_mm(kind, width_of(kind, 0, settings), settings.first_layer_height, p));
+        flow.insert(feature_of(kind), kind_per_mm(kind, width_of(kind, 1, settings), settings.layer_height, p));
     }
     FffVerifyOptions {
         bed,
@@ -474,6 +620,7 @@ pub fn verify_options(settings: &SliceSettings, p: &PrintParams, bed: [f64; 4], 
         max_volumetric: p.max_volumetric,
         relative_tolerance: 1e-9,
         approach_height: approach_z(settings.first_layer_height, p).unwrap_or(f64::NAN),
+        wipe_max: if p.retract_length > 0.0 { p.wipe } else { None },
     }
 }
 
