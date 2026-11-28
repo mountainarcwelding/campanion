@@ -13,8 +13,9 @@
 //!
 //! Support lines run at the support angle (and also at 90° to it for the grid), `spacing` apart;
 //! interface lines run at 90° to the support angle, `interface_spacing` apart. Lines on one layer
-//! are joined into zigzags whose connectors cross no keep-out edge (the grown part on the layer
-//! and the part within the Z gaps).
+//! are joined into zigzags whose connectors cross no keep-out edge: the part on the layer grown
+//! by the XY gap (line ends sit half a bead further out, so a connector may run along them), and
+//! the part within the Z gaps.
 
 use crate::error::Result;
 use crate::plan::{PathKind, PrintPath, edge_set, loops_of, rotated_loops, zigzag};
@@ -65,10 +66,12 @@ pub(crate) fn support_paths(raw: &[Vec<Island>], heights: &[f64], s: &SliceSetti
     let width_at = |l: usize| crate::program::width_of(PathKind::Support, l, s);
     let mut grown: Vec<Vec<Island>> = Vec::with_capacity(n);
     let mut avoid: Vec<Vec<Island>> = Vec::with_capacity(n);
+    let mut fence: Vec<Vec<Island>> = Vec::with_capacity(n);
     for (l, islands) in raw.iter().enumerate() {
         let up = heights.get(l + 1).copied().unwrap_or(0.0);
         grown.push(grow(islands, up * tan)?);
         avoid.push(grow(islands, sp.xy_gap + width_at(l) / 2.0)?);
+        fence.push(grow(islands, sp.xy_gap)?);
     }
     let mut passes = vec![(sp.angle_deg, sp.spacing, Want::Body)];
     if sp.pattern == SupportPattern::Grid {
@@ -134,8 +137,9 @@ pub(crate) fn support_paths(raw: &[Vec<Island>], heights: &[f64], s: &SliceSetti
             if !any {
                 continue;
             }
-            // Connectors may not cross the grown part here nor the part inside the Z gaps.
-            let mut keep_out: Vec<Vec<P2>> = avoid.get(l).map(|a| rotated_loops(a, cos_in, sin_in)).unwrap_or_default();
+            // Connectors may not cross the part grown by the XY gap here, nor the part inside
+            // the Z gaps.
+            let mut keep_out: Vec<Vec<P2>> = fence.get(l).map(|a| rotated_loops(a, cos_in, sin_in)).unwrap_or_default();
             for j in 1..=gap {
                 for i in [l + j, l.wrapping_sub(j)] {
                     if let Some(islands) = raw.get(i) {

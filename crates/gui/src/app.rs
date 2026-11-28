@@ -957,6 +957,11 @@ impl App {
                 (Workspace::Fdm, ModeTab::Slice, "fdm-slice-bridge-all-layers.png".to_string()),
                 (Workspace::Fdm, ModeTab::Slice, "fdm-slice-bridge-layer.png".to_string()),
                 (Workspace::Fdm, ModeTab::Slice, "fdm-slice-internal-bridge-layer.png".to_string()),
+                // examples/fff/example_support.fff.json: a post under an overhanging slab, with
+                // supports and interface, a thin fin with gap fill, infill anchors.
+                (Workspace::Fdm, ModeTab::Slice, "fdm-slice-support-all-layers.png".to_string()),
+                (Workspace::Fdm, ModeTab::Slice, "fdm-slice-support-interface-iso.png".to_string()),
+                (Workspace::Fdm, ModeTab::Slice, "fdm-slice-support-gap-fill-anchors-layer.png".to_string()),
             ]
         } else if l2_set {
             // The opened FILE as posted: Export (generic-output warning on a job without a
@@ -4161,7 +4166,9 @@ impl App {
     }
 
     fn prepare_fdm_screenshot(&mut self, name: &str) {
-        let wanted = if name.contains("gyroid") {
+        let wanted = if name.contains("support") {
+            "fff/example_support.fff.json"
+        } else if name.contains("gyroid") {
             "fff/example_gyroid.fff.json"
         } else if name.contains("bridge") {
             "fff/example_bridge.fff.json"
@@ -4183,7 +4190,18 @@ impl App {
         let has = |l: &campanion_view::FffLayerView, feature: PrintFeature| l.runs.iter().any(|r| r.feature == Some(feature));
         let first_with = |feature: PrintFeature| self.fdm.layers.iter().position(|l| has(l, feature)).unwrap_or(last);
         let last_with = |feature: PrintFeature| self.fdm.layers.iter().rposition(|l| has(l, feature)).unwrap_or(last);
-        let standard = if name.contains("internal-bridge-layer") {
+        let standard = if name.contains("support-interface") {
+            // Every layer up to the top interface layer, from the side.
+            self.fdm.layer = last_with(PrintFeature::SupportInterface);
+            campanion_view::StandardView::Iso
+        } else if name.contains("support-gap-fill") {
+            // One support layer from above: support, travel round the post, anchored infill
+            // in the post and gap fill in the fin.
+            self.fdm.layer = (first_with(PrintFeature::Support) + 20).min(last_with(PrintFeature::Support));
+            self.fdm.single = true;
+            self.fdm.travels = true;
+            campanion_view::StandardView::Top
+        } else if name.contains("internal-bridge-layer") {
             // The deck's own internal bridge over its sparse infill (the last one).
             self.fdm.layer = last_with(PrintFeature::InternalBridge);
             self.fdm.single = true;

@@ -165,3 +165,12 @@ fn bad_support_values_are_refused() {
     let err = build_program(&print, &params(), None).expect_err("needs speeds").to_string();
     assert!(err.contains("support"), "{err}");
 }
+
+#[test]
+fn support_rows_beside_the_part_join_into_zigzags() {
+    // Every row on a support layer ends on the XY gap beside the post; connectors may run there.
+    let (print, _) = sliced(tee(), Some(support(0.2, SupportPattern::Lines)));
+    let paths = kinds(&print, 3, PathKind::Support);
+    // Two blocks (left and right of the post), each one zigzag.
+    assert_eq!(paths.len(), 2, "{}", paths.len());
+}
