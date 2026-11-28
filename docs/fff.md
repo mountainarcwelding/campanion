@@ -38,10 +38,26 @@ refused. When the checks fail, no G-code is written.
 - `line_width`: `external_perimeter`, `perimeter`, `infill`, `solid`, `top`, `first_layer` (the
   first layer, skirt and brim use `first_layer`)
 - `perimeters`, `top_layers`, `bottom_layers`: whole numbers
-- `infill`: `density_percent` (0 for none, 100 for solid), `angle_deg` (odd layers add 90°)
+- `infill`: `density_percent` (0 for none, 100 for solid), `angle_deg`, and `pattern`:
+  - `lines`: parallel lines at `angle_deg`, odd layers add 90°
+  - `grid`: lines at `angle_deg` and `angle_deg + 90°` on every layer, each set at twice the line
+    spacing, so the material per layer is the same as `lines`
+  - `gyroid`: the cross-section of the gyroid surface `sin x·cos y + sin y·cos z + sin z·cos x = 0`
+    at each layer's height, scaled so the curve length per area matches `lines` at the same
+    density (the unit gyroid's length per area is measured numerically, not taken from a table).
+    `angle_deg` does not turn it. Curves are clipped to the infill area inset by half a line width.
 - `speeds`: `perimeter`, `external_perimeter`, `infill`, `solid`, `top`, `first_layer`, `travel`, `z`
 - `retract_min_travel`: travel longer than this is retracted; equal or shorter is not
-- `seam`: `aligned` (sharpest corner, else nearest the previous layer's seam) or `rear` (largest Y)
+- `seam`: where each closed loop starts
+  - `aligned`: sharpest concave corner, else nearest the previous layer's seam
+  - `rear`: largest Y
+  - `nearest`: the loop vertex nearest the nozzle (shortest travel)
+  - `random`: a vertex picked from your `seam_seed` (a whole number, required); the same job and
+    seed always give the same G-code
+  - `hint`: the loop vertex nearest your `seam_point` (`[x, y]` in bed millimetres, required)
+- `top_fill`: `zigzag` (lines joined into zigzags like the other skins) or `monotonic` (every line
+  of one row is laid before the next row, so each line goes down against lines on one side only;
+  direction alternates, with short connectors only where they stay inside)
 - `skirt`: optional `{ "loops", "distance" }` (distance from the part)
 - `brim`: optional `{ "loops" }`
 - `zhop`: optional lift on retracted travel
@@ -110,11 +126,16 @@ Start and end G-code placeholders: `{nozzle_temp}`, `{nozzle_temp_first_layer}`,
 `{first_layer_height}`, `{max_layer_z}`. `{{` and `}}` write literal braces. An unknown name is
 refused.
 
-## Not in F1
+## Sending to a printer
+
+`campanion send FILE.gcode --link NAME` uploads to PrusaLink (upload only unless `--start`). See
+[prusalink.md](prusalink.md).
+
+## Not yet
 
 Supports, bridges (no bridge flow or fan), overhang slowdown, travel routing around perimeters,
-wipe, gap fill, monotonic/grid/gyroid infill, variable width, ironing, arcs, multi-material, 3MF,
-thumbnails, and wave overhangs (F3). See [fdm-plan.md](fdm-plan.md).
+wipe, gap fill, infill anchors, variable width, ironing, arcs, multi-material, 3MF, thumbnails,
+and wave overhangs (F3). See [fdm-plan.md](fdm-plan.md).
 
 ## Safety notes
 

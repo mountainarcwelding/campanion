@@ -3,9 +3,8 @@
 **NOT yet tried on a real printer.** The upload has been tested only against a local mock server
 that follows Prusa's published API description. Check the file on the printer before you print.
 
-`campanion send` uploads G-code written by `campanion fff` to a printer running PrusaLink (for
-example PrusaLink on a Raspberry Pi), using only PrusaLink's documented local API: the OpenAPI
-description `spec/openapi.yaml` in Prusa's
+`campanion send` uploads G-code written by `campanion fff` to a printer running PrusaLink, using
+only PrusaLink's documented local API: the OpenAPI description `spec/openapi.yaml` in Prusa's
 [Prusa-Link-Web](https://github.com/prusa3d/Prusa-Link-Web) repository.
 
 **It uploads only.** The print starts only when you add `--start` (CLI) or tick "Start printing
