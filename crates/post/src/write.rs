@@ -26,10 +26,14 @@ use campanion_ir::{
     ProcessParams, Program, RotaryAxisKind, RotarySetup, SpindleSpeed, ToolPose, TurningSetup, Vec3, part_to_machine, solve_path, subdivide_path,
 };
 
-use crate::def::{ArcMode, FiveAxisContinuous, FiveAxisMode, PostDef, ProcessWords, RotaryFeedMode, TcpContinuous, TcpRapidRotary};
+use crate::def::{
+    ArcMode, FiveAxisContinuous, FiveAxisMode, HEAD_CHANGE_BEGIN, HEAD_CHANGE_END, PostDef, ProcessWords, RotaryFeedMode, TcpContinuous,
+    TcpRapidRotary,
+};
 use crate::error::{Result, invalid, unsupported};
 use crate::fmt::{format_dim, format_fixed, xy_text_eq};
 use crate::geom::{self, Xyz};
+use crate::headchange::HeadChangeSetup;
 use crate::interp::{self, PolarCurve, PolarFrame, PolarTarget};
 use crate::rotary::{self, angles_equal};
 use crate::toolchange::{ToolChangeSetup, ToolLength};
@@ -56,7 +60,44 @@ pub fn post_program(program: &Program, post: &PostDef, options: &PostOptions) ->
 /// `change.length` is a probe, applies the length offset, and splits the next rapid into X Y,
 /// then Z. A post without that block refuses a non-default `change` at the first tool change.
 pub fn post_program_with(program: &Program, post: &PostDef, options: &PostOptions, change: &ToolChangeSetup) -> Result<String> {
+    post_inner(program, post, options, change, &DEFAULT_HEADS, false)
+}
+
+/// Everything from the machine profile and job that a post needs beyond the program.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PostSetup {
+    /// Safe tool-change values.
+    pub change: ToolChangeSetup,
+    /// Head-change values, by head id.
+    pub heads: HeadChangeSetup,
+    /// Write [`GENERIC_OUTPUT_NOTICE`] right after the header: the job has no machine profile.
+    pub generic: bool,
+}
+
+/// Comment lines written right after the header of a program posted without a machine profile.
+/// They carry no sequence number, so the rest of the program keeps its numbers.
+pub const GENERIC_OUTPUT_NOTICE: [&str; 3] =
+    ["GENERIC OUTPUT: no machine profile.", "Not checked against any machine.", "Review before running. Use at operator's discretion."];
+
+/// [`post_program_with`] plus head changes and the generic-output notice.
+///
+/// A [`campanion_ir::Event::HeadChange`] needs a post with `head_change` and a
+/// [`crate::HeadSetup`] with offset lines for the incoming head; otherwise it is refused.
+/// With `setup.generic`, [`GENERIC_OUTPUT_NOTICE`] is written as comments right after the header.
+pub fn post_program_setup(program: &Program, post: &PostDef, options: &PostOptions, setup: &PostSetup) -> Result<String> {
+    post_inner(program, post, options, &setup.change, &setup.heads, setup.generic)
+}
+
+fn post_inner(
+    program: &Program,
+    post: &PostDef,
+    options: &PostOptions,
+    change: &ToolChangeSetup,
+    heads: &HeadChangeSetup,
+    generic: bool,
+) -> Result<String> {
     change.check()?;
+    heads.check()?;
     if !options.arc_tolerance.is_finite() || options.arc_tolerance < 0.0 {
         return Err(invalid("arc_tolerance must be finite and >= 0"));
     }
@@ -71,11 +112,15 @@ pub fn post_program_with(program: &Program, post: &PostDef, options: &PostOption
     let sections = crate::balance::channel_sections(program, post)?;
     let mut writer = Writer::new(post, options, program.rotary().copied(), program.turning(), program.five_axis());
     writer.change = change;
+    writer.heads = heads;
     writer.per_move_power = program_has_move_power(program);
     let name = sanitize(program.name().unwrap_or(""));
     let number = post.program_number.clone().unwrap_or_default();
     let header_vars = [("program_name", name.as_str()), ("program_number", number.as_str()), ("date-free!", "")];
     writer.templates("header", &post.header, &header_vars)?;
+    if generic {
+        writer.generic_notice()?;
+    }
     writer.begin_lathe()?;
     if let Some(sections) = sections {
         writer.begin_channels();
@@ -298,7 +343,11 @@ struct Writer<'a> {
     after_change: bool,
     /// Write the user's spin-up dwell after the next spindle start.
     spin_up_pending: bool,
+    /// Machine values for `head_change`.
+    heads: &'a HeadChangeSetup,
 }
+
+static DEFAULT_HEADS: std::sync::LazyLock<HeadChangeSetup> = std::sync::LazyLock::new(HeadChangeSetup::default);
 
 static DEFAULT_CHANGE: std::sync::LazyLock<ToolChangeSetup> = std::sync::LazyLock::new(ToolChangeSetup::default);
 
@@ -371,6 +420,7 @@ impl<'a> Writer<'a> {
             coolant_on: None,
             after_change: false,
             spin_up_pending: false,
+            heads: &DEFAULT_HEADS,
         }
     }
 
@@ -2077,7 +2127,7 @@ impl<'a> Writer<'a> {
             match event {
                 Event::ProcessOn { process: ProcessKind::Spindle, params } => return self.lathe_spindle_on(params),
                 Event::ProcessOff { process: ProcessKind::Spindle } => return self.lathe_spindle_off(),
-                Event::ToolChange { tool_id } => return self.lathe_tool_change(*tool_id),
+                Event::ToolChange { tool_id, .. } => return self.lathe_tool_change(*tool_id),
                 Event::CAxis { engage, .. } => return self.c_axis(*engage),
                 Event::SpindleBrake { spindle, clamp } => return self.spindle_brake(spindle, *clamp),
                 Event::SpindleOrient { spindle, angle_deg } => return self.spindle_orient(spindle, *angle_deg),
@@ -2152,7 +2202,7 @@ impl<'a> Writer<'a> {
                 self.note_pierce_dwell();
                 self.dwell(*seconds)
             }
-            Event::ToolChange { tool_id } => {
+            Event::ToolChange { tool_id, .. } => {
                 self.tool_id = Some(*tool_id);
                 if self.post.tool_change_sequence.is_some() {
                     return self.safe_tool_change(*tool_id);
@@ -2167,6 +2217,7 @@ impl<'a> Writer<'a> {
                 let tool = tool_id.to_string();
                 self.templates("tool_change", &lines, &[("tool", tool.as_str()), ("program_name", ""), ("date-free!", "")])
             }
+            Event::HeadChange { from, to } => self.head_change(from.as_deref(), to),
             Event::Coolant { mode } => self.coolant(*mode),
             Event::Comment { text } => self.comment(text),
             Event::Probe { toward, feed } => self.write_probe(toward.as_ref(), *feed),
@@ -3331,6 +3382,71 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// Process and coolant off, machine retract with the outgoing head's Z, the incoming head's
+    /// corridor, the outgoing head's park lines, then the incoming head's activate and offset
+    /// lines. Every line between the two marker comments is the user's or the post's
+    /// `head_change` block. The next motion is split by [`Self::rapid_after_change`].
+    fn head_change(&mut self, from: Option<&str>, to: &str) -> Result<()> {
+        let Some(words) = self.post.head_change.clone() else {
+            return Err(unsupported(format!(
+                "post `{}` has no head-change sequence, so a job on more than one head cannot be posted with it; use a post that has one (linuxcnc, linuxcnc_router, plasma or grbl)",
+                self.post.id()
+            )));
+        };
+        let incoming = self.heads.head(to).ok_or_else(|| {
+            invalid(format!(
+                "head `{to}` has no head_change setup in the machine profile; enter its offset lines before posting a job on more than one head"
+            ))
+        })?;
+        if incoming.offset.is_empty() {
+            return Err(invalid(format!(
+                "head `{to}` has no head_change offset lines; enter the line that applies its offset (CAMpanion does not write offset values)"
+            )));
+        }
+        let outgoing = match from {
+            Some(id) => Some(self.heads.head(id).ok_or_else(|| invalid(format!("head `{id}` has no head_change setup in the machine profile")))?),
+            None => None,
+        };
+        if self.cutter_comp_on {
+            self.end_cutter_comp()?;
+        }
+        if !self.on.is_empty() || !self.suspended.is_empty() {
+            self.stop_processes()?;
+        }
+        if self.coolant_on.is_some() {
+            self.coolant(CoolantMode::Off)?;
+        }
+        let label = match from {
+            Some(from) => format!("{HEAD_CHANGE_BEGIN}{} TO {}", sanitize(from), sanitize(to)),
+            None => format!("{HEAD_CHANGE_BEGIN}TO {}", sanitize(to)),
+        };
+        self.comment(&label)?;
+        let retract_z = outgoing.map_or(incoming.retract_z, |head| head.retract_z).unwrap_or(0.0);
+        let retract = self.format_length(retract_z, self.post.decimals.linear)?;
+        self.templates("head_change.retract", &words.retract, &[("retract_z", retract.as_str()), ("date-free!", "")])?;
+        for point in &incoming.corridor {
+            let x = self.format_length(point[0], self.post.decimals.linear)?;
+            let y = self.format_length(point[1], self.post.decimals.linear)?;
+            self.templates("head_change.waypoint", &words.waypoint, &[("x", x.as_str()), ("y", y.as_str()), ("date-free!", "")])?;
+        }
+        let mut user: Vec<String> = Vec::new();
+        if let Some(head) = outgoing {
+            user.extend(head.park.iter().cloned());
+        }
+        user.extend(incoming.activate.iter().cloned());
+        user.extend(incoming.offset.iter().cloned());
+        for line in user {
+            self.emit_line(line.trim())?;
+        }
+        self.comment(HEAD_CHANGE_END)?;
+        self.linear = None;
+        self.feed = None;
+        self.pos = None;
+        self.force_axes = true;
+        self.after_change = true;
+        Ok(())
+    }
+
     /// First move after a safe tool change: `G0 X Y` (and the rotary word) at the retract height,
     /// then the full rapid that lowers Z.
     fn rapid_after_change(&mut self, to: Pose, feed: Option<f64>) -> Result<()> {
@@ -3480,6 +3596,25 @@ impl<'a> Writer<'a> {
             "semicolon" => self.emit_line(&format!("; {clean}")),
             _ => Ok(()),
         }
+    }
+
+    /// [`GENERIC_OUTPUT_NOTICE`] in the post's comment style, without sequence numbers.
+    fn generic_notice(&mut self) -> Result<()> {
+        for text in GENERIC_OUTPUT_NOTICE {
+            let line = match self.post.comments.style.as_str() {
+                "paren" => format!("({text})"),
+                "semicolon" => format!("; {text}"),
+                _ => continue,
+            };
+            if let Some(limit) = self.post.max_line_length
+                && line.chars().count() > limit as usize
+            {
+                return Err(invalid(format!("line exceeds max_line_length {limit}")));
+            }
+            self.out.push_str(&line);
+            self.out.push('\n');
+        }
+        Ok(())
     }
 
     fn templates(&mut self, field_name: &str, lines: &[String], vars: &[(&str, &str)]) -> Result<()> {

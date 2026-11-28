@@ -308,7 +308,8 @@ fn spindle_speed_is_an_integer() {
 #[test]
 fn grbl_comments_tool_change_and_has_no_line_numbers() {
     let tool = Tool::try_new(4, None, None, None).expect("tool");
-    let blocks = vec![ClBlock::Motion(ClMotion::Rapid { to: pose(1.0, 2.0, 3.0), feed: None }), ClBlock::Event(Event::ToolChange { tool_id: 4 })];
+    let blocks =
+        vec![ClBlock::Motion(ClMotion::Rapid { to: pose(1.0, 2.0, 3.0), feed: None }), ClBlock::Event(Event::ToolChange { tool_id: 4, head: None })];
     let path = path(blocks.clone());
     let program = Program::try_new(None, vec![tool], None, vec![path], Vec::new(), Vec::new(), None).expect("program");
     let post = builtin("grbl").expect("grbl");
@@ -422,7 +423,7 @@ fn arc_lines(text: &str) -> Vec<&str> {
 fn mach3_header_is_unnumbered_and_ends_with_m30() {
     let blocks = vec![
         ClBlock::Motion(ClMotion::Rapid { to: pose(1.0, 2.0, 3.0), feed: None }),
-        ClBlock::Event(Event::ToolChange { tool_id: 7 }),
+        ClBlock::Event(Event::ToolChange { tool_id: 7, head: None }),
         ClBlock::Event(Event::Dwell { seconds: 0.5 }),
         ClBlock::Event(Event::ProcessOn { process: ProcessKind::Spindle, params: ProcessParams::new() }),
     ];
@@ -457,7 +458,7 @@ fn fanuc_splits_full_circles_and_linearises_helices() {
     let params = ProcessParams::new().speed(Some(8_000.0)).expect("speed");
     let blocks = vec![
         ClBlock::Motion(ClMotion::Rapid { to: pose(10.0, 0.0, 0.0), feed: None }),
-        ClBlock::Event(Event::ToolChange { tool_id: 2 }),
+        ClBlock::Event(Event::ToolChange { tool_id: 2, head: None }),
         ClBlock::Event(Event::Dwell { seconds: 0.25 }),
         ClBlock::Event(Event::ProcessOn { process: ProcessKind::Spindle, params }),
         ClBlock::Motion(ClMotion::Arc {

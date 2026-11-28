@@ -150,7 +150,7 @@ fn linear(pose: Pose, feed: f64) -> ClBlock {
 }
 
 fn change(id: u32) -> ClBlock {
-    ClBlock::Event(Event::ToolChange { tool_id: id })
+    ClBlock::Event(Event::ToolChange { tool_id: id, head: None })
 }
 
 #[test]
@@ -614,7 +614,7 @@ fn emit_path(built: &mut Built, path: &ClPath, kin: &Kinematics, id: &str) -> Re
     let mut motions = Vec::new();
     for block in path.blocks() {
         match block {
-            ClBlock::Event(Event::ToolChange { tool_id }) => {
+            ClBlock::Event(Event::ToolChange { tool_id, .. }) => {
                 if !motions.is_empty() {
                     return Err("tool change after a motion".into());
                 }

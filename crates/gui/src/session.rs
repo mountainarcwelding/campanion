@@ -1813,6 +1813,7 @@ pub fn scene_from_drawing(drawing: &Drawing, arc_tol: f64) -> Scene {
         rotary: None,
         lathe: None,
         timeline: Vec::new(),
+        head_changes: Vec::new(),
     };
     let mut min = [f64::INFINITY, f64::INFINITY];
     let mut max = [f64::NEG_INFINITY, f64::NEG_INFINITY];

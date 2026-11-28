@@ -1593,7 +1593,14 @@ fn shaft_with_haas_st20y_matches_the_unprofiled_program() -> Result<(), String> 
     let stamped = dir.join("shaft.lathe.json");
     std::fs::write(&stamped, serde_json::to_vec_pretty(&value).map_err(|err| err.to_string())?).map_err(|err| err.to_string())?;
     let profiled = post_lathe(&stamped, "campanion-lathe-shaft-st20y.nc")?;
-    if plain != profiled.into_bytes() {
+    // The job without a machine block also carries the generic-output notice. Nothing else differs.
+    let notice =
+        "(GENERIC OUTPUT: no machine profile.)\n(Not checked against any machine.)\n(Review before running. Use at operator's discretion.)\n";
+    let plain = String::from_utf8(plain).map_err(|err| err.to_string())?;
+    if !plain.contains(notice) || profiled.contains("GENERIC OUTPUT") {
+        return Err("only the job without a machine block should carry the generic-output notice".into());
+    }
+    if plain.replacen(notice, "", 1) != profiled {
         return Err("haas_st20y shaft output differs from the job with no machine block".into());
     }
 

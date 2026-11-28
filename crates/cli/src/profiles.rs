@@ -177,6 +177,43 @@ pub struct MachineHead {
     /// Axes (`x`, `y`, `z`, `a`, `b`, `c`) this head shares with another head, as flagged by the
     /// user (v3). Empty when none is flagged.
     pub shared_axes: Vec<String>,
+    /// Head-change values for a job on more than one head (v3). `None` until the user enters them.
+    pub head_change: Option<HeadChangeSetup>,
+}
+
+/// How a head hands over to another head. Every line and number is user-entered; CAMpanion
+/// writes the lines exactly as entered and never computes an offset.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HeadChangeSetup {
+    /// Machine Z (G53) for the retract when this head hands over, millimetres. `None` writes
+    /// machine Z0, the top of travel on a controller whose Z homes at the top.
+    pub retract_z: Option<f64>,
+    /// Machine X Y points (G53, millimetres) written in order at the retract height when the
+    /// job changes to this head. Required when this head does not share X and Y with the head
+    /// it takes over from.
+    pub corridor: Vec<[f64; 2]>,
+    /// Lines written when this head is put away.
+    pub park: Vec<String>,
+    /// Lines written when this head takes over.
+    pub activate: Vec<String>,
+    /// Lines that apply this head's offset, such as the work-offset line the user's controller
+    /// uses for it. Required for every head of a multi-head job, the reference head included,
+    /// so changing back restores its offset.
+    pub offset: Vec<String>,
+}
+
+impl HeadChangeSetup {
+    /// Post-crate values for this head.
+    #[must_use]
+    pub fn to_post(&self) -> campanion_post::HeadSetup {
+        campanion_post::HeadSetup {
+            retract_z: self.retract_z,
+            corridor: self.corridor.clone(),
+            park: self.park.clone(),
+            activate: self.activate.clone(),
+            offset: self.offset.clone(),
+        }
+    }
 }
 
 /// How a head changes tools. Every number is user-entered; nothing is defaulted.
@@ -832,6 +869,26 @@ fn head_to_json(head: &MachineHead, scale: f64) -> Value {
     if !head.shared_axes.is_empty() {
         map.insert("shared_axes".to_string(), json!(head.shared_axes));
     }
+    if let Some(change) = &head.head_change {
+        map.insert("head_change".to_string(), head_change_to_json(change, scale));
+    }
+    Value::Object(map)
+}
+
+fn head_change_to_json(change: &HeadChangeSetup, scale: f64) -> Value {
+    let mut map = Map::new();
+    if let Some(z) = change.retract_z {
+        map.insert("retract_z".to_string(), json!(z / scale));
+    }
+    if !change.corridor.is_empty() {
+        let points: Vec<Value> = change.corridor.iter().map(|point| json!({"x": point[0] / scale, "y": point[1] / scale})).collect();
+        map.insert("corridor".to_string(), Value::Array(points));
+    }
+    for (key, lines) in [("park", &change.park), ("activate", &change.activate), ("offset", &change.offset)] {
+        if !lines.is_empty() {
+            map.insert(key.to_string(), json!(lines));
+        }
+    }
     Value::Object(map)
 }
 
@@ -995,10 +1052,22 @@ fn parse_head(value: &Value, scale: f64, index: usize, version: Version) -> Resu
     let allowed = match version {
         Version::V1 => ["id", "name", "process", "post", "materials"].as_slice(),
         Version::V2 => ["id", "name", "kind", "process", "post", "offset", "safe_z", "max_power", "materials", "changer", "tool_change"].as_slice(),
-        Version::V3 => {
-            ["id", "name", "kind", "process", "post", "offset", "safe_z", "max_power", "materials", "changer", "tool_change", "shared_axes"]
-                .as_slice()
-        }
+        Version::V3 => [
+            "id",
+            "name",
+            "kind",
+            "process",
+            "post",
+            "offset",
+            "safe_z",
+            "max_power",
+            "materials",
+            "changer",
+            "tool_change",
+            "shared_axes",
+            "head_change",
+        ]
+        .as_slice(),
     };
     check_keys(map, allowed, &what).map_err(|err| err.to_string())?;
     let id = as_str(require(map, "id")?, &format!("{what}.id")).map_err(|err| err.to_string())?.to_string();
@@ -1061,7 +1130,46 @@ fn parse_head(value: &Value, scale: f64, index: usize, version: Version) -> Resu
         }
         None => Vec::new(),
     };
-    Ok(MachineHead { id, name, kind, process, post, offset, safe_z, max_power, materials, changer, tool_change, shared_axes })
+    let head_change = match optional(map, "head_change") {
+        Some(value) => Some(parse_head_change(value, scale, &id, &format!("{what}.head_change"))?),
+        None => None,
+    };
+    Ok(MachineHead { id, name, kind, process, post, offset, safe_z, max_power, materials, changer, tool_change, shared_axes, head_change })
+}
+
+/// `{ "retract_z"?, "corridor"?: [{x, y}], "park"?: [..], "activate"?: [..], "offset"?: [..] }`.
+///
+/// Lengths are in profile units. Lines are written to the G-code exactly as entered.
+fn parse_head_change(value: &Value, scale: f64, head: &str, what: &str) -> Result<HeadChangeSetup, String> {
+    let map = object(value, what).map_err(|err| err.to_string())?;
+    check_keys(map, &["retract_z", "corridor", "park", "activate", "offset"], what).map_err(|err| err.to_string())?;
+    let retract_z = optional_length(map, "retract_z", scale).map_err(|err| format!("{what}: {err}"))?;
+    let mut corridor = Vec::new();
+    if let Some(value) = optional(map, "corridor") {
+        let items = value.as_array().ok_or_else(|| format!("{what}.corridor must be an array of {{x, y}} points"))?;
+        for (index, item) in items.iter().enumerate() {
+            let point_what = format!("{what}.corridor[{index}]");
+            let point = object(item, &point_what).map_err(|err| err.to_string())?;
+            check_keys(point, &["x", "y"], &point_what).map_err(|err| err.to_string())?;
+            let need = |key: &str| -> Result<f64, String> {
+                optional_length(point, key, scale)
+                    .map_err(|err| format!("{point_what}: {err}"))?
+                    .ok_or_else(|| format!("{point_what}.{key} is required; CAMpanion does not assume a corridor point"))
+            };
+            corridor.push([need("x")?, need("y")?]);
+        }
+    }
+    let mut lists: [Vec<String>; 3] = Default::default();
+    for (slot, key) in lists.iter_mut().zip(["park", "activate", "offset"]) {
+        let Some(value) = optional(map, key) else { continue };
+        let items = value.as_array().ok_or_else(|| format!("{what}.{key} must be an array of G-code lines"))?;
+        for (index, item) in items.iter().enumerate() {
+            slot.push(as_str(item, &format!("{what}.{key}[{index}]")).map_err(|err| err.to_string())?.trim().to_string());
+        }
+        campanion_post::check_head_lines(head, key, slot).map_err(|err| format!("{what}.{key}: {err}"))?;
+    }
+    let [park, activate, offset] = lists;
+    Ok(HeadChangeSetup { retract_z, corridor, park, activate, offset })
 }
 
 /// `{ "length": "controller" | "probe", "retract_z"?, "spin_up_dwell"?, "probe"? }`.
@@ -1414,18 +1522,19 @@ pub fn job_selected_head<'a>(
     selected_head(profile, reference)
 }
 
-/// Run the job-setup rules (J1..J11) for `job` on `profile`, then refuse a job that runs on more
-/// than one head: head-change output is not written yet.
+/// Run the job-setup rules (J1..J13) for `job` on `profile`, then refuse a job on more than one
+/// head unless every head is a plasma or laser head: head-change G-code is written for those
+/// heads only so far.
 pub fn check_job_on_machine(job: &crate::jobfile::JobFile, profile: &MachineFile) -> Result<(), CliError> {
     let issues = crate::heads::check_job_setup(job, profile);
     if !issues.is_empty() {
         return Err(CliError::run(crate::heads::issues_text(&format!("job setup on machine `{}`", profile.name), &issues)));
     }
     let used = crate::heads::used_heads(job, profile);
-    if used.len() > 1 {
-        let names: Vec<&str> = used.iter().map(|head| head.id.as_str()).collect();
+    if used.len() > 1 && !used.iter().all(|head| crate::heads::head_change_supported(head)) {
+        let names: Vec<String> = used.iter().map(|head| format!("{} ({})", head.id, head.kind)).collect();
         return Err(CliError::run(format!(
-            "not supported yet: this job runs on more than one head ({}). Head-change G-code is not written yet; split it into one job per head",
+            "not supported yet: this job runs on more than one head ({}). Head-change G-code is only written for plasma and laser heads so far; split it into one job per head",
             names.join(", ")
         )));
     }
@@ -1523,6 +1632,37 @@ pub fn tool_change_setup(job: &crate::jobfile::JobFile) -> Result<campanion_post
     })
 }
 
+/// Comment lines written right after the post header when a job has no machine profile.
+pub const GENERIC_OUTPUT_NOTICE: [&str; 3] = campanion_post::GENERIC_OUTPUT_NOTICE;
+
+/// The matching warning for stderr and the GUI.
+pub const GENERIC_OUTPUT_WARNING: &str =
+    "GENERIC OUTPUT: no machine profile. Not checked against any machine. Review before running; use at operator's discretion.";
+
+/// True when `job` names no machine profile, so its output is generic.
+#[must_use]
+pub fn generic_notice(job: &crate::jobfile::JobFile) -> bool {
+    job.machine().is_none()
+}
+
+/// Everything the post needs from the job and its machine profile: tool-change values, the
+/// head-change values of every head that has them, and the generic-output notice for a job
+/// without a profile.
+pub fn post_setup(job: &crate::jobfile::JobFile) -> Result<campanion_post::PostSetup, CliError> {
+    let change = tool_change_setup(job)?;
+    let mut heads = campanion_post::HeadChangeSetup::default();
+    if let Some(reference) = job.machine() {
+        let store = ProfileStore::from_env()?;
+        let profile = load_job_ref(reference, &store)?;
+        for head in &profile.heads {
+            if let Some(setup) = &head.head_change {
+                heads.heads.insert(head.id.clone(), setup.to_post());
+            }
+        }
+    }
+    Ok(campanion_post::PostSetup { change, heads, generic: generic_notice(job) })
+}
+
 /// Resolve the job's machine reference and refuse a toolpath that leaves the entered work area.
 pub fn validate_job_machine(job: &crate::jobfile::JobFile, program: &campanion_ir::Program) -> Result<(), CliError> {
     let Some(reference) = job.machine() else {
@@ -1569,6 +1709,7 @@ impl MachineFile {
                 materials: Vec::new(),
                 changer: None,
                 tool_change: None,
+                head_change: None,
                 shared_axes: Vec::new(),
             }],
             kinematics: None,

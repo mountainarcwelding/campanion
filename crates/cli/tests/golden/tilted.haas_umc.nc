@@ -2,6 +2,9 @@
 O00001
 N10 (tilted.job)
 N20 G21 G90 G17 G40 G49 G80
+(GENERIC OUTPUT: no machine profile.)
+(Not checked against any machine.)
+(Review before running. Use at operator's discretion.)
 N30 (toolpath top)
 N40 T1 M6
 N50 G43 H1

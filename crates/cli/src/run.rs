@@ -533,11 +533,20 @@ fn emit_program(
         err_out.flush()?;
         return Ok(ExitCode::from(1));
     }
+    if post.is_none() && doc.program().uses_v2() {
+        return Err(CliError::run(
+            "this job runs on more than one head; post it with --post and a post that has a head-change sequence (linuxcnc, linuxcnc_router, plasma or grbl)",
+        ));
+    }
+    let setup = crate::profiles::post_setup(job)?;
     let text = match post {
-        Some(post) => crate::post::render_with(doc.program(), post, job.tolerance().chord(), &crate::profiles::tool_change_setup(job)?)?,
-        None => campanion_ir::write_ngc(doc.program())?,
+        Some(post) => crate::post::render_with(doc.program(), post, job.tolerance().chord(), &setup)?,
+        None => with_ngc_notice(setup.generic, campanion_ir::write_ngc(doc.program())?),
     };
     write_output(&args.output, &text)?;
+    if setup.generic {
+        crate::run::warn(crate::profiles::GENERIC_OUTPUT_WARNING)?;
+    }
     if let Some(ir_path) = &args.ir {
         write_output(ir_path, &doc.to_json_pretty()?)?;
     }
@@ -546,6 +555,22 @@ fn emit_program(
         write_output(path, &report.json)?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// `text` with the generic-output notice as parenthesised comment lines on top (the no-post
+/// NGC output), when `generic`.
+pub(crate) fn with_ngc_notice(generic: bool, text: String) -> String {
+    if !generic {
+        return text;
+    }
+    let mut out = String::new();
+    for line in crate::profiles::GENERIC_OUTPUT_NOTICE {
+        out.push('(');
+        out.push_str(line);
+        out.push_str(")\n");
+    }
+    out.push_str(&text);
+    out
 }
 
 fn parse_run(args: &[OsString]) -> Result<RunArgs, CliError> {
@@ -1140,7 +1165,7 @@ fn insert_tool_changes(paths: Vec<ClPath>) -> Result<Vec<ClPath>, CliError> {
 
 fn prepend_tool_change(path: &ClPath, tool_id: u32) -> Result<ClPath, CliError> {
     let mut blocks = Vec::with_capacity(path.blocks().len().saturating_add(1));
-    blocks.push(ClBlock::Event(Event::ToolChange { tool_id }));
+    blocks.push(ClBlock::Event(Event::ToolChange { tool_id, head: None }));
     blocks.extend(path.blocks().iter().cloned());
     index::rebuild(path, blocks)
 }

@@ -5,6 +5,9 @@ N40 G17
 N50 G40
 N60 G49
 N70 G64 P0.01
+(GENERIC OUTPUT: no machine profile.)
+(Not checked against any machine.)
+(Review before running. Use at operator's discretion.)
 N80 (toolpath top)
 N90 T1 M6
 N100 G53 G0 Z0

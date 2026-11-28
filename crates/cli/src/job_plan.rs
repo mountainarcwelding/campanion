@@ -57,10 +57,53 @@ pub fn plan_job_inner(job: &JobFile, up_axis: step::UpAxis, cancel: Option<&Plan
         run::plan_loaded_job_with(job, up_axis, cancel)?
     };
     let mut planned = apply_program_origin(job, planned)?;
+    planned.document = apply_head_changes(job, planned.document)?;
     if job.format() == FORMAT_TAG_V2 || job.is_multi_part() {
         planned.warnings.extend(planning_warnings(job, &planned.document)?);
     }
     Ok(planned)
+}
+
+/// On a job that runs on more than one head, put a [`campanion_ir::Event::HeadChange`] before the
+/// first toolpath and before each toolpath whose head differs from the one before, and name the
+/// head on each tool change. A single-head job is returned unchanged, so its IR and G-code keep
+/// their bytes.
+fn apply_head_changes(job: &JobFile, document: Document) -> Result<Document, CliError> {
+    use campanion_ir::{ClBlock, Event};
+    let Some(reference) = job.machine() else {
+        return Ok(document);
+    };
+    let store = profiles::ProfileStore::from_env()?;
+    let profile = load_job_ref(reference, &store)?;
+    if profile.kind == MachineKind::Resin || crate::heads::used_heads(job, &profile).len() < 2 {
+        return Ok(document);
+    }
+    let op_head: HashMap<String, String> =
+        crate::heads::op_heads(job, &profile).into_iter().filter_map(|(op, head)| head.map(|head| (op, head.id.clone()))).collect();
+    let mut current: Option<String> = None;
+    let mut lists = Vec::with_capacity(document.program().toolpaths().len());
+    for (index, path) in document.program().toolpaths().iter().enumerate() {
+        let name = path.name().unwrap_or("");
+        let head = op_head.get(name).ok_or_else(|| {
+            CliError::run(format!("toolpath {index} (`{name}`) is not from an operation with a head; cannot tell which head runs it"))
+        })?;
+        let mut blocks = Vec::with_capacity(path.blocks().len() + 1);
+        if current.as_deref() != Some(head.as_str()) {
+            blocks.push(ClBlock::Event(Event::HeadChange { from: current.clone(), to: head.clone() }));
+            current = Some(head.clone());
+        }
+        for block in path.blocks() {
+            blocks.push(match block {
+                ClBlock::Event(Event::ToolChange { tool_id, .. }) => {
+                    ClBlock::Event(Event::ToolChange { tool_id: *tool_id, head: Some(head.clone()) })
+                }
+                other => other.clone(),
+            });
+        }
+        lists.push(blocks);
+    }
+    let program = document.program().clone().with_blocks(lists).map_err(|err| CliError::run(err.to_string()))?;
+    Document::new(program).map_err(|err| CliError::run(err.to_string()))
 }
 
 fn cancelled() -> CliError {

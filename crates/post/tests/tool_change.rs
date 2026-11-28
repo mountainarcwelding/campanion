@@ -40,7 +40,7 @@ fn three_change_program() -> Program {
     for (index, (tool, speed)) in [(1u32, 12000.0), (2, 8000.0), (1, 12000.0)].into_iter().enumerate() {
         let x = 10.0 * (index as f64 + 1.0);
         let blocks = vec![
-            ClBlock::Event(Event::ToolChange { tool_id: tool }),
+            ClBlock::Event(Event::ToolChange { tool_id: tool, head: None }),
             rapid(x, 20.0, 5.0),
             spindle_on(speed),
             cut(x, 20.0, -1.0),
@@ -232,14 +232,14 @@ fn posts_without_the_sequence_keep_their_output_and_refuse_machine_values() {
 fn spindle_and_coolant_stop_before_the_change_and_restart_after_with_user_dwell() {
     let feeds = Feeds::try_new(300.0, None, None, None, None).expect("feeds");
     let blocks = vec![
-        ClBlock::Event(Event::ToolChange { tool_id: 1 }),
+        ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }),
         rapid(0.0, 0.0, 5.0),
         spindle_on(12000.0),
         ClBlock::Event(Event::Coolant { mode: CoolantMode::Flood }),
         cut(0.0, 0.0, -1.0),
         rapid(0.0, 0.0, 5.0),
         // No process-off or coolant-off from the program: the change must stop both itself.
-        ClBlock::Event(Event::ToolChange { tool_id: 2 }),
+        ClBlock::Event(Event::ToolChange { tool_id: 2, head: None }),
         rapid(10.0, 0.0, 5.0),
         spindle_on(12000.0),
         cut(10.0, 0.0, -1.0),
@@ -269,7 +269,7 @@ fn spindle_and_coolant_stop_before_the_change_and_restart_after_with_user_dwell(
 #[test]
 fn a_feed_straight_after_a_change_is_refused() {
     let feeds = Feeds::try_new(300.0, None, None, None, None).expect("feeds");
-    let blocks = vec![ClBlock::Event(Event::ToolChange { tool_id: 1 }), cut(0.0, 0.0, -1.0)];
+    let blocks = vec![ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }), cut(0.0, 0.0, -1.0)];
     let path = ClPath::try_new(None, None, CompensationMode::Off, feeds, None, Vec::new(), blocks).expect("path");
     let program =
         Program::try_new(None, vec![Tool::try_new(1, None, Some(6.0), None).expect("tool")], None, vec![path], Vec::new(), Vec::new(), None)

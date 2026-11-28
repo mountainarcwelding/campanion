@@ -1,4 +1,5 @@
-//! Multi-head Layer 1: typed heads and cribs, setup rules, and unchanged posted output.
+//! Multi-head Layers 1 and 2: typed heads and cribs, setup rules, unchanged single-head output,
+//! head-change G-code for plasma and laser peers, and the generic-output notice.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -136,31 +137,288 @@ fn single_head_jobs_post_byte_identical() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn a_job_on_two_heads_is_checked_then_refused_until_head_change_output_exists() -> Result<(), String> {
-    let dir = temp_dir("campanion-heads-two")?;
-    write(&dir, "part.svg", PART_SVG)?;
-    let peers = write(&dir, "peers.json", &PLASMA_LASER.replace(r#""process":"laser","#, r#""process":"laser","offset":{"x":50,"y":0,"z":0},"#))?;
-    let ops = r#"[
-      {"name":"cut","type":"profile","layers":["OUTLINE"],"side":"outside","tool_id":1,"depth":6.0,"step_down":6.0,"feeds":{"cut":1500.0},"head":"plasma"},
-      {"name":"mark","type":"engrave","layers":["SLOT"],"tool_id":2,"depth":0.2,"step_down":0.2,"feeds":{"cut":600.0},"power":{"unit":"percent","value":40},"head":"laser"}]"#;
-    let text_job = job(r#"[{"id":1,"kerf":1.5},{"id":2,"kerf":0.1}]"#, ops, &format!(r#"{{"path":"{peers}"}}"#));
-    let (code, nc, stderr) = run(&dir, &text_job, "two.nc", "plasma")?;
-    if code == Some(0) || !nc.is_empty() {
-        return Err(format!("a two-head job was posted: {code:?}\n{nc}"));
+/// Plasma and laser on one carriage, with every head-change value entered. The numbers and lines
+/// are test values; each one must come back in the posted program unchanged.
+const PLASMA_LASER_READY: &str = r#"{"format":"campanion-machine/3","name":"Plasma and laser","units":"mm","type":"gantry","reference_head":"plasma",
+  "heads":[
+    {"id":"plasma","kind":"plasma","process":"plasma","shared_axes":["x","y"],
+     "head_change":{"retract_z":-2.5,"park":["M65 P1"],"activate":["M64 P0"],"offset":["G54"]}},
+    {"id":"laser","kind":"laser","process":"laser","offset":{"x":50,"y":0,"z":0},"shared_axes":["x","y"],
+     "head_change":{"retract_z":-7.25,"park":["M65 P0"],"activate":["M64 P1"],"offset":["G55"]}}]}"#;
+
+const TWO_HEAD_OPS: &str = r#"[
+  {"name":"cut","type":"profile","layers":["OUTLINE"],"side":"outside","tool_id":1,"depth":6.0,"step_down":6.0,"feeds":{"cut":1500.0},"head":"plasma"},
+  {"name":"mark","type":"engrave","layers":["SLOT"],"tool_id":2,"depth":0.2,"step_down":0.2,"feeds":{"cut":600.0},"power":{"unit":"percent","value":40},"head":"laser"},
+  {"name":"slot","type":"profile","layers":["SLOT"],"side":"inside","tool_id":1,"depth":6.0,"step_down":6.0,"feeds":{"cut":1500.0},"head":"plasma"}]"#;
+
+const TWO_HEAD_TOOLS: &str = r#"[{"id":1,"kerf":1.5},{"id":2,"kerf":0.1}]"#;
+
+fn two_head_job(profile_path: &str) -> String {
+    job(TWO_HEAD_TOOLS, TWO_HEAD_OPS, &format!(r#"{{"path":"{profile_path}"}}"#))
+}
+
+/// The lines from each `HEAD CHANGE` comment through the first move that lowers Z after it, with
+/// the sequence number removed.
+fn head_change_blocks(nc: &str) -> Vec<Vec<String>> {
+    let lines: Vec<String> = nc
+        .lines()
+        .map(|line| match line.split_once(' ') {
+            Some((number, rest)) if number.starts_with('N') && number[1..].chars().all(|ch| ch.is_ascii_digit()) => rest.to_string(),
+            _ => line.to_string(),
+        })
+        .collect();
+    let mut blocks = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        if lines[index].starts_with("(HEAD CHANGE") {
+            let mut block = Vec::new();
+            let mut saw_xy = false;
+            while index < lines.len() {
+                let line = lines[index].clone();
+                index += 1;
+                let done = saw_xy && line.contains('Z');
+                if line.starts_with("G0 X") {
+                    saw_xy = true;
+                }
+                block.push(line);
+                if done {
+                    break;
+                }
+            }
+            blocks.push(block);
+        } else {
+            index += 1;
+        }
     }
-    if !stderr.contains("not supported yet: this job runs on more than one head (plasma, laser)") {
+    blocks
+}
+
+#[test]
+fn plasma_laser_job_posts_the_head_change_sequence_from_the_profile() -> Result<(), String> {
+    let dir = temp_dir("campanion-heads-l2")?;
+    write(&dir, "part.svg", PART_SVG)?;
+    let peers = write(&dir, "peers.json", PLASMA_LASER_READY)?;
+    write(&dir, "job.json", &two_head_job(&peers))?;
+    let out = dir.join("two.nc");
+    let ir = dir.join("two.ir.json");
+    let output = campanion(&dir, &["run", "job.json", "-o", out.to_str().ok_or("path")?, "--post", "plasma", "--ir", ir.to_str().ok_or("path")?])?;
+    let stderr = text(&output.stderr)?;
+    if output.status.code() != Some(0) {
         return Err(stderr);
     }
+    if stderr.contains("GENERIC OUTPUT") {
+        return Err(format!("a profile job got the generic warning: {stderr}"));
+    }
+    let nc = std::fs::read_to_string(&out).map_err(|err| err.to_string())?;
+    if nc.contains("GENERIC OUTPUT") {
+        return Err(format!("a profile job got the generic notice\n{nc}"));
+    }
+    let blocks = head_change_blocks(&nc);
+    let want: Vec<Vec<&str>> = vec![
+        // Program start: select the first head. Retract with its own Z, activate, offset.
+        vec!["(HEAD CHANGE TO plasma)", "G53 G0 Z-2.5000", "M64 P0", "G54", "(END HEAD CHANGE)", "T1 M6"],
+        // Plasma to laser: plasma's retract Z, plasma park, laser activate, laser offset.
+        vec!["(HEAD CHANGE plasma TO laser)", "G53 G0 Z-2.5000", "M65 P1", "M64 P1", "G55", "(END HEAD CHANGE)", "T2 M6"],
+        // Laser back to plasma: laser's retract Z, laser park, plasma activate, plasma offset.
+        vec!["(HEAD CHANGE laser TO plasma)", "G53 G0 Z-7.2500", "M65 P0", "M64 P0", "G54", "(END HEAD CHANGE)", "T1 M6"],
+    ];
+    if blocks.len() != want.len() {
+        return Err(format!("expected {} head changes, got {}\n{nc}", want.len(), blocks.len()));
+    }
+    for (got, want) in blocks.iter().zip(&want) {
+        if got.len() != want.len() + 2 || got[..want.len()] != want[..] {
+            return Err(format!("head change\n got  {got:?}\n want {want:?} then G0 X Y, then Z\n{nc}"));
+        }
+        // After the change: a rapid in X and Y only, then a separate move that lowers Z.
+        let xy = &got[want.len()];
+        let z = &got[want.len() + 1];
+        if !xy.starts_with("G0 X") || xy.contains('Z') || !z.contains('Z') || z.contains("G53") {
+            return Err(format!("expected G0 X Y then Z after the change, got `{xy}` / `{z}`"));
+        }
+    }
+    // Process off comes before every head change: no torch or laser is on across it.
+    let numbered: Vec<&str> = nc.lines().collect();
+    for (index, line) in numbered.iter().enumerate() {
+        if line.contains("(HEAD CHANGE ") && line.contains(" TO ") && !line.contains("(HEAD CHANGE TO") {
+            let before = numbered[..index].iter().rev().find(|line| line.contains("M3") || line.contains("M5")).copied().unwrap_or("");
+            if !before.contains("M5") {
+                return Err(format!("process is not off before `{line}`: last was `{before}`"));
+            }
+        }
+    }
+    let ir_text = std::fs::read_to_string(&ir).map_err(|err| err.to_string())?;
+    for want in [r#""format": "campanion-ir/2""#, r#""type": "head_change""#, r#""from": "plasma""#, r#""head": "laser""#] {
+        if !ir_text.contains(want) {
+            return Err(format!("IR is missing {want}"));
+        }
+    }
+    // Audit reads the program, skipping the user's lines inside each block.
+    let audit = campanion(&dir, &["audit", out.to_str().ok_or("path")?, "--post", "plasma"])?;
+    if audit.status.code() != Some(0) {
+        return Err(format!("audit: {}", text(&audit.stderr)?));
+    }
+    // The other posts with a head-change sequence write the same blocks in their own number format.
+    for (post, retract) in [("linuxcnc", "G53 G0 Z-7.2500"), ("grbl", "G53 G0 Z-7.25")] {
+        let nc = posted(&dir, &two_head_job(&peers), &format!("two.{post}.nc"), post)?;
+        let blocks = head_change_blocks(&nc);
+        if blocks.len() != 3 || !blocks[2].iter().any(|line| line == retract) || !blocks[2].iter().any(|line| line == "G54") {
+            return Err(format!("{post}: unexpected head changes {blocks:?}\n{nc}"));
+        }
+    }
     // `campanion machine --job` checks the same setup without posting.
-    let job_path = write(&dir, "two.json", &text_job)?;
+    let job_path = write(&dir, "two.json", &two_head_job(&peers))?;
     let output = campanion(&dir, &["machine", &peers, "--job", &job_path])?;
     let stdout = text(&output.stdout)?;
-    if output.status.code() != Some(0) || !stdout.contains("op cut: head plasma") || !stdout.contains("op mark: head laser") {
+    if output.status.code() != Some(0)
+        || !stdout.contains("op cut: head plasma")
+        || !stdout.contains("op mark: head laser")
+        || !stdout.contains("job setup OK\n")
+    {
         return Err(format!("{:?}\n{stdout}\n{}", output.status.code(), text(&output.stderr)?));
     }
-    if !stdout.contains("posting a job on more than one head is not supported yet") {
-        return Err(stdout);
+    Ok(())
+}
+
+#[test]
+fn head_change_refuses_missing_values_and_posts_without_a_sequence() -> Result<(), String> {
+    let dir = temp_dir("campanion-heads-l2-refuse")?;
+    write(&dir, "part.svg", PART_SVG)?;
+    // No head_change on either head: no offset line is made up.
+    let bare = write(&dir, "bare.json", &PLASMA_LASER.replace(r#""process":"laser","#, r#""process":"laser","offset":{"x":50,"y":0,"z":0},"#))?;
+    let (code, nc, stderr) = run(&dir, &two_head_job(&bare), "bare.nc", "plasma")?;
+    if code == Some(0) || !nc.is_empty() {
+        return Err(format!("posted without offset lines: {code:?}\n{nc}"));
+    }
+    for want in ["Head `plasma` is the reference head but has no head_change offset lines.", "Head `laser` has no head_change offset lines.", "(J12)"]
+    {
+        if !stderr.contains(want) {
+            return Err(format!("missing `{want}` in\n{stderr}"));
+        }
+    }
+    // A head_change block with no offset line is refused the same way.
+    let no_offset = write(&dir, "nooffset.json", &PLASMA_LASER_READY.replace(r#","offset":["G55"]"#, ""))?;
+    let (code, _, stderr) = run(&dir, &two_head_job(&no_offset), "nooffset.nc", "plasma")?;
+    if code == Some(0) || !stderr.contains("Head `laser` has no head_change offset lines.") {
+        return Err(format!("{code:?}\n{stderr}"));
+    }
+    // Heads on separate carriages need a corridor.
+    let separate = write(&dir, "separate.json", &PLASMA_LASER_READY.replace(r#""shared_axes":["x","y"],"#, ""))?;
+    let (code, _, stderr) = run(&dir, &two_head_job(&separate), "separate.nc", "plasma")?;
+    if code == Some(0) || !stderr.contains("doesn't share X and Y with `plasma`, so they move separately.") || !stderr.contains("(J13)") {
+        return Err(format!("{code:?}\n{stderr}"));
+    }
+    // With a corridor on each head, its points are written in machine coordinates.
+    let corridor = PLASMA_LASER_READY
+        .replace(r#""shared_axes":["x","y"],"#, "")
+        .replace(r#""offset":["G54"]"#, r#""offset":["G54"],"corridor":[{"x":5,"y":400},{"x":5,"y":10}]"#)
+        .replace(r#""offset":["G55"]"#, r#""offset":["G55"],"corridor":[{"x":900,"y":400}]"#);
+    let corridor = write(&dir, "corridor.json", &corridor)?;
+    let nc = posted(&dir, &two_head_job(&corridor), "corridor.nc", "plasma")?;
+    let blocks = head_change_blocks(&nc);
+    let to_laser = blocks.get(1).ok_or("no second head change")?;
+    let want = ["(HEAD CHANGE plasma TO laser)", "G53 G0 Z-2.5000", "G53 G0 X900.0000 Y400.0000", "M65 P1", "M64 P1", "G55", "(END HEAD CHANGE)"];
+    if to_laser[..want.len()] != want {
+        return Err(format!("corridor block {to_laser:?}"));
+    }
+    let to_plasma = blocks.get(2).ok_or("no third head change")?;
+    if !to_plasma.iter().any(|line| line == "G53 G0 X5.0000 Y400.0000") || !to_plasma.iter().any(|line| line == "G53 G0 X5.0000 Y10.0000") {
+        return Err(format!("corridor block {to_plasma:?}"));
+    }
+    // Posts without a head-change sequence refuse the job, and so does output without a post.
+    let ready = write(&dir, "ready.json", PLASMA_LASER_READY)?;
+    for post in ["grbl_laser", "fanuc", "mach3"] {
+        let (code, nc, stderr) = run(&dir, &two_head_job(&ready), &format!("refused.{post}.nc"), post)?;
+        if code == Some(0)
+            || !nc.is_empty()
+            || !stderr.contains(&format!("post `{post}` has no head-change sequence, so a job on more than one head cannot be posted with it"))
+        {
+            return Err(format!("{post}: {code:?}\n{stderr}"));
+        }
+    }
+    write(&dir, "job.json", &two_head_job(&ready))?;
+    let output = campanion(&dir, &["run", "job.json", "-o", dir.join("nopost.nc").to_str().ok_or("path")?])?;
+    if output.status.code() == Some(0) || !text(&output.stderr)?.contains("this job runs on more than one head; post it with --post") {
+        return Err(format!("no-post run: {:?} {}", output.status.code(), text(&output.stderr)?));
+    }
+    // Head-change G-code is written for plasma and laser heads only so far.
+    let mill = write(
+        &dir,
+        "mill3.json",
+        &MILL_V3.replace(
+            r#"{"id":"plasma","kind":"plasma","process":"plasma"}"#,
+            r#"{"id":"plasma","kind":"plasma","process":"plasma","offset":{"x":100,"y":0,"z":0}}"#,
+        ),
+    )?;
+    let ops = r#"[
+      {"name":"face","type":"pocket","layers":["SLOT"],"tool_id":1,"depth":1.0,"step_down":1.0,"stepover":1.2,"feeds":{"cut":1500.0,"plunge":500.0},"head":"spindle"},
+      {"name":"outline","type":"profile","layers":["OUTLINE"],"side":"outside","tool_id":3,"depth":6.0,"step_down":6.0,"feeds":{"cut":1500.0},"head":"plasma"}]"#;
+    let (code, _, stderr) = run(
+        &dir,
+        &job(r#"[{"id":1,"diameter":6.0,"speed":12000,"crib":"em6"},{"id":3,"kerf":1.5}]"#, ops, &format!(r#"{{"path":"{mill}"}}"#)),
+        "mixed.nc",
+        "linuxcnc",
+    )?;
+    if code == Some(0) || !stderr.contains("not supported yet: this job runs on more than one head (spindle (spindle), plasma (plasma)). Head-change G-code is only written for plasma and laser heads so far") {
+        return Err(format!("spindle + plasma: {code:?}\n{stderr}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn head_change_setup_leaves_single_head_output_byte_identical() -> Result<(), String> {
+    let dir = temp_dir("campanion-heads-l2-single")?;
+    write(&dir, "part.svg", PART_SVG)?;
+    let bare = write(&dir, "bare.json", PLASMA_LASER)?;
+    let ready = write(&dir, "ready.json", PLASMA_LASER_READY)?;
+    let tools = r#"[{"id":1,"kerf":0.1}]"#;
+    for post in ["grbl_laser", "plasma", "linuxcnc"] {
+        let before = posted(&dir, &job(tools, &laser_op(r#","head":"laser""#), &format!(r#"{{"path":"{bare}"}}"#)), "single_before.nc", post)?;
+        let after = posted(&dir, &job(tools, &laser_op(r#","head":"laser""#), &format!(r#"{{"path":"{ready}"}}"#)), "single_after.nc", post)?;
+        if before != after || before.contains("HEAD CHANGE") {
+            return Err(format!("{post}: head_change setup changed a single-head job\n--- before\n{before}\n--- after\n{after}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn no_profile_jobs_get_the_generic_output_notice_and_warning() -> Result<(), String> {
+    let dir = temp_dir("campanion-heads-generic")?;
+    write(&dir, "part.svg", PART_SVG)?;
+    let tools = r#"[{"id":1,"kerf":0.1}]"#;
+    let no_profile = format!(
+        r#"{{"format":"campanion-job/2","units":"mm","parts":[{{"id":"p","source":{{"path":"part.svg","hash":"{}"}}}}],"tools":{tools},"operations":{}}}"#,
+        fnv1a64(PART_SVG.as_bytes()),
+        laser_op("")
+    );
+    let notice =
+        "(GENERIC OUTPUT: no machine profile.)\n(Not checked against any machine.)\n(Review before running. Use at operator's discretion.)\n";
+    for (post, header_end) in [("grbl_laser", "M4 S0\n"), ("plasma", "N70 G64 P0.05\n"), ("fanuc", "")] {
+        let (code, nc, stderr) = run(&dir, &no_profile, &format!("generic.{post}.nc"), post)?;
+        if code != Some(0) {
+            return Err(format!("{post}: {stderr}"));
+        }
+        if !nc.contains(notice) || (!header_end.is_empty() && !nc.contains(&format!("{header_end}{notice}"))) {
+            return Err(format!("{post}: notice is not right after the header\n{nc}"));
+        }
+        if !stderr.contains("campanion: warning: GENERIC OUTPUT: no machine profile. Not checked against any machine. Review before running; use at operator's discretion.") {
+            return Err(format!("{post}: stderr {stderr}"));
+        }
+    }
+    // The notice lines carry no sequence number, so the numbered program after them is unchanged.
+    let laser = write(&dir, "laser2.json", LASER_V2)?;
+    let profiled = posted(&dir, &job(tools, &laser_op(""), &format!(r#"{{"path":"{laser}"}}"#)), "profiled.nc", "plasma")?;
+    let (_, generic, _) = run(&dir, &no_profile, "generic2.plasma.nc", "plasma")?;
+    if generic.replacen(notice, "", 1) != profiled || profiled.contains("GENERIC") {
+        return Err(format!("only the notice should differ\n--- generic\n{generic}\n--- profiled\n{profiled}"));
+    }
+    // Without --post, the plain NGC output starts with the notice.
+    write(&dir, "job.json", &no_profile)?;
+    let out = dir.join("plain.ngc");
+    let output = campanion(&dir, &["run", "job.json", "-o", out.to_str().ok_or("path")?])?;
+    let plain = std::fs::read_to_string(&out).map_err(|err| err.to_string())?;
+    if output.status.code() != Some(0) || !plain.starts_with(notice) {
+        return Err(format!("plain output\n{plain}"));
     }
     Ok(())
 }

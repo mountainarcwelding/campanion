@@ -29,7 +29,7 @@ pub(crate) fn check_program_tools(program: &Program, mesh: &Mesh, tolerance: f64
         // All tools share the original per-path sampling cap.
         let mut segments = Vec::new();
         for block in path.blocks() {
-            if let ClBlock::Event(Event::ToolChange { tool_id }) = block {
+            if let ClBlock::Event(Event::ToolChange { tool_id, .. }) = block {
                 active_tool = Some(*tool_id);
             }
             let ClBlock::Motion(motion) = block else { continue };
@@ -145,12 +145,12 @@ mod tests {
         let blocks = vec![
             ClBlock::Motion(ClMotion::Rapid { to: pose(0.0, -2.0, ball_height), feed: None }),
             cut(pose(0.0, -1.0, ball_height)),
-            ClBlock::Event(Event::ToolChange { tool_id: 2 }),
+            ClBlock::Event(Event::ToolChange { tool_id: 2, head: None }),
             // Starts at ball height: a flat cutter gouges until this move reaches z=1.
             cut(pose(0.0, 1.0, 1.0)),
-            ClBlock::Event(Event::ToolChange { tool_id: 1 }),
+            ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }),
             cut(pose(0.0, 2.0, ball_height)),
-            ClBlock::Event(Event::ToolChange { tool_id: 2 }),
+            ClBlock::Event(Event::ToolChange { tool_id: 2, head: None }),
             cut(pose(0.0, 3.0, ball_height)),
         ];
         let p = program(vec![tool(1, Some(ToolShape::Ball {})), tool(2, Some(ToolShape::Flat {}))], vec![path(Some(1), blocks)]);
@@ -196,7 +196,7 @@ mod tests {
     #[test]
     fn path_declarations_and_inherited_tool_changes_select_the_right_cutter() {
         let blocks = || vec![ClBlock::Motion(ClMotion::Rapid { to: pose(0.0, -1.0, 0.5), feed: None }), cut(pose(0.0, 1.0, 0.5))];
-        let mut changed = vec![ClBlock::Event(Event::ToolChange { tool_id: 2 })];
+        let mut changed = vec![ClBlock::Event(Event::ToolChange { tool_id: 2, head: None })];
         changed.extend(blocks());
         let paths = vec![path(Some(1), blocks()), path(None, changed), path(None, blocks()), path(Some(1), blocks())];
         let p = program(vec![tool(1, Some(ToolShape::Ball {})), tool(2, Some(ToolShape::Flat {}))], paths);

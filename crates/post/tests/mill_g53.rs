@@ -33,7 +33,7 @@ fn custom_tool_change_retract_posts_and_round_trips() {
     let post = load_post(&json).expect("custom post");
     let pose = |x, y, z| Pose::new(Vec3::new(x, y, z).expect("point"), Vec3::Z).expect("pose");
     let blocks = vec![
-        ClBlock::Event(Event::ToolChange { tool_id: 1 }),
+        ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }),
         ClBlock::Motion(ClMotion::Rapid { to: pose(12.0, 20.0, 5.0), feed: None }),
         ClBlock::Motion(ClMotion::Linear { to: pose(12.0, 20.0, 0.0), feed: 100.0, role: MoveRole::Cut, power: None }),
     ];

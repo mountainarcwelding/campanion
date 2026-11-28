@@ -149,7 +149,7 @@ fn build(spec: &Spec) -> Option<Program> {
     let mut paths = Vec::new();
     for path in &spec.paths {
         let mut blocks = Vec::new();
-        blocks.push(ClBlock::Event(Event::ToolChange { tool_id: path.tool }));
+        blocks.push(ClBlock::Event(Event::ToolChange { tool_id: path.tool, head: None }));
         let approach = pose_at(path.approach[0], path.approach[1], path.approach[2])?;
         blocks.push(ClBlock::Motion(ClMotion::Rapid { to: approach, feed: None }));
         match path.coolant {
@@ -446,7 +446,7 @@ fn check_states(program: &Program, report: &campanion_post::AuditReport, mill: &
     for path in program.toolpaths() {
         for block in path.blocks() {
             match block {
-                ClBlock::Event(Event::ToolChange { tool_id }) => {
+                ClBlock::Event(Event::ToolChange { tool_id, .. }) => {
                     live.tool = Some(*tool_id);
                     after_change = post.has_tool_change_sequence();
                 }
@@ -983,7 +983,7 @@ fn rotary_program(spec: &RotarySpec) -> Option<Program> {
     let tool = Tool::try_new(1, Some("t1".into()), Some(6.0), None).ok()?;
     let params = ProcessParams::new().speed(Some(10_000.0)).ok()?.power(Some(0.5)).ok()?;
     let blocks = vec![
-        ClBlock::Event(Event::ToolChange { tool_id: 1 }),
+        ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }),
         ClBlock::Motion(ClMotion::Rapid { to: turned(setup, spec.x, spec.y, spec.z, 0.0)?, feed: None }),
         ClBlock::Event(Event::ProcessOn { process: ProcessKind::Spindle, params }),
         ClBlock::Motion(ClMotion::Linear {

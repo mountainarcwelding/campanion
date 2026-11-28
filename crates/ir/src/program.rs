@@ -12,7 +12,7 @@ use crate::motion::{AxisBlock, ChannelProgram, ClBlock, ClMotion, ClPath};
 use crate::process::{Event, Tool};
 use crate::rotary::{RotarySetup, machine_to_part};
 use crate::turning::{HeadAxis, TurningSetup};
-use crate::{FORMAT_TAG, Result, check_format};
+use crate::{FORMAT_TAG, FORMAT_TAG_V1, Result, check_format, format_major};
 
 /// How close a pose tool axis must be to the part-frame image of machine +Z at that rotary angle.
 const ROTARY_AXIS_TOL: f64 = 1e-6;
@@ -270,6 +270,11 @@ impl Program {
         Ok(self)
     }
 
+    /// Replace each toolpath's blocks, one list per toolpath in order, and re-validate.
+    pub fn with_blocks(self, block_lists: Vec<Vec<ClBlock>>) -> Result<Self> {
+        self.map_toolpaths(block_lists)
+    }
+
     /// Replace each toolpath's blocks and re-validate.
     ///
     /// `block_lists` is one list per toolpath, in order. Name, tool, feeds, tabs, the continuous flag and the singular cone stay.
@@ -371,6 +376,16 @@ impl Program {
         let program = Self { turning, ..self };
         program.check()?;
         Ok(program)
+    }
+
+    /// True when a toolpath has a [`crate::Event::HeadChange`] or a tool change that names its head.
+    #[must_use]
+    pub fn uses_v2(&self) -> bool {
+        self.toolpaths.iter().any(|path| {
+            path.blocks()
+                .iter()
+                .any(|block| matches!(block, crate::ClBlock::Event(crate::Event::HeadChange { .. } | crate::Event::ToolChange { head: Some(_), .. })))
+        })
     }
 
     pub(crate) fn check(&self) -> Result<()> {
@@ -784,7 +799,8 @@ fn check_angles_need_a_setup(program: &Program) -> Result<()> {
     Ok(())
 }
 
-/// A toolpath document. `format` is `campanion-ir/1` for documents this build writes.
+/// A toolpath document. This build writes `campanion-ir/2` when the program changes heads and
+/// `campanion-ir/1` otherwise.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Document {
@@ -793,9 +809,11 @@ pub struct Document {
 }
 
 impl Document {
-    /// Wrap `program` with [`FORMAT_TAG`].
+    /// Wrap `program` with the lowest tag that holds it: [`FORMAT_TAG`] when it uses a `/2`
+    /// feature, else [`FORMAT_TAG_V1`].
     pub fn new(program: Program) -> Result<Self> {
-        let doc = Self { format: FORMAT_TAG.to_string(), program };
+        let tag = if program.uses_v2() { FORMAT_TAG } else { FORMAT_TAG_V1 };
+        let doc = Self { format: tag.to_string(), program };
         doc.check()?;
         Ok(doc)
     }
@@ -883,6 +901,9 @@ impl Document {
 
     fn check(&self) -> Result<()> {
         check_format(&self.format)?;
+        if format_major(&self.format) == Some(1) && self.program.uses_v2() {
+            return Err(check::invalid("a head change or a head on a tool change needs campanion-ir/2"));
+        }
         self.program.check()
     }
 }

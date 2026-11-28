@@ -5,6 +5,9 @@ N40 G17
 N50 G40
 N60 G49
 N70 G64 P0.05
+(GENERIC OUTPUT: no machine profile.)
+(Not checked against any machine.)
+(Review before running. Use at operator's discretion.)
 N80 (toolpath plate)
 N90 T1 M6
 N100 (requested lead 0 deg, requested taper 15 deg)

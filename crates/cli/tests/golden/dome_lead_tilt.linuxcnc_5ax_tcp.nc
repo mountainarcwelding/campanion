@@ -6,6 +6,9 @@ N50 G17
 N60 G40
 N70 G49
 N80 G64 P0.01
+(GENERIC OUTPUT: no machine profile.)
+(Not checked against any machine.)
+(Review before running. Use at operator's discretion.)
 N90 (toolpath dome)
 N100 T1 M6
 N110 G53 G0 Z0

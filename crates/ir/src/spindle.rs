@@ -124,7 +124,7 @@ fn tool_changed(slot: &Slot, tool: Option<u32>, after_start: bool) -> bool {
 
 fn tool_id_of(slot: &Slot) -> Option<u32> {
     match &slot.block {
-        ClBlock::Event(Event::ToolChange { tool_id }) => Some(*tool_id),
+        ClBlock::Event(Event::ToolChange { tool_id, .. }) => Some(*tool_id),
         _ if slot.first => slot.path_tool,
         _ => None,
     }
@@ -306,7 +306,7 @@ mod tests {
         let first = path(
             Some(1),
             vec![
-                ClBlock::Event(Event::ToolChange { tool_id: 1 }),
+                ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }),
                 rapid(5.0),
                 on(12_000.0, 0.25),
                 cut(-6.0),
@@ -325,7 +325,8 @@ mod tests {
 
     #[test]
     fn speed_change_writes_another_on_without_an_off() {
-        let first = path(Some(1), vec![ClBlock::Event(Event::ToolChange { tool_id: 1 }), on(10_000.0, 0.0), cut(-3.0), off(), rapid(5.0)]);
+        let first =
+            path(Some(1), vec![ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }), on(10_000.0, 0.0), cut(-3.0), off(), rapid(5.0)]);
         let second = path(Some(1), vec![on(16_000.0, 0.0), cut(-6.0), off(), rapid(5.0)]);
         let held = hold_spindle(program(vec![first, second])).expect("hold");
         let paths = held.toolpaths();
@@ -341,8 +342,9 @@ mod tests {
     fn torch_cycles_stay_per_cut() {
         let torch_on = ClBlock::Event(Event::ProcessOn { process: ProcessKind::Torch, params: ProcessParams::new() });
         let torch_off = ClBlock::Event(Event::ProcessOff { process: ProcessKind::Torch });
-        let spindle = path(Some(1), vec![ClBlock::Event(Event::ToolChange { tool_id: 1 }), on(12_000.0, 0.0), cut(-1.0), off(), rapid(5.0)]);
-        let torch = path(Some(2), vec![ClBlock::Event(Event::ToolChange { tool_id: 2 }), torch_on, cut(0.0), torch_off, rapid(5.0)]);
+        let spindle =
+            path(Some(1), vec![ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }), on(12_000.0, 0.0), cut(-1.0), off(), rapid(5.0)]);
+        let torch = path(Some(2), vec![ClBlock::Event(Event::ToolChange { tool_id: 2, head: None }), torch_on, cut(0.0), torch_off, rapid(5.0)]);
         let held = hold_spindle(program(vec![spindle, torch])).expect("hold");
         assert_eq!(kinds(&held.toolpaths()[0]), vec!["tool", "on", "cut", "rapid", "off"]);
         assert_eq!(kinds(&held.toolpaths()[1]), vec!["tool", "other-on", "cut", "other-off", "rapid"]);

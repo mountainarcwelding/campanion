@@ -259,8 +259,13 @@ user-entered material library. Heads are peers on one machine (for example a pla
 laser); a spindle or extruder head may have a typed tool crib, and the Machines window shows each
 head's crib, mount (reference head and offset) and shared axes, with a setup check that refuses
 invalid combinations. `campanion machine PROFILE.json [--job JOB.json]` prints and checks the same
-setup from the command line. Head-change G-code is not written yet. A job can name a profile; planning checks toolpaths against
-limits you entered. No machine limits or material values are shipped.
+setup from the command line. A job on plasma and laser peers posts a head change built from the
+lines you enter per head (park, activate, offset, optional corridor); see
+[docs/head-change.md](docs/head-change.md). A job can name a profile; planning checks toolpaths against
+limits you entered. No machine limits or material values are shipped. A job with **no** machine
+profile is generic: its G-code starts with a `GENERIC OUTPUT: no machine profile` comment block,
+and the CLI and GUI warn that it was not checked against any machine and is used at the
+operator's discretion.
 
 On a cutting workspace you can import a DXF, SVG, STEP or STL part, open and save
 `campanion-job/1` files, place a 2D part (drag or typed offset and rotation), edit profile

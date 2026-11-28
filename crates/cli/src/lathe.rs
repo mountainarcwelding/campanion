@@ -3688,7 +3688,7 @@ fn flat_blocks(name: &str, tool_id: u32, feed: f64, rpm: f64, path: &FlatPath, p
     };
     let mut blocks = Vec::with_capacity(path.steps.len().saturating_add(6));
     if *previous != Some(tool_id) {
-        blocks.push(ClBlock::Event(Event::ToolChange { tool_id }));
+        blocks.push(ClBlock::Event(Event::ToolChange { tool_id, head: None }));
         *previous = Some(tool_id);
     }
     blocks.push(ClBlock::Event(Event::CAxis { spindle: SPINDLE.to_string(), engage: true }));
@@ -3761,7 +3761,7 @@ fn mill_toolpath(job_path: &Path, job: &LatheJob, operation: &Operation, previou
 fn mill_blocks(name: &str, tool_id: u32, feed: f64, rpm: f64, program: &MillProgram, previous: &mut Option<u32>) -> Result<ClPath, CliError> {
     let mut blocks = Vec::with_capacity(program.approach.len().saturating_add(program.motions.len()).saturating_add(6));
     if *previous != Some(tool_id) {
-        blocks.push(ClBlock::Event(Event::ToolChange { tool_id }));
+        blocks.push(ClBlock::Event(Event::ToolChange { tool_id, head: None }));
         *previous = Some(tool_id);
     }
     blocks.push(ClBlock::Event(Event::CAxis { spindle: SPINDLE.to_string(), engage: true }));
@@ -3807,7 +3807,7 @@ fn live_pose(z: f64, x: f64, c_deg: f64, axis: Vec3) -> Result<Pose, CliError> {
 fn with_live_events(motion: ClPath, tool_id: u32, rpm: f64, previous: &mut Option<u32>) -> Result<ClPath, CliError> {
     let mut blocks = Vec::with_capacity(motion.blocks().len().saturating_add(5));
     if *previous != Some(tool_id) {
-        blocks.push(ClBlock::Event(Event::ToolChange { tool_id }));
+        blocks.push(ClBlock::Event(Event::ToolChange { tool_id, head: None }));
         *previous = Some(tool_id);
     }
     blocks.push(ClBlock::Event(Event::CAxis { spindle: SPINDLE.to_string(), engage: true }));
@@ -3821,7 +3821,7 @@ fn with_live_events(motion: ClPath, tool_id: u32, rpm: f64, previous: &mut Optio
 fn with_events(motion: ClPath, tool_id: u32, previous: &mut Option<u32>) -> Result<ClPath, CliError> {
     let mut blocks = Vec::with_capacity(motion.blocks().len().saturating_add(3));
     if *previous != Some(tool_id) {
-        blocks.push(ClBlock::Event(Event::ToolChange { tool_id }));
+        blocks.push(ClBlock::Event(Event::ToolChange { tool_id, head: None }));
         *previous = Some(tool_id);
     }
     blocks.push(ClBlock::Event(Event::ProcessOn { process: ProcessKind::Spindle, params: ProcessParams::new() }));
@@ -3842,11 +3842,17 @@ fn emit(args: &LatheArgs, job: &LatheJob, doc: &Document, post: Option<&campanio
         err_out.write_all(crate::report::format_report(&report).as_bytes())?;
         return Ok(ExitCode::from(1));
     }
+    // Without a `machine` block nothing is checked against a machine, so the output is generic.
+    let generic = job.machine.is_none();
+    let setup = campanion_post::PostSetup { generic, ..Default::default() };
     let text = match post {
-        Some(post) => crate::post::render(doc.program(), post, job.chord)?,
-        None => campanion_ir::write_ngc(doc.program())?,
+        Some(post) => crate::post::render_with(doc.program(), post, job.chord, &setup)?,
+        None => crate::run::with_ngc_notice(generic, campanion_ir::write_ngc(doc.program())?),
     };
     crate::run::write_output(&args.output, &text)?;
+    if generic {
+        crate::run::warn(crate::profiles::GENERIC_OUTPUT_WARNING)?;
+    }
     if let Some(ir_path) = &args.ir {
         crate::run::write_output(ir_path, &doc.to_json_pretty()?)?;
     }

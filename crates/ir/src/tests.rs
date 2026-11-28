@@ -13,26 +13,28 @@ use crate::motion::{AxisBlock, AxisMotion, AxisTarget, ChannelProgram, ClBlock, 
 use crate::process::{CoolantMode, Event, ParamValue, ProcessKind, ProcessParams, Tool};
 use crate::program::{Document, Program, SyncPoint};
 use crate::rotary::{RotaryAxisKind, RotaryDirection, RotaryLimits, RotarySetup, machine_to_part};
-use crate::{FORMAT_MAJOR, FORMAT_TAG, FiveAxisSetup, IrError, Kinematics, MAX_AXES, SolutionPolicy, check_format, json_schema};
+use crate::{FORMAT_MAJOR, FORMAT_TAG, FORMAT_TAG_V1, FiveAxisSetup, IrError, Kinematics, MAX_AXES, SolutionPolicy, check_format, json_schema};
 
 #[test]
 fn ir_constants_and_error_display() {
-    assert_eq!(FORMAT_TAG, "campanion-ir/1");
-    assert_eq!(FORMAT_MAJOR, 1);
+    assert_eq!(FORMAT_TAG, "campanion-ir/2");
+    assert_eq!(FORMAT_TAG_V1, "campanion-ir/1");
+    assert_eq!(FORMAT_MAJOR, 2);
     const {
         assert!(MAX_AXES >= 13);
         assert!(MAX_AXES == 16);
     }
     assert_eq!(IrError::NotSupported("gcode".into()).to_string(), "not supported yet: gcode");
     assert_eq!(IrError::InvalidInput("axis".into()).to_string(), "invalid input: axis");
-    assert_eq!(IrError::UnsupportedVersion { found: 2, supported: 1 }.to_string(), "unsupported IR major version 2; this build reads major 1");
+    assert_eq!(IrError::UnsupportedVersion { found: 3, supported: 2 }.to_string(), "unsupported IR major version 3; this build reads majors 1 to 2");
     assert_eq!(IrError::UnknownFormat("nope".into()).to_string(), "unrecognised format tag `nope`");
 }
 
 #[test]
 fn json_round_trip_is_unchanged() {
     let empty = Document::new(Program::default()).expect("empty");
-    assert_eq!(empty.format(), FORMAT_TAG);
+    // A program without a head change keeps the /1 tag.
+    assert_eq!(empty.format(), FORMAT_TAG_V1);
     round_trip(&empty);
 
     let sample = thirteen_axis_sample();
@@ -48,17 +50,19 @@ fn json_round_trip_is_unchanged() {
 
 #[test]
 fn format_tag_is_checked_on_load() {
-    let err = Document::from_json(r#"{"format":"campanion-ir/2"}"#).expect_err("major 2");
-    assert_eq!(err, IrError::UnsupportedVersion { found: 2, supported: FORMAT_MAJOR });
-    let err = Document::from_json(r#"{"format":"campanion-ir/2.0","program":{}}"#).expect_err("major 2.0");
-    assert_eq!(err, IrError::UnsupportedVersion { found: 2, supported: FORMAT_MAJOR });
+    let err = Document::from_json(r#"{"format":"campanion-ir/3"}"#).expect_err("major 3");
+    assert_eq!(err, IrError::UnsupportedVersion { found: 3, supported: FORMAT_MAJOR });
+    let err = Document::from_json(r#"{"format":"campanion-ir/3.0","program":{}}"#).expect_err("major 3.0");
+    assert_eq!(err, IrError::UnsupportedVersion { found: 3, supported: FORMAT_MAJOR });
     let err = Document::from_json(r#"{"format":"campanion-ir/0"}"#).expect_err("major 0");
     assert_eq!(err, IrError::UnsupportedVersion { found: 0, supported: FORMAT_MAJOR });
     assert_eq!(Document::from_json(r#"{"format":"nope"}"#).expect_err("tag"), IrError::UnknownFormat("nope".into()));
     assert!(Document::from_json(r#"{"format":"campanion-ir/"}"#).is_err());
     assert!(Document::from_json(r#"{"format":"campanion-ir/01"}"#).is_err());
     assert!(check_format("campanion-ir/1.2.3").is_ok());
-    assert!(matches!(check_format("campanion-ir/3"), Err(IrError::UnsupportedVersion { found: 3, supported: 1 })));
+    assert!(matches!(check_format("campanion-ir/3"), Err(IrError::UnsupportedVersion { found: 3, supported: 2 })));
+    assert!(check_format("campanion-ir/2").is_ok());
+    assert!(check_format("campanion-ir/1").is_ok());
     assert!(Document::from_json("{}").is_err());
     assert!(Vec3::new(f64::NAN, 0.0, 0.0).is_err());
     assert!(Feeds::try_new(f64::INFINITY, None, None, None, None).is_err());
@@ -290,14 +294,14 @@ fn profile_converts_to_ir() {
 
 #[test]
 fn committed_schema_matches_generated_schema() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/schema/campanion-ir-1.schema.json");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/schema/campanion-ir-2.schema.json");
     let generated = json_schema().expect("schema");
     let mut pretty = serde_json::to_string_pretty(&generated).expect("pretty");
     pretty.push('\n');
     if std::env::var("UPDATE_IR_SCHEMA").ok().as_deref() == Some("1") {
         std::fs::write(&path, &pretty).expect("write schema");
     }
-    let committed_text = std::fs::read_to_string(&path).expect("docs/schema/campanion-ir-1.schema.json");
+    let committed_text = std::fs::read_to_string(&path).expect("docs/schema/campanion-ir-2.schema.json");
     let committed: serde_json::Value = serde_json::from_str(&committed_text).unwrap_or(serde_json::Value::Null);
     if committed != generated {
         panic!("schema mismatch for {}. generated schema follows\n{pretty}", path.display());
@@ -613,7 +617,7 @@ fn thirteen_axis_sample() -> Document {
         }),
         ClBlock::Event(Event::Dwell { seconds: 0.2 }),
         ClBlock::Event(Event::ProcessOff { process: ProcessKind::Spindle }),
-        ClBlock::Event(Event::ToolChange { tool_id: 1 }),
+        ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }),
         ClBlock::Event(Event::Coolant { mode: CoolantMode::Assist }),
         ClBlock::Event(Event::Probe { toward: Some(pose(1.0, 2.0, 3.0)), feed: Some(100.0) }),
         ClBlock::Event(Event::Comment { text: "plate".into() }),
@@ -702,4 +706,42 @@ fn rect(w: f64, h: f64) -> Contour {
         &Tolerance::default(),
     )
     .expect("rect")
+}
+
+const HEAD_CHANGE_JSON: &str = r#"{"format":"campanion-ir/2","program":{"tools":[{"id":1,"name":"torch","diameter":null,"kerf":1.5}],"toolpaths":[
+{"name":"plasma_cut","tool_id":1,"compensation":"off","feeds":{"cut":1000.0,"lead_in":null,"lead_out":null,"plunge":null,"retract":null},"pierce":null,"tabs":[],"blocks":[{"type":"head_change","to":"plasma"},{"type":"tool_change","tool_id":1,"head":"plasma"},{"type":"rapid","to":{"tip":{"x":0.0,"y":0.0,"z":5.0},"axis":{"x":0.0,"y":0.0,"z":1.0}},"feed":null}]},
+{"name":"laser_mark","tool_id":1,"compensation":"off","feeds":{"cut":1000.0,"lead_in":null,"lead_out":null,"plunge":null,"retract":null},"pierce":null,"tabs":[],"blocks":[{"type":"head_change","from":"plasma","to":"laser"},{"type":"rapid","to":{"tip":{"x":10.0,"y":0.0,"z":5.0},"axis":{"x":0.0,"y":0.0,"z":1.0}},"feed":null}]}],
+"channel_programs":[],"syncs":[]}}"#;
+
+fn head_change_program() -> Program {
+    Document::from_json(HEAD_CHANGE_JSON).expect("head change json").program().clone()
+}
+
+#[test]
+fn head_change_writes_ir_2_and_round_trips() {
+    let doc = Document::new(head_change_program()).expect("doc");
+    assert_eq!(doc.format(), FORMAT_TAG);
+    let json = doc.to_json().expect("json");
+    assert!(json.contains(r#"{"type":"head_change","to":"plasma"}"#), "{json}");
+    assert!(json.contains(r#"{"type":"head_change","from":"plasma","to":"laser"}"#), "{json}");
+    assert!(json.contains(r#"{"type":"tool_change","tool_id":1,"head":"plasma"}"#), "{json}");
+    let back = Document::from_json(&json).expect("read /2");
+    assert_eq!(back, doc);
+}
+
+#[test]
+fn ir_1_still_reads_and_cannot_hold_a_head_change() {
+    // A /1 document from 0.31 and earlier: a tool change without a head.
+    let old = r#"{"format":"campanion-ir/1","program":{"tools":[{"id":1,"name":"torch","diameter":null,"kerf":1.5}],"toolpaths":[{"name":"cut","tool_id":1,"compensation":"off","feeds":{"cut":1000.0,"lead_in":null,"lead_out":null,"plunge":null,"retract":null},"pierce":null,"tabs":[],"blocks":[{"type":"tool_change","tool_id":1},{"type":"rapid","to":{"tip":{"x":0.0,"y":0.0,"z":5.0},"axis":{"x":0.0,"y":0.0,"z":1.0}},"feed":null}]}],"channel_programs":[],"syncs":[]}}"#;
+    let doc = Document::from_json(old).expect("read /1");
+    assert_eq!(doc.format(), FORMAT_TAG_V1);
+    assert_eq!(doc.program().toolpaths()[0].blocks()[0], ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }));
+    // Writing it again keeps the /1 bytes for the tool change.
+    assert!(doc.to_json().expect("json").contains(r#"{"type":"tool_change","tool_id":1}"#));
+    let json = Document::new(head_change_program()).expect("doc").to_json().expect("json");
+    let as_v1 = json.replacen(r#""format":"campanion-ir/2""#, r#""format":"campanion-ir/1""#, 1);
+    let err = Document::from_json(&as_v1).expect_err("head change in /1");
+    assert!(err.to_string().contains("needs campanion-ir/2"), "{err}");
+    let same = Event::HeadChange { from: Some("laser".into()), to: "laser".into() };
+    assert!(same.check().is_err());
 }

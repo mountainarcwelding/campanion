@@ -74,6 +74,9 @@ pub fn compare(program: &Program, moves: &[ReadMove], tol: f64, post: &PostDef) 
                     if matches!(event, Event::ToolChange { .. }) && post.has_tool_change_sequence() {
                         after_change = true;
                     }
+                    if matches!(event, Event::HeadChange { .. }) && post.has_head_change() {
+                        after_change = true;
+                    }
                     continue;
                 }
                 let ClBlock::Motion(motion) = block else { continue };

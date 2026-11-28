@@ -502,6 +502,7 @@ mod tests {
             rotary: None,
             lathe: None,
             timeline: Vec::new(),
+            head_changes: Vec::new(),
         }
     }
 

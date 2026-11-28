@@ -251,6 +251,14 @@ pub fn audit(text: &str, post: &PostDef) -> Result<AuditReport> {
     Ok(parser.report())
 }
 
+/// True when `raw` is one of the [`crate::GENERIC_OUTPUT_NOTICE`] comment lines, which the
+/// writer leaves without a sequence number.
+fn is_generic_notice(raw: &str) -> bool {
+    let text = raw.trim();
+    let inner = text.strip_prefix('(').and_then(|rest| rest.strip_suffix(')')).or_else(|| text.strip_prefix(';').map(str::trim_start));
+    inner.is_some_and(|inner| crate::GENERIC_OUTPUT_NOTICE.contains(&inner))
+}
+
 struct Word {
     letter: char,
     value: f64,
@@ -277,6 +285,8 @@ struct Parser<'a> {
     next_number: Option<u64>,
     tool_patterns: Vec<(String, String)>,
     motions: Vec<MotionState>,
+    /// True between the `HEAD CHANGE` and `END HEAD CHANGE` comments.
+    in_head_change: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -320,10 +330,38 @@ impl<'a> Parser<'a> {
             next_number,
             tool_patterns: tool_patterns(post),
             motions: Vec::new(),
+            in_head_change: false,
         }
     }
 
+    /// Skip a line of a head-change block. Returns true when the line was part of one. The
+    /// user's lines are written as entered, so only the sequence number is followed.
+    fn head_change_line(&mut self, line_no: usize, raw: &str) -> Result<bool> {
+        let marker = self.post.head_change_marker(raw);
+        if marker.is_none() && !self.in_head_change {
+            return Ok(false);
+        }
+        match marker {
+            Some(true) if self.in_head_change => return Err(fail(line_no, "head change opens inside another head change")),
+            Some(true) => self.in_head_change = true,
+            Some(false) if !self.in_head_change => return Err(fail(line_no, "END HEAD CHANGE without a HEAD CHANGE")),
+            Some(false) => {
+                self.in_head_change = false;
+                self.motion = None;
+                self.feed = None;
+            }
+            None => {}
+        }
+        if let Some(number) = self.next_number {
+            self.next_number = Some(number.saturating_add(u64::from(self.post.line_numbers.step)));
+        }
+        Ok(true)
+    }
+
     fn finish(&self) -> Result<()> {
+        if self.in_head_change {
+            return Err(invalid("HEAD CHANGE block has no END HEAD CHANGE"));
+        }
         if self.cutter_comp != CutterComp::Off {
             return Err(invalid("cutter compensation is not cancelled"));
         }
@@ -350,13 +388,16 @@ impl<'a> Parser<'a> {
         {
             return Err(fail(line_no, format!("line exceeds max_line_length {limit}")));
         }
+        if self.head_change_line(line_no, raw)? {
+            return Ok(());
+        }
         if let Some(tool) = comment_tool(raw, &self.tool_patterns) {
             self.tool = Some(tool);
         }
         let stripped = strip_comments(raw);
         let trimmed = stripped.trim();
         if trimmed.is_empty() {
-            if raw.trim().is_empty() {
+            if raw.trim().is_empty() || is_generic_notice(raw) {
                 return Ok(());
             }
             if self.post.line_numbers.enabled {
@@ -1292,7 +1333,7 @@ mod tests {
         let cut = Pose::new(Vec3::new(52.0, 1.0, 5.0).expect("tip"), Vec3::Z).expect("pose");
         let params = ProcessParams::new().speed(Some(12_000.0)).expect("speed").power(Some(0.8)).expect("power");
         let blocks = vec![
-            ClBlock::Event(Event::ToolChange { tool_id: 1 }),
+            ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }),
             ClBlock::Motion(ClMotion::Rapid { to: start, feed: None }),
             ClBlock::Event(Event::ProcessOn { process: ProcessKind::Spindle, params }),
             ClBlock::Motion(ClMotion::Linear { to: cut, feed: 100.0, role: MoveRole::Cut, power: None }),
