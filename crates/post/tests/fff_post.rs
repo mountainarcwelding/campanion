@@ -17,6 +17,10 @@ fn rapid(x: f64, y: f64, z: f64) -> ClBlock {
     ClBlock::Motion(ClMotion::Rapid { to: pose(x, y, z), feed: Some(9000.0) })
 }
 
+fn rapid_at(x: f64, y: f64, z: f64, feed: f64) -> ClBlock {
+    ClBlock::Motion(ClMotion::Rapid { to: pose(x, y, z), feed: Some(feed) })
+}
+
 fn line(x: f64, y: f64, z: f64, e: f64, role: MoveRole) -> ClBlock {
     ClBlock::Motion(ClMotion::Linear {
         to: pose(x, y, z),
@@ -47,8 +51,14 @@ fn square_program() -> Program {
             b.push(ev(Event::Fan { fraction: 0.5 }));
             b.push(line(30.0, 30.0, 0.2, -0.8, MoveRole::Retract));
         }
-        b.push(rapid(10.0, 10.0, z + 0.2));
-        b.push(rapid(10.0, 10.0, z));
+        if index == 0 {
+            b.push(rapid_at(10.0, 10.0, 5.0, 600.0));
+            b.push(rapid_at(10.0, 10.0, 5.0, 9000.0));
+            b.push(rapid_at(10.0, 10.0, z, 600.0));
+        } else {
+            b.push(rapid(10.0, 10.0, z + 0.2));
+            b.push(rapid(10.0, 10.0, z));
+        }
         if index == 1 {
             b.push(line(10.0, 10.0, z, 0.8, MoveRole::Plunge));
         }
@@ -66,6 +76,7 @@ fn square_program() -> Program {
         b.push(rapid(30.0, 30.0, z));
     }
     b.push(line(19.5, 19.5, 0.4, -0.8, MoveRole::Retract));
+    b.push(rapid_at(19.5, 19.5, 5.0, 600.0));
     b.push(ev(Event::Fan { fraction: 0.0 }));
     b.push(ev(Event::Heater { heater: Heater::Nozzle, celsius: 0.0, wait: false }));
     b.push(ev(Event::Heater { heater: Heater::Bed, celsius: 0.0, wait: false }));
@@ -171,4 +182,53 @@ fn arcs_are_refused() {
     let program = Program::try_new(None, Vec::new(), None, vec![path], Vec::new(), Vec::new(), None).expect("program");
     let err = post_fff(&program, &builtin_fff("prusa_fff").expect("post"), &setup(EMode::Relative)).expect_err("refused").to_string();
     assert!(err.contains("straight moves only"), "{err}");
+}
+
+/// Z raise, XY travel, Z down from an unknown start, then a short extrusion and an end lift.
+fn approach_program() -> Program {
+    let b = vec![
+        ev(Event::Heater { heater: Heater::Nozzle, celsius: 215.0, wait: true }),
+        ev(Event::Layer { index: 0, z: 0.2 }),
+        ev(Event::Feature { feature: PrintFeature::ExternalPerimeter }),
+        ClBlock::Motion(ClMotion::Rapid { to: pose(10.0, 10.0, 5.0), feed: Some(600.0) }),
+        ClBlock::Motion(ClMotion::Rapid { to: pose(10.0, 10.0, 5.0), feed: Some(9000.0) }),
+        ClBlock::Motion(ClMotion::Rapid { to: pose(10.0, 10.0, 0.2), feed: Some(600.0) }),
+        line(20.0, 10.0, 0.2, 0.332, MoveRole::Cut),
+        line(20.0, 10.0, 0.2, -0.8, MoveRole::Retract),
+        ClBlock::Motion(ClMotion::Rapid { to: pose(20.0, 10.0, 5.0), feed: Some(600.0) }),
+        ev(Event::Fan { fraction: 0.0 }),
+        ev(Event::Heater { heater: Heater::Nozzle, celsius: 0.0, wait: false }),
+    ];
+    let feeds = Feeds::try_new(1200.0, None, None, None, None).expect("feeds");
+    let path = ClPath::try_new(Some("approach".into()), None, CompensationMode::Off, feeds, None, Vec::new(), b).expect("path");
+    Program::try_new(Some("approach".into()), Vec::new(), None, vec![path], Vec::new(), Vec::new(), None).expect("program")
+}
+
+#[test]
+fn the_first_approach_is_written_as_z_then_xy_then_z() {
+    let post = builtin_fff("marlin_fff").expect("post");
+    let text = post_fff(&approach_program(), &post, &setup(EMode::Absolute)).expect("post");
+    let start = text.split("; start_gcode end").nth(1).expect("after start");
+    let body: Vec<&str> =
+        start.lines().filter(|l| l.starts_with('G') && !l.starts_with("G90") && !l.starts_with("G92") && !l.starts_with("G21")).collect();
+    assert!(body.contains(&"G0 Z5 F600"), "expected a Z-only raise, got {body:?}");
+    assert!(body.contains(&"G0 X10 Y10 F9000"), "expected an XY travel at the approach height, got {body:?}");
+    assert!(body.contains(&"G0 Z0.2 F600"), "expected a Z-down, got {body:?}");
+    assert!(!body.iter().any(|l| l.starts_with("G0") && l.contains('X') && l.contains('Z')), "no combined XYZ first approach, got {body:?}");
+    let z_line = body.iter().position(|l| *l == "G0 Z5 F600").expect("z");
+    let xy_line = body.iter().position(|l| *l == "G0 X10 Y10 F9000").expect("xy");
+    let down_line = body.iter().position(|l| *l == "G0 Z0.2 F600").expect("down");
+    assert!(z_line < xy_line && xy_line < down_line, "order Z, XY, Z down: {body:?}");
+    assert!(text.contains("G0 Z5 F600\nG0 X10 Y10 F9000\nG0 Z0.2 F600"), "{text}");
+    let moves = read_back_fff(&text).expect("read-back");
+    compare_fff(&approach_program(), &moves, &post).expect("compare");
+}
+
+#[test]
+fn prusa_fff_also_splits_the_first_approach() {
+    let post = builtin_fff("prusa_fff").expect("post");
+    let text = post_fff(&approach_program(), &post, &setup(EMode::Relative)).expect("post");
+    assert!(text.contains("G0 Z5 F600\nG0 X10 Y10 F9000\nG0 Z0.2 F600"), "{text}");
+    let moves = read_back_fff(&text).expect("read-back");
+    compare_fff(&approach_program(), &moves, &post).expect("compare");
 }

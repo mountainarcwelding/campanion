@@ -45,6 +45,13 @@ refused. When the checks fail, no G-code is written.
 - `skirt`: optional `{ "loops", "distance" }` (distance from the part)
 - `brim`: optional `{ "loops" }`
 - `zhop`: optional lift on retracted travel
+- `approach_height`: optional absolute Z, millimetres, for the first XY travel. When
+  omitted, first-layer height plus `zhop` is used. Required when `zhop` is not set.
+  Must be at least the first-layer height; it is never invented.
+- `end_lift`: optional relative Z lift, millimetres, after the last extrusion. When
+  omitted, `zhop` is used. The nozzle is lifted to at least `approach_height`, and never
+  lowered. Required (or `zhop` or a higher `approach_height`) so the program itself lifts
+  before the end G-code.
 
 ## Filament file (`campanion-filament/1`)
 
@@ -72,9 +79,12 @@ limits and `z_max`.
 2. Per layer: a `;LAYER n Z z` comment, `G92 E0` in absolute E mode, normal temperatures on
    layer index 1, the fan level when it changes, then skirt/brim, perimeters (inner to outer),
    then solid/top/bottom and sparse infill per island.
-3. Travel: retract when longer than `retract_min_travel`, optional z-hop, rapid, lower, recover.
-4. End: retract, fan off, nozzle and bed heaters off (`M104 S0`, `M140 S0`), then the user's
-   `end_gcode`.
+3. First approach: because the start G-code leaves the nozzle at an unknown Z, the program
+   raises Z to `approach_height` (or first-layer height plus `zhop`), travels in XY at that
+   height, then lowers Z to the first layer. Later travel: retract when longer than
+   `retract_min_travel`, optional z-hop, rapid, lower, recover.
+4. End: retract, a Z lift from the user's `end_lift` / `zhop` / `approach_height`, fan off,
+   nozzle and bed heaters off (`M104 S0`, `M140 S0`), then the user's `end_gcode`.
 
 The bead is a rectangle with semicircular sides: `A = (w − h)·h + π·h²/4`; filament per mm of path
 is `A · flow_multiplier / (π·d²/4)`. A width below the layer height is refused.
@@ -108,11 +118,13 @@ thumbnails, and wave overhangs (F3). See [fdm-plan.md](fdm-plan.md).
 
 ## Safety notes
 
-- The first travel goes straight from wherever the start G-code leaves the nozzle to the first
-  layer's start, moving X, Y and Z together. End the start G-code with the nozzle raised clear of
-  the bed (the example lifts to Z5).
+- The first approach raises Z to your `approach_height` (or first-layer height plus `zhop`)
+  before travelling in XY, then lowers Z separately. It never moves X, Y and Z together, and
+  it never invents a height. Choose an `approach_height` that clears clips and purge lines.
+  The example uses 5 mm, matching its start G-code lift; that is an example value for tests only.
 - Heaters are switched on before the start G-code runs. If your start G-code heats and homes in a
   different order, edit it accordingly.
-- There is no lift at the end beyond your `end_gcode`; put the lift and motor-off lines there.
+- The program lifts Z after the last extrusion from your `end_lift`, `zhop`, or `approach_height`.
+  Put any extra lift and the motor-off lines in your `end_gcode`.
 - Travel can cross printed perimeters on the same layer; use `zhop` if that matters.
 - The time estimate uses programmed feeds only, with no acceleration, so the real print is longer.

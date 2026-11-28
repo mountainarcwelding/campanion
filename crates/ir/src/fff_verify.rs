@@ -16,6 +16,11 @@
 //! - The nozzle has been heated with a wait before the first extrusion.
 //! - Layer events count up from 0 with rising Z.
 //! - When a volumetric limit is given, no extruding move exceeds it.
+//! - The first approach must not move X/Y and Z in the same motion: from an unknown start,
+//!   Z is raised to the user-supplied approach height, then XY travels at that height, then Z
+//!   lowers to the first layer. A first XY travel below the approach height is refused.
+//! - After the last extrusion the program must lift Z without moving XY, using a user-supplied
+//!   height.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -42,6 +47,9 @@ pub struct FffVerifyOptions {
     pub max_volumetric: Option<f64>,
     /// Relative tolerance on extrusion lengths, for example `1e-6`.
     pub relative_tolerance: f64,
+    /// Absolute Z, millimetres, at which the first XY approach must travel. A user-supplied
+    /// value (the job's `approach_height`, or first-layer height plus z-hop).
+    pub approach_height: f64,
 }
 
 /// One rule broken by an extruder program. `block` is the index within its toolpath.
@@ -75,6 +83,12 @@ pub enum FffIssue {
     UnsupportedMotion { toolpath: usize, block: usize },
     /// A value is not finite or not positive where it must be.
     BadOption { what: &'static str },
+    /// The first approach commands X/Y and Z in the same move, or first establishes XY while lowering Z.
+    CombinedFirstApproach { toolpath: usize, block: usize },
+    /// The first XY travel is at a Z below the user-supplied approach height.
+    FirstApproachTooLow { toolpath: usize, block: usize, z: f64, approach: f64 },
+    /// The program extrudes and never lifts Z after the last extrusion.
+    MissingEndLift,
 }
 
 impl fmt::Display for FffIssue {
@@ -115,6 +129,16 @@ impl fmt::Display for FffIssue {
                 write!(f, "toolpath {toolpath} block {block}: only straight moves are supported in an extruder program")
             }
             Self::BadOption { what } => write!(f, "verify option {what} is not valid"),
+            Self::CombinedFirstApproach { toolpath, block } => {
+                write!(
+                    f,
+                    "toolpath {toolpath} block {block}: first approach moves X/Y and Z together; raise to the approach height, travel in XY, then lower Z"
+                )
+            }
+            Self::FirstApproachTooLow { toolpath, block, z, approach } => {
+                write!(f, "toolpath {toolpath} block {block}: first XY travel is at Z {z:.3}, below the approach height {approach:.3}")
+            }
+            Self::MissingEndLift => write!(f, "the program has no Z lift after the last extrusion"),
         }
     }
 }
@@ -186,6 +210,9 @@ pub fn verify_fff(program: &Program, options: &FffVerifyOptions) -> FffReport {
     if !(options.relative_tolerance.is_finite() && options.relative_tolerance >= 0.0) {
         report.issues.push(bad("relative_tolerance"));
     }
+    if !positive(options.approach_height) {
+        report.issues.push(bad("approach_height"));
+    }
     if !report.issues.is_empty() {
         return report;
     }
@@ -194,7 +221,11 @@ pub fn verify_fff(program: &Program, options: &FffVerifyOptions) -> FffReport {
             report.issues.push(issue);
         }
     };
-    let mut pos: Option<[f64; 3]> = None;
+    let mut pos: [Option<f64>; 3] = [None; 3];
+    let mut last_tip: Option<[f64; 3]> = None;
+    let mut xy_established = false;
+    let mut z_at_last_extrude: Option<f64> = None;
+    let mut lifted_after_extrude = false;
     let mut layer: Option<(u32, f64)> = None;
     let mut feature: Option<PrintFeature> = None;
     let mut heated = false;
@@ -237,11 +268,33 @@ pub fn verify_fff(program: &Program, options: &FffVerifyOptions) -> FffReport {
                         }
                     };
                     let end = [to.x(), to.y(), to.z()];
+                    let xy_known = pos[0].is_some() && pos[1].is_some();
+                    let z_diff = pos[2].is_none_or(|z| (z - end[2]).abs() > STILL_MM);
+                    let xy_diff = match (pos[0], pos[1]) {
+                        (Some(x), Some(y)) => (x - end[0]).abs() > STILL_MM || (y - end[1]).abs() > STILL_MM,
+                        _ => true,
+                    };
+                    // When XY is still unknown and Z changes, only Z is commanded, matching the
+                    // post: a G0 from an unknown start writes Z first and leaves X/Y unwritten.
+                    let (cmd_xy, cmd_z) = if !xy_known && z_diff { (false, true) } else { (xy_diff, z_diff) };
+                    if !xy_established && cmd_z && pos[2].is_some_and(|z| end[2] < z - STILL_MM) {
+                        push(&mut report, FffIssue::CombinedFirstApproach { toolpath, block });
+                    }
+                    if !xy_established && cmd_xy {
+                        if cmd_z {
+                            push(&mut report, FffIssue::CombinedFirstApproach { toolpath, block });
+                        }
+                        let travel_z = pos[2].unwrap_or(end[2]);
+                        if pos[2].is_none() || travel_z + 1e-9 < options.approach_height {
+                            push(&mut report, FffIssue::FirstApproachTooLow { toolpath, block, z: travel_z, approach: options.approach_height });
+                        }
+                        xy_established = true;
+                    }
                     let inside = end[0] >= x_min && end[0] <= x_max && end[1] >= y_min && end[1] <= y_max && end[2] >= 0.0 && end[2] <= options.z_max;
                     if !inside {
                         push(&mut report, FffIssue::OutOfBounds { toolpath, block, x: end[0], y: end[1], z: end[2] });
                     }
-                    let (dxy, d3) = match pos {
+                    let (dxy, d3) = match last_tip {
                         Some(start) => {
                             let (dx, dy, dz) = (end[0] - start[0], end[1] - start[1], end[2] - start[2]);
                             ((dx * dx + dy * dy).sqrt(), (dx * dx + dy * dy + dz * dz).sqrt())
@@ -253,7 +306,17 @@ pub fn verify_fff(program: &Program, options: &FffVerifyOptions) -> FffReport {
                     {
                         report.feed_time_s += d3 / feed * 60.0;
                     }
-                    pos = Some(end);
+                    if cmd_xy {
+                        pos[0] = Some(end[0]);
+                        pos[1] = Some(end[1]);
+                    }
+                    if cmd_z {
+                        pos[2] = Some(end[2]);
+                    }
+                    last_tip = Some(end);
+                    if z_at_last_extrude.is_some() && cmd_z && !cmd_xy && pos[2].is_some_and(|z| z > z_at_last_extrude.unwrap_or(z) + STILL_MM) {
+                        lifted_after_extrude = true;
+                    }
                     match extrude {
                         None => {
                             if dxy > STILL_MM {
@@ -324,6 +387,8 @@ pub fn verify_fff(program: &Program, options: &FffVerifyOptions) -> FffReport {
                             travel = Travel::new();
                             report.filament_mm += length;
                             report.extrude_moves += 1;
+                            z_at_last_extrude = pos[2];
+                            lifted_after_extrude = false;
                             if let Some(f) = feature {
                                 *report.path_mm.entry(f).or_insert(0.0) += d3;
                             }
@@ -332,6 +397,9 @@ pub fn verify_fff(program: &Program, options: &FffVerifyOptions) -> FffReport {
                 }
             }
         }
+    }
+    if report.extrude_moves > 0 && !lifted_after_extrude {
+        push(&mut report, FffIssue::MissingEndLift);
     }
     report
 }
@@ -342,6 +410,7 @@ mod tests {
     use crate::{ClPath, CompensationMode, Feeds, MoveRole, Pose, Vec3};
 
     // Example values for tests only. They describe no printer or filament.
+    const APPROACH: f64 = 5.0;
     const FLOW: f64 = 0.05;
 
     fn pose(x: f64, y: f64, z: f64) -> Pose {
@@ -371,6 +440,7 @@ mod tests {
             filament_area: 2.0,
             max_volumetric: None,
             relative_tolerance: 1e-6,
+            approach_height: APPROACH,
         }
     }
     fn program(blocks: Vec<ClBlock>) -> Program {
@@ -397,18 +467,20 @@ mod tests {
     #[test]
     fn a_clean_square_passes_with_totals() {
         let mut blocks = heat();
+        blocks.extend(first_approach(10.0, 10.0, 0.2));
         blocks.extend([
-            rapid(10.0, 10.0, 0.2),
             print(20.0, 10.0, 0.2, 10.0 * FLOW),
             print(20.0, 20.0, 0.2, 10.0 * FLOW),
             print(10.0, 20.0, 0.2, 10.0 * FLOW),
             print(10.0, 10.0, 0.2, 10.0 * FLOW),
             filament(10.0, 10.0, 0.2, -0.8),
+            rapid(50.0, 50.0, APPROACH),
             rapid(50.0, 50.0, 0.2),
             filament(50.0, 50.0, 0.2, 0.8),
             print(51.0, 50.0, 0.2, FLOW),
             rapid(52.0, 50.0, 0.2),
             print(53.0, 50.0, 0.2, FLOW),
+            end_lift(53.0, 50.0),
         ]);
         let report = verify_fff(&program(blocks), &options());
         assert!(report.is_clean(), "{:?}", report.issues);
@@ -423,19 +495,28 @@ mod tests {
     #[test]
     fn long_travel_must_retract_and_short_travel_must_not() {
         let mut long = heat();
-        long.extend([rapid(10.0, 10.0, 0.2), print(11.0, 10.0, 0.2, FLOW), rapid(30.0, 10.0, 0.2), print(31.0, 10.0, 0.2, FLOW)]);
+        long.extend(first_approach(10.0, 10.0, 0.2));
+        long.extend([
+            print(11.0, 10.0, 0.2, FLOW),
+            rapid(30.0, 10.0, 0.2),
+            print(31.0, 10.0, 0.2, FLOW),
+            filament(31.0, 10.0, 0.2, -0.8),
+            end_lift(31.0, 10.0),
+        ]);
         let report = verify_fff(&program(long), &options());
         assert!(matches!(report.issues.as_slice(), [FffIssue::UnretractedTravel { length, .. }] if (*length - 19.0).abs() < 1e-9));
 
         // Exactly at the threshold counts as short.
         let mut short = heat();
+        short.extend(first_approach(10.0, 10.0, 0.2));
         short.extend([
-            rapid(10.0, 10.0, 0.2),
             print(11.0, 10.0, 0.2, FLOW),
             filament(11.0, 10.0, 0.2, -0.5),
             rapid(13.0, 10.0, 0.2),
             filament(13.0, 10.0, 0.2, 0.5),
             print(14.0, 10.0, 0.2, FLOW),
+            filament(14.0, 10.0, 0.2, -0.5),
+            end_lift(14.0, 10.0),
         ]);
         let report = verify_fff(&program(short), &options());
         assert!(matches!(report.issues.as_slice(), [FffIssue::NeedlessRetraction { .. }]), "{:?}", report.issues);
@@ -444,11 +525,14 @@ mod tests {
     #[test]
     fn extrusion_must_match_flow_and_have_a_feature() {
         let mut blocks = heat();
-        blocks.extend([rapid(10.0, 10.0, 0.2), print(20.0, 10.0, 0.2, 10.0 * FLOW * 1.01)]);
+        blocks.extend(first_approach(10.0, 10.0, 0.2));
+        blocks.extend([print(20.0, 10.0, 0.2, 10.0 * FLOW * 1.01), filament(20.0, 10.0, 0.2, -0.8), end_lift(20.0, 10.0)]);
         let report = verify_fff(&program(blocks), &options());
         assert!(matches!(report.issues.as_slice(), [FffIssue::ExtrusionMismatch { .. }]));
 
-        let blocks = vec![ev(Event::Heater { heater: Heater::Nozzle, celsius: 200.0, wait: true }), rapid(1.0, 1.0, 0.2), print(2.0, 1.0, 0.2, FLOW)];
+        let mut blocks = vec![ev(Event::Heater { heater: Heater::Nozzle, celsius: 200.0, wait: true })];
+        blocks.extend(first_approach(1.0, 1.0, 0.2));
+        blocks.extend([print(2.0, 1.0, 0.2, FLOW), filament(2.0, 1.0, 0.2, -0.8), end_lift(2.0, 1.0)]);
         let report = verify_fff(&program(blocks), &options());
         assert!(matches!(report.issues.as_slice(), [FffIssue::UndeclaredFlow { feature: None, .. }]));
     }
@@ -456,13 +540,14 @@ mod tests {
     #[test]
     fn retraction_state_is_tracked() {
         let mut blocks = heat();
+        blocks.extend(first_approach(10.0, 10.0, 0.2));
         blocks.extend([
-            rapid(10.0, 10.0, 0.2),
             filament(10.0, 10.0, 0.2, -0.5),
             filament(10.0, 10.0, 0.2, -0.5),
             print(11.0, 10.0, 0.2, FLOW),
             filament(11.0, 10.0, 0.2, 0.3),
             filament(11.0, 10.0, 0.2, 0.3),
+            end_lift(11.0, 10.0),
         ]);
         let report = verify_fff(&program(blocks), &options());
         let kinds: Vec<&str> = report
@@ -480,14 +565,11 @@ mod tests {
 
     #[test]
     fn cold_extrusion_bounds_layers_and_volume_are_checked() {
-        let blocks = vec![
-            ev(Event::Layer { index: 0, z: 0.2 }),
-            ev(Event::Feature { feature: PrintFeature::Skirt }),
-            rapid(1.0, 1.0, 0.2),
-            print(2.0, 1.0, 0.2, FLOW),
-        ];
+        let mut blocks = vec![ev(Event::Layer { index: 0, z: 0.2 }), ev(Event::Feature { feature: PrintFeature::Skirt })];
+        blocks.extend(first_approach(1.0, 1.0, 0.2));
+        blocks.extend([print(2.0, 1.0, 0.2, FLOW), filament(2.0, 1.0, 0.2, -0.8), end_lift(2.0, 1.0)]);
         let report = verify_fff(&program(blocks), &options());
-        assert!(matches!(report.issues.as_slice(), [FffIssue::ColdExtrusion { .. }]));
+        assert!(matches!(report.issues.as_slice(), [FffIssue::ColdExtrusion { .. }]), "{:?}", report.issues);
 
         let mut blocks = heat();
         blocks.extend([rapid(-1.0, 10.0, 0.2), rapid(10.0, 10.0, 60.0), ev(Event::Layer { index: 2, z: 0.1 })]);
@@ -499,9 +581,10 @@ mod tests {
         // 1200 mm/min = 20 mm/s; 0.05 mm filament per mm on a 2 mm² filament is 2 mm³/s.
         options.max_volumetric = Some(1.9);
         let mut blocks = heat();
-        blocks.extend([rapid(1.0, 1.0, 0.2), print(2.0, 1.0, 0.2, FLOW)]);
+        blocks.extend(first_approach(1.0, 1.0, 0.2));
+        blocks.extend([print(2.0, 1.0, 0.2, FLOW), filament(2.0, 1.0, 0.2, -0.8), end_lift(2.0, 1.0)]);
         let report = verify_fff(&program(blocks.clone()), &options);
-        assert!(matches!(report.issues.as_slice(), [FffIssue::VolumetricTooHigh { rate, .. }] if (*rate - 2.0).abs() < 1e-9));
+        assert!(matches!(report.issues.as_slice(), [FffIssue::VolumetricTooHigh { rate, .. }] if (*rate - 2.0).abs() < 1e-9), "{:?}", report.issues);
         options.max_volumetric = Some(2.0);
         assert!(verify_fff(&program(blocks), &options).is_clean());
     }
@@ -513,5 +596,70 @@ mod tests {
         options.z_max = f64::NAN;
         let report = verify_fff(&program(heat()), &options);
         assert_eq!(report.issues.len(), 2);
+    }
+
+    fn first_approach(x: f64, y: f64, layer_z: f64) -> [ClBlock; 3] {
+        [rapid(x, y, APPROACH), rapid(x, y, APPROACH), rapid(x, y, layer_z)]
+    }
+
+    fn end_lift(x: f64, y: f64) -> ClBlock {
+        rapid(x, y, APPROACH)
+    }
+
+    #[test]
+    fn a_combined_xyz_first_approach_is_refused() {
+        // One rapid that would post as G0 X Y Z from an unknown start.
+        let mut blocks = heat();
+        blocks.extend([
+            rapid(10.0, 10.0, 0.4),
+            rapid(10.0, 10.0, 0.2),
+            print(20.0, 10.0, 0.2, 10.0 * FLOW),
+            filament(20.0, 10.0, 0.2, -0.8),
+            end_lift(20.0, 10.0),
+        ]);
+        let report = verify_fff(&program(blocks), &options());
+        assert!(
+            report.issues.iter().any(|i| matches!(i, FffIssue::CombinedFirstApproach { .. })),
+            "expected CombinedFirstApproach, got {:?}",
+            report.issues
+        );
+    }
+
+    #[test]
+    fn a_split_first_approach_at_the_user_height_and_an_end_lift_pass() {
+        let mut blocks = heat();
+        blocks.extend(first_approach(10.0, 10.0, 0.2));
+        blocks.extend([print(20.0, 10.0, 0.2, 10.0 * FLOW), filament(20.0, 10.0, 0.2, -0.8), end_lift(20.0, 10.0)]);
+        let report = verify_fff(&program(blocks), &options());
+        assert!(report.is_clean(), "{:?}", report.issues);
+    }
+
+    #[test]
+    fn a_first_xy_travel_below_the_approach_height_is_refused() {
+        let mut blocks = heat();
+        // Raise only to 0.4, then XY at 0.4, then down — below the user's 5 mm approach height.
+        blocks.extend([
+            rapid(10.0, 10.0, 0.4),
+            rapid(10.0, 10.0, 0.4),
+            rapid(10.0, 10.0, 0.2),
+            print(20.0, 10.0, 0.2, 10.0 * FLOW),
+            filament(20.0, 10.0, 0.2, -0.8),
+            end_lift(20.0, 10.0),
+        ]);
+        let report = verify_fff(&program(blocks), &options());
+        assert!(
+            report.issues.iter().any(|i| matches!(i, FffIssue::FirstApproachTooLow { z, .. } if (*z - 0.4).abs() < 1e-9)),
+            "expected FirstApproachTooLow at 0.4, got {:?}",
+            report.issues
+        );
+    }
+
+    #[test]
+    fn a_print_with_no_end_lift_is_refused() {
+        let mut blocks = heat();
+        blocks.extend(first_approach(10.0, 10.0, 0.2));
+        blocks.extend([print(20.0, 10.0, 0.2, 10.0 * FLOW), filament(20.0, 10.0, 0.2, -0.8)]);
+        let report = verify_fff(&program(blocks), &options());
+        assert!(report.issues.iter().any(|i| matches!(i, FffIssue::MissingEndLift)), "expected MissingEndLift, got {:?}", report.issues);
     }
 }

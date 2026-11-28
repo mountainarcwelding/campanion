@@ -6,9 +6,11 @@
 //! 1. Bed and nozzle first-layer targets without waiting, then the same with waiting, then the
 //!    first-layer fan level.
 //! 2. For each layer: a layer event; on layer 1 the normal temperatures (no wait); a fan event
-//!    when the level changes; then each path. Before a path the nozzle travels to its start:
-//!    a travel longer than `retract_min_travel` retracts first (and lifts by the z-hop when set),
-//!    travels as rapids, comes back down and recovers the same length.
+//!    when the level changes; then each path. The first approach raises Z to the user-supplied
+//!    approach height, travels in XY at that height, then lowers Z. Later, a travel longer than
+//!    `retract_min_travel` retracts first (and lifts by the z-hop when set), travels as rapids,
+//!    comes back down and recovers the same length. After the last extrusion the program retracts
+//!    and lifts Z from a user value.
 //! 3. Extruding moves carry `length × filament per millimetre`, where filament per millimetre is
 //!    the bead area (see [`crate::bead_area`]) times the flow multiplier over the filament
 //!    cross-section. Layer 0 uses the first-layer width and speed for every feature.
@@ -87,6 +89,12 @@ pub struct PrintParams {
     pub retract_min_travel: f64,
     /// Lift during retracted travels, millimetres.
     pub zhop: Option<f64>,
+    /// Absolute Z for the first XY approach, millimetres. When absent, first-layer height
+    /// plus `zhop` is used; if both are absent the job is refused.
+    pub approach_height: Option<f64>,
+    /// Relative Z lift after the last extrusion, millimetres. When absent, `zhop` is used;
+    /// if both are absent the nozzle is lifted to `approach_height` when that is higher.
+    pub end_lift: Option<f64>,
     pub speeds: Speeds,
     pub temps: Temps,
     pub fan: FanPlan,
@@ -195,6 +203,18 @@ impl PrintParams {
         if let Some(z) = self.zhop {
             positive("z-hop", z);
         }
+        if let Some(z) = self.approach_height {
+            positive("approach height", z);
+        }
+        if let Some(z) = self.end_lift {
+            positive("end lift", z);
+        }
+        if self.approach_height.is_none() && self.zhop.is_none() {
+            bad.push("approach_height is required when zhop is not set".into());
+        }
+        if self.end_lift.is_none() && self.zhop.is_none() && self.approach_height.is_none() {
+            bad.push("end_lift is required when zhop and approach_height are not set".into());
+        }
         if !(self.retract_length.is_finite() && self.retract_length >= 0.0) {
             bad.push("retract length must be zero or more".into());
         }
@@ -224,7 +244,9 @@ impl PrintParams {
 struct Builder<'a> {
     p: &'a PrintParams,
     blocks: Vec<ClBlock>,
-    pos: Option<[f64; 3]>,
+    /// Commanded axes. After start G-code every axis is unknown, so the first
+    /// approach can raise Z without writing X/Y.
+    pos: [Option<f64>; 3],
     feature: Option<PathKind>,
 }
 
@@ -243,17 +265,35 @@ impl Builder<'_> {
         self.blocks.push(ClBlock::Event(e));
     }
 
-    fn rapid(&mut self, to: [f64; 3], feed_mm_s: f64) -> Result<()> {
-        if self.pos == Some(to) {
+    fn tip(&self) -> Result<[f64; 3]> {
+        match self.pos {
+            [Some(x), Some(y), Some(z)] => Ok([x, y, z]),
+            _ => Err(invalid("retraction or travel before the first approach has finished")),
+        }
+    }
+
+    /// Rapid, commanding only the requested axes so a Z raise from an unknown start
+    /// does not also write X and Y. The pose still carries the destination X/Y when
+    /// known, for the post and for read-back after all axes are established.
+    fn rapid(&mut self, to: [f64; 3], feed_mm_s: f64, cmd_xy: bool, cmd_z: bool) -> Result<()> {
+        let xy_same = self.pos[0] == Some(to[0]) && self.pos[1] == Some(to[1]);
+        let z_same = self.pos[2] == Some(to[2]);
+        if (!cmd_xy || xy_same) && (!cmd_z || z_same) {
             return Ok(());
         }
         self.blocks.push(ClBlock::Motion(ClMotion::Rapid { to: pose(to[0], to[1], to[2])?, feed: Some(feed_mm_s * 60.0) }));
-        self.pos = Some(to);
+        if cmd_xy {
+            self.pos[0] = Some(to[0]);
+            self.pos[1] = Some(to[1]);
+        }
+        if cmd_z {
+            self.pos[2] = Some(to[2]);
+        }
         Ok(())
     }
 
     fn filament(&mut self, length: f64, role: MoveRole) -> Result<()> {
-        let Some(at) = self.pos else { return Err(invalid("retraction before the first move")) };
+        let at = self.tip()?;
         self.blocks.push(ClBlock::Motion(ClMotion::Linear {
             to: pose(at[0], at[1], at[2])?,
             feed: self.p.retract_speed * 60.0,
@@ -267,12 +307,15 @@ impl Builder<'_> {
     /// Travel to `to` at layer height `z`.
     fn travel(&mut self, to: P2, z: f64) -> Result<()> {
         let p = self.p;
-        let Some(cur) = self.pos else {
-            // First move: straight to above the first point.
-            let lift = z + p.zhop.unwrap_or(0.0);
-            self.rapid([to[0], to[1], lift], p.speeds.travel)?;
-            return self.rapid([to[0], to[1], z], p.speeds.z);
-        };
+        if self.pos.iter().any(Option::is_none) {
+            // Start Z is unknown after the user's start G-code. Raise to the
+            // approach height first, travel in XY at that height, then lower Z.
+            let approach = approach_z(z, p)?;
+            self.rapid([to[0], to[1], approach], p.speeds.z, false, true)?;
+            self.rapid([to[0], to[1], approach], p.speeds.travel, true, false)?;
+            return self.rapid([to[0], to[1], z], p.speeds.z, false, true);
+        }
+        let cur = self.tip()?;
         let d = poly::dist([cur[0], cur[1]], to);
         let retract = d > p.retract_min_travel && p.retract_length > 0.0;
         if retract {
@@ -280,9 +323,9 @@ impl Builder<'_> {
         }
         let hop = if retract { p.zhop.unwrap_or(0.0) } else { 0.0 };
         let travel_z = z.max(cur[2]) + hop;
-        self.rapid([cur[0], cur[1], travel_z], p.speeds.z)?;
-        self.rapid([to[0], to[1], travel_z], p.speeds.travel)?;
-        self.rapid([to[0], to[1], z], p.speeds.z)?;
+        self.rapid([cur[0], cur[1], travel_z], p.speeds.z, false, true)?;
+        self.rapid([to[0], to[1], travel_z], p.speeds.travel, true, false)?;
+        self.rapid([to[0], to[1], z], p.speeds.z, false, true)?;
         if retract {
             self.filament(p.retract_length, MoveRole::Plunge)?;
         }
@@ -312,7 +355,7 @@ impl Builder<'_> {
                 extrude_mm: Some(length * per_mm),
             }));
             cur = q;
-            self.pos = Some([q[0], q[1], z]);
+            self.pos = [Some(q[0]), Some(q[1]), Some(z)];
         }
         Ok(())
     }
@@ -339,7 +382,7 @@ fn layer_time(paths: &[PrintPath], p: &PrintParams, speed: &dyn Fn(PathKind, f64
 /// Build the extruder program.
 pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>) -> Result<Program> {
     p.validate()?;
-    let mut b = Builder { p, blocks: Vec::new(), pos: None, feature: None };
+    let mut b = Builder { p, blocks: Vec::new(), pos: [None; 3], feature: None };
     let t = p.temps;
     b.event(Event::Heater { heater: Heater::Bed, celsius: t.bed_first_layer, wait: false });
     b.event(Event::Heater { heater: Heater::Nozzle, celsius: t.nozzle_first_layer, wait: false });
@@ -386,12 +429,13 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
             b.path(path, layer.z, h, feed)?;
         }
     }
-    if b.pos.is_none() {
-        return Err(invalid("nothing to print: the slice has no paths"));
-    }
+    let last = b.tip().map_err(|_| invalid("nothing to print: the slice has no paths"))?;
     if p.retract_length > 0.0 {
         b.filament(-p.retract_length, MoveRole::Retract)?;
     }
+    let first_z = print.layers.first().map_or(last[2], |layer| layer.z);
+    let lift_to = end_z(last[2], first_z, p)?;
+    b.rapid([last[0], last[1], lift_to], p.speeds.z, false, true)?;
     b.event(Event::Fan { fraction: 0.0 });
     b.event(Event::Heater { heater: Heater::Nozzle, celsius: 0.0, wait: false });
     b.event(Event::Heater { heater: Heater::Bed, celsius: 0.0, wait: false });
@@ -429,5 +473,37 @@ pub fn verify_options(settings: &SliceSettings, p: &PrintParams, bed: [f64; 4], 
         filament_area: filament_area(p.filament_diameter),
         max_volumetric: p.max_volumetric,
         relative_tolerance: 1e-9,
+        approach_height: approach_z(settings.first_layer_height, p).unwrap_or(f64::NAN),
     }
+}
+
+/// Absolute Z of the first XY approach: the user's `approach_height`, or first-layer
+/// height plus z-hop. Refused when neither is set, and when the height is below the first layer.
+pub fn approach_z(first_layer_z: f64, p: &PrintParams) -> Result<f64> {
+    let height = match (p.approach_height, p.zhop) {
+        (Some(h), _) => h,
+        (None, Some(hop)) => first_layer_z + hop,
+        (None, None) => return Err(invalid("approach_height is required when zhop is not set")),
+    };
+    if !(height.is_finite() && height > 0.0) {
+        return Err(invalid(format!("approach height must be positive (got {height})")));
+    }
+    if height + 1e-9 < first_layer_z {
+        return Err(invalid(format!("approach height {height} mm is below the first-layer height {first_layer_z} mm")));
+    }
+    Ok(height)
+}
+
+/// Z after the end lift, from the last layer height and the user's end_lift, z-hop, or approach height.
+pub fn end_z(last_z: f64, first_layer_z: f64, p: &PrintParams) -> Result<f64> {
+    let approach = approach_z(first_layer_z, p)?;
+    let lift = p.end_lift.or(p.zhop).unwrap_or(0.0);
+    let height = (last_z + lift).max(approach);
+    if height + 1e-9 < last_z {
+        return Err(invalid("end lift must not lower the nozzle"));
+    }
+    if (height - last_z).abs() <= 1e-9 {
+        return Err(invalid("end_lift is required when zhop is not set and the last layer is already at or above the approach height"));
+    }
+    Ok(height)
 }

@@ -301,14 +301,24 @@ impl Writer<'_> {
         let tip = to.tip();
         let d = self.post.decimals;
         let mut words = String::from(if rapid { "G0" } else { "G1" });
-        let target = [tip.x(), tip.y(), tip.z()];
+        let target = [round_to(tip.x(), d.xyz), round_to(tip.y(), d.xyz), round_to(tip.z(), d.xyz)];
+        let xy_unknown = self.pos[0].is_none() || self.pos[1].is_none();
+        let z_changes = self.pos[2] != Some(target[2]);
+        let xy_changes = self.pos[0] != Some(target[0]) || self.pos[1] != Some(target[1]);
+        // From an unknown start, never write X/Y and Z on the same line: raise (or move)
+        // Z first and leave X/Y for a later motion at that height.
+        let write_z = z_changes;
+        let write_xy = xy_changes && !(xy_unknown && z_changes);
         let mut length_sq = 0.0;
         for (i, letter) in ['X', 'Y', 'Z'].into_iter().enumerate() {
-            let value = round_to(target[i], d.xyz);
-            if let Some(prev) = self.pos[i] {
+            let value = target[i];
+            if let Some(prev) = self.pos[i]
+                && ((i < 2 && write_xy) || (i == 2 && write_z))
+            {
                 length_sq += (value - prev) * (value - prev);
             }
-            if self.pos[i] != Some(value) {
+            let write = if i < 2 { write_xy } else { write_z };
+            if write && self.pos[i] != Some(value) {
                 let _ = write!(words, " {letter}{}", num(value, d.xyz));
                 self.pos[i] = Some(value);
             }
@@ -538,7 +548,9 @@ pub fn read_back_fff(text: &str) -> Result<Vec<FffMove>> {
                     }
                 }
                 let [Some(x), Some(y), Some(z)] = pos else {
-                    return Err(invalid(format!("line {}: a move before X, Y and Z are all known", index + 1)));
+                    // The first approach may raise Z before X and Y are known. Skip
+                    // until all three have been written; later moves keep them.
+                    continue;
                 };
                 moves.push(FffMove { rapid, to: [x, y, z], extrude, feed, line: index + 1 });
             }

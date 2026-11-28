@@ -98,6 +98,10 @@ fn marlin_absolute_e_matches_golden_and_writes_ir_v3() {
     let gcode = std::fs::read_to_string(&out_path).unwrap();
     assert!(gcode.contains("M82\n") && !gcode.contains("M83\n"));
     assert!(gcode.contains("not yet proven on a printer"));
+    let after_start = gcode.split("; start_gcode end").nth(1).expect("start");
+    assert!(after_start.contains("G0 Z5 F600\n"), "{after_start}");
+    let combined = after_start.lines().any(|l| l.starts_with("G0") && l.contains('X') && l.contains('Z'));
+    assert!(!combined, "first approach must not combine X/Y and Z:\n{after_start}");
     check_golden("fff_cube10.marlin_fff.gcode", &gcode);
     let ir = std::fs::read_to_string(&ir_path).unwrap();
     assert!(ir.contains("\"campanion-ir/3\""));
@@ -236,4 +240,17 @@ fn the_shipped_example_job_slices_and_checks_clean() {
     assert!(out.status.success(), "{}", text(&out));
     let report = String::from_utf8_lossy(&out.stdout);
     assert!(report.contains("layers: 50") && report.contains("checks: passed"), "{report}");
+}
+
+#[test]
+fn approach_height_is_required_when_zhop_is_absent() {
+    let dir = tmp("no-approach");
+    let job = cube_job(&dir, "marlin_fff", |job, _, _| {
+        job["process"].as_object_mut().unwrap().remove("zhop");
+        job["process"].as_object_mut().unwrap().remove("approach_height");
+    });
+    let out = run(&["fff", job.to_str().unwrap()]);
+    assert!(!out.status.success());
+    let msg = text(&out);
+    assert!(msg.contains("approach_height"), "{msg}");
 }
