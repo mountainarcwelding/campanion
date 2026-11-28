@@ -49,7 +49,7 @@ pub fn feature_color(feature: Option<PrintFeature>) -> [u8; 4] {
         Some(PrintFeature::Support) => [120, 230, 120, 255],
         Some(PrintFeature::SupportInterface) => [40, 160, 90, 255],
         Some(PrintFeature::GapFill) => [250, 250, 250, 255],
-        Some(PrintFeature::WaveOverhang) => [255, 150, 30, 255],
+        Some(PrintFeature::WaveOverhang) => [255, 80, 230, 255],
         None => [200, 200, 200, 255],
     }
 }
