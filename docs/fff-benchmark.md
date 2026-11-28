@@ -111,8 +111,9 @@ only; neither has been printed.
 | Post under a slab, fin (`examples/fff/overhang_tee.stl`) | 702.4 / 798.3 (−12.0 %) | 21 133 / 21 268 (−0.6 %) | 255 / 261 | see below |
 
 - **Anchors**: the block's filament gap to PrusaSlicer drops from −8.7 % (0.35, where PrusaSlicer
-  anchored with its own defaults) to −6.4 %. The rest is mostly the internal bridge layer (see
-  0.35) and PrusaSlicer's longer bridge anchors.
+  anchored with its own defaults) to −6.4 %. PrusaSlicer's total is the same with either anchor
+  setting (773.7 mm), so its anchors are limited by the room along the infill edge, not by the
+  setting. The remaining difference was not broken down further in this run.
 - **Gap fill**: neither program writes gap fill on the block; there are no gaps there.
 - **Gap fill on the 2 mm fin**: CAMpanion writes 843 mm of gap fill (22.6 mm of filament) down the
   fin's middle. PrusaSlicer writes none: its default perimeter generator (Arachne) widens the
