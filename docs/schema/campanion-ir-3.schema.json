@@ -2234,6 +2234,11 @@
           "const": "gap_fill",
           "description": "Fill of a gap too narrow for a full bead.",
           "type": "string"
+        },
+        {
+          "const": "wave_overhang",
+          "description": "Wave overhang front: an overhang filled with fronts grown from its supported edge.",
+          "type": "string"
         }
       ]
     },

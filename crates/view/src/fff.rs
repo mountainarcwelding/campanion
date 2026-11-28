@@ -49,6 +49,7 @@ pub fn feature_color(feature: Option<PrintFeature>) -> [u8; 4] {
         Some(PrintFeature::Support) => [120, 230, 120, 255],
         Some(PrintFeature::SupportInterface) => [40, 160, 90, 255],
         Some(PrintFeature::GapFill) => [250, 250, 250, 255],
+        Some(PrintFeature::WaveOverhang) => [255, 80, 230, 255],
         None => [200, 200, 200, 255],
     }
 }
@@ -69,6 +70,7 @@ pub fn feature_label(feature: PrintFeature) -> &'static str {
         PrintFeature::Support => "Support",
         PrintFeature::SupportInterface => "Support interface",
         PrintFeature::GapFill => "Gap fill",
+        PrintFeature::WaveOverhang => "Wave overhang",
     }
 }
 

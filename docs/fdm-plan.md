@@ -545,6 +545,29 @@ for other heads. Multi-material through the crib is F4.
 - Travel routing inside the part (avoid crossing perimeters), and wipe on retract.
 
 **F3: wave overhangs.** The design above. Wave checks in verify. Analytic and randomized tests.
+
+*F3 as built (0.37.0, not yet printed).* Followed the design with these differences:
+- One `process.wave` block holds the geometry and the print values (flow as mm³ per mm of
+  front, speed, travel speed, fan, nozzle temperature); there is no `overhang.strategy` key.
+  Waves take the seeded overhang; whatever they leave (unseeded pieces, and area beyond the last
+  front when the cap or minimum new area stops them) keeps the normal paths: skin, bridges when
+  on, or supports when on.
+- Front 0 lies half a spacing past the supported edge (its bead's inner edge on the edge); later
+  fronts are a full spacing apart. Fronts are the boundary of the grown area inside the trim line
+  and off the domain boundary.
+- Each piece starts at its best-supported point (nearest the front before, or the layer below);
+  when that point is inside the piece it is split there and both halves print outward. A piece
+  with no point within one wave width of the front before is dropped and reported.
+- The walls further in than `outer_perimeters` are cut where they cross the waves' area (the
+  covered area grown by one wave width, within the seeded overhang); skin, infill and gap fill
+  keep out of it too. Kept walls print after the fronts.
+- Front markers are IR comments (`WAVE_FRONT region=R index=K`), not a new event kind, so the
+  posts write them as G-code comments without change.
+- Verify: inside the overhang (≥ supported width from the layer below's centre lines), spacing
+  (≥ spacing − tol everywhere, ≤ spacing + tol away from the ends), start next to earlier material
+  (front 0 within supported width + spacing/2 + external width; later fronts within one wave
+  width) and order. The tolerance is a geometry tolerance (0.02 mm), not machine data.
+- Arc mode: skipped (not cheap). Neck split, floor layers and corner tightening remain F3b.
 Preview colour and G-code comments around wave blocks. A printed test part with ledges (straight,
 concave corner, with a hole) as the physical check.
 

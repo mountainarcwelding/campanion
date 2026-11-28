@@ -54,7 +54,15 @@ enum Want {
 
 /// Support and interface paths for every layer. `raw` holds each layer's part islands and
 /// `heights` each layer's height.
-pub(crate) fn support_paths(raw: &[Vec<Island>], heights: &[f64], s: &SliceSettings, sp: &Support) -> Result<Vec<Vec<PrintPath>>> {
+/// `waved` holds each layer's area covered by wave overhangs (may be empty): no support is
+/// needed under it.
+pub(crate) fn support_paths(
+    raw: &[Vec<Island>],
+    heights: &[f64],
+    s: &SliceSettings,
+    sp: &Support,
+    waved: &[Vec<Island>],
+) -> Result<Vec<Vec<PrintPath>>> {
     let n = raw.len();
     let mut out: Vec<Vec<PrintPath>> = vec![Vec::new(); n];
     if n == 0 {
@@ -87,6 +95,7 @@ pub(crate) fn support_paths(raw: &[Vec<Island>], heights: &[f64], s: &SliceSetti
         let part: Vec<EdgeSet> = raw.iter().map(|i| edge_set(&rotated_loops(i, cos_in, sin_in))).collect();
         let grown_sets: Vec<Vec<EdgeSet>> = grown.iter().map(|g| sets(g, cos_in, sin_in)).collect();
         let avoid_sets: Vec<Vec<EdgeSet>> = avoid.iter().map(|a| sets(a, cos_in, sin_in)).collect();
+        let waved_sets: Vec<Vec<EdgeSet>> = waved.iter().map(|w| sets(w, cos_in, sin_in)).collect();
         let all: Vec<Vec<P2>> = raw.iter().map(|i| rotated_loops(i, cos_in, sin_in)).flat_map(|v| v.into_iter()).collect();
         let Some(b) = poly::bounds(all.iter().flatten()) else { continue };
         let k0 = (b[1] / spacing).floor() as i64 - 1;
@@ -106,6 +115,10 @@ pub(crate) fn support_paths(raw: &[Vec<Island>], heights: &[f64], s: &SliceSetti
                 let need = match (part.get(l + 1), grown_sets.get(l)) {
                     (Some(above), Some(g)) => scan::subtract(&above.spans(y), &union_spans(g, y)),
                     _ => Vec::new(),
+                };
+                let need = match waved_sets.get(l + 1) {
+                    Some(w) if !w.is_empty() => scan::subtract(&need, &union_spans(w, y)),
+                    _ => need,
                 };
                 let avoid_here = avoid_sets.get(l).map(|a| union_spans(a, y)).unwrap_or_default();
                 *carry = scan::subtract(&scan::union(carry, &need), &avoid_here);

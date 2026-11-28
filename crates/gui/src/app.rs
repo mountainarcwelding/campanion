@@ -939,7 +939,23 @@ impl App {
         let heads_set = set == Some("heads") || dir_name == Some("gui-shots-heads");
         let l2_set = set == Some("l2") || dir_name == Some("gui-shots-l2");
         let fdm_set = set == Some("fdm") || dir_name == Some("gui-shots-fdm");
-        let plan = if fdm_set {
+        let fdm_wave_set = set == Some("fdm-wave") || dir_name == Some("gui-shots-fdm-wave");
+        // examples/fff/example_wave.fff.json: a ledge with a straight edge, the post's corner,
+        // a notch and a hole in the overhang, filled with wave fronts.
+        let wave_shots = || {
+            vec![
+                (Workspace::Fdm, ModeTab::Slice, "fdm-wave-layer-top.png".to_string()),
+                (Workspace::Fdm, ModeTab::Slice, "fdm-wave-layer-travels-top.png".to_string()),
+                (Workspace::Fdm, ModeTab::Slice, "fdm-wave-layer-hole-zoom.png".to_string()),
+                (Workspace::Fdm, ModeTab::Slice, "fdm-wave-layer-corner-zoom.png".to_string()),
+                (Workspace::Fdm, ModeTab::Slice, "fdm-wave-layer-iso.png".to_string()),
+                (Workspace::Fdm, ModeTab::Slice, "fdm-wave-layer-above-top.png".to_string()),
+                (Workspace::Fdm, ModeTab::Slice, "fdm-wave-all-layers.png".to_string()),
+            ]
+        };
+        let plan = if fdm_wave_set {
+            wave_shots()
+        } else if fdm_set {
             // The example FFF job (example values for tests only), sliced with `campanion fff`'s code.
             vec![
                 (Workspace::Fdm, ModeTab::Slice, "fdm-slice-all-layers.png".to_string()),
@@ -963,6 +979,9 @@ impl App {
                 (Workspace::Fdm, ModeTab::Slice, "fdm-slice-support-interface-iso.png".to_string()),
                 (Workspace::Fdm, ModeTab::Slice, "fdm-slice-support-gap-fill-anchors-layer.png".to_string()),
             ]
+            .into_iter()
+            .chain(wave_shots())
+            .collect()
         } else if l2_set {
             // The opened FILE as posted: Export (generic-output warning on a job without a
             // machine profile) and Simulate (head-change marks on the timeline).
@@ -4166,7 +4185,9 @@ impl App {
     }
 
     fn prepare_fdm_screenshot(&mut self, name: &str) {
-        let wanted = if name.contains("support") {
+        let wanted = if name.contains("wave") {
+            "fff/example_wave.fff.json"
+        } else if name.contains("support") {
             "fff/example_support.fff.json"
         } else if name.contains("gyroid") {
             "fff/example_gyroid.fff.json"
@@ -4190,7 +4211,28 @@ impl App {
         let has = |l: &campanion_view::FffLayerView, feature: PrintFeature| l.runs.iter().any(|r| r.feature == Some(feature));
         let first_with = |feature: PrintFeature| self.fdm.layers.iter().position(|l| has(l, feature)).unwrap_or(last);
         let last_with = |feature: PrintFeature| self.fdm.layers.iter().rposition(|l| has(l, feature)).unwrap_or(last);
-        let standard = if name.contains("support-interface") {
+        let standard = if name.contains("wave-layer-above") {
+            // The layer over the waves, from above: the skin that the fronts carry.
+            self.fdm.layer = (first_with(PrintFeature::WaveOverhang) + 1).min(last);
+            self.fdm.single = true;
+            campanion_view::StandardView::Top
+        } else if name.contains("wave-layer-hole-zoom") || name.contains("wave-layer-corner-zoom") {
+            // Close-ups of the first wave layer: fronts parting round the hole and meeting
+            // behind it; fronts bending round the post's corner.
+            self.fdm.layer = first_with(PrintFeature::WaveOverhang);
+            self.fdm.single = true;
+            campanion_view::StandardView::Top
+        } else if name.contains("wave-layer-top") || name.contains("wave-layer-travels") {
+            // The first wave layer alone, from above: fronts from the post's edges, round its
+            // corner, the hole and the notch (travels in a second view).
+            self.fdm.layer = first_with(PrintFeature::WaveOverhang);
+            self.fdm.single = true;
+            self.fdm.travels = name.contains("travels");
+            campanion_view::StandardView::Top
+        } else if name.contains("wave-layer-iso") {
+            self.fdm.layer = first_with(PrintFeature::WaveOverhang);
+            campanion_view::StandardView::Iso
+        } else if name.contains("support-interface") {
             // Every layer up to the top interface layer, from the side.
             self.fdm.layer = last_with(PrintFeature::SupportInterface);
             campanion_view::StandardView::Iso
@@ -4236,6 +4278,11 @@ impl App {
         self.fdm_view3d = View3d::default();
         self.fdm_view3d.set_standard(standard);
         self.fdm_view3d.user_adjusted = false;
+        if name.contains("wave-layer-hole-zoom") {
+            self.fdm_view3d.pending_zoom = Some((3.5, 0.62, 0.25));
+        } else if name.contains("wave-layer-corner-zoom") {
+            self.fdm_view3d.pending_zoom = Some((3.5, 0.63, 0.8));
+        }
         // The settings form opens empty: no host or credential is ever filled in for the user.
         self.prusalink.editing = name.contains("prusalink");
         if name.contains("export") {

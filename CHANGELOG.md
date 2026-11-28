@@ -2,6 +2,40 @@
 
 ## [Unreleased]
 
+## 0.37.0 — 2026-11-28
+
+**NOT yet printed.** FDM milestone F3 (`docs/fdm-plan.md`): wave overhangs, written clean room
+from the published method (paper abstract, articles and the public documentation; no code read).
+
+### Added
+
+- `process.wave`: optional wave overhangs. Every key is required when the block is given:
+  `supported_width`, `line_spacing`, `line_width`, `outer_perimeters`, `perimeter_overlap`,
+  `min_area`, `min_new_area`, `max_fronts`, `flow_mm3_per_mm`, `speed`, `travel_speed`,
+  `fan_percent`, `nozzle_temp`. No defaults.
+- The overhang (inside the kept walls, minus the layer below grown by the supported width) is
+  filled with fronts grown from the supported edge by the line spacing and clipped to it; they
+  bend round corners and part round holes. Fronts print strictly in order, each piece from its
+  best-supported point; propagation stops on the minimum new area or the front cap. Skin,
+  infill, gap fill and the walls further in than the kept ones keep out of the waves' area; kept
+  walls print after the fronts.
+- Overhangs with no supported edge are reported as needing support; with supports on, supports
+  print under them (and no longer under waves or the walls laid against them).
+- Wave fronts print with your flow (volume per millimetre), speed (not slowed for layer cooling),
+  travel speed, fan and nozzle temperature (set without waiting, restored after), between
+  `WAVE_OVERHANG_START` / `WAVE_OVERHANG_END` comments, with a `WAVE_FRONT region=R index=K`
+  comment before each piece. The report shows wave regions, fronts and covered area.
+- IR feature `wave_overhang` (schema `campanion-ir/3` gains the value) with its own preview colour.
+- Checks: fronts stay inside the overhang, keep their spacing, start next to earlier material
+  and print in order.
+- `examples/fff/example_wave.fff.json` and `wave_ledge.stl` (straight edge, the post's corner, a
+  notch and a hole) for a physical check; GUI screenshot set `fdm-wave`.
+
+### Not yet
+
+Neck splitting, floor layers and corner tightening (F3b); arc overhang mode (skipped); waves on
+the first layer; per-front dwell and end-of-line retract.
+
 ## 0.36.0 — 2026-11-28
 
 **NOT yet printed.** Third part of FDM milestone F2 (`docs/fdm-plan.md`): supports, infill

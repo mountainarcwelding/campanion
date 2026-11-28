@@ -37,6 +37,7 @@ fn settings(bridges: Option<Bridges>) -> SliceSettings {
         gap_fill: None,
         support: None,
         measure_overhangs: false,
+        wave: None,
     }
 }
 
@@ -61,6 +62,7 @@ fn params(bridge: Option<BridgeParams>) -> PrintParams {
         overhang_speeds: Vec::new(),
         support: None,
         gap_fill_speed: None,
+        wave: None,
     }
 }
 

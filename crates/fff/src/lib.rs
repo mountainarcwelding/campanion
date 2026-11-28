@@ -22,15 +22,16 @@ pub mod scan;
 mod settings;
 pub mod slice;
 mod support;
+pub mod wave;
 
 pub use error::{FffError, Result};
-pub use plan::{PathKind, PrintLayer, PrintPath, SliceWarning, SlicedPrint, plan_layers, slice};
+pub use plan::{PathKind, PrintLayer, PrintPath, SliceWarning, SlicedPrint, WaveSummary, plan_layers, slice};
 pub use program::{
-    ALL_KINDS, BridgeParams, Cooling, FanPlan, OverhangSpeed, PrintParams, Speeds, SupportSpeeds, Temps, build_program, feature_of, filament_area,
-    filament_per_mm, verify_options, width_of,
+    ALL_KINDS, BridgeParams, Cooling, FanPlan, OverhangSpeed, PrintParams, Speeds, SupportSpeeds, Temps, WAVE_END, WAVE_FRONT, WAVE_START,
+    WaveParams, build_program, feature_of, filament_area, filament_per_mm, verify_options, width_of,
 };
 pub use settings::{
-    Bridges, Brim, GapFill, InfillPattern, MAX_LAYERS, Seam, Skirt, SliceSettings, Support, SupportPattern, TopFill, Widths, bead_area, bead_spacing,
-    gap_bead_width,
+    Bridges, Brim, GapFill, InfillPattern, MAX_LAYERS, MAX_WAVE_FRONTS, Seam, Skirt, SliceSettings, Support, SupportPattern, TopFill, Wave, Widths,
+    bead_area, bead_spacing, gap_bead_width,
 };
 pub use slice::{Island, WeldedMesh};

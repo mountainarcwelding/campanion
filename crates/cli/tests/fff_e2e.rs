@@ -657,3 +657,90 @@ fn v036_options_refuse_missing_or_bad_values() {
         assert!(text(&out).contains(want), "{name}: {}", text(&out));
     }
 }
+
+fn wave_block() -> Value {
+    json!({"supported_width": 0.2, "line_spacing": 0.35, "line_width": 0.45, "outer_perimeters": 1, "perimeter_overlap": 0.05,
+           "min_area": 1.0, "min_new_area": 0.05, "max_fronts": 400, "flow_mm3_per_mm": 0.15, "speed": 2, "travel_speed": 30,
+           "fan_percent": 100, "nozzle_temp": 205})
+}
+
+/// A small ledge: a 6 x 6 x 0.6 mm post under a 9 x 6 x 0.4 mm slab (3 mm overhang).
+fn wave_job(name: &str, edit: impl FnOnce(&mut Value)) -> PathBuf {
+    let dir = tmp(name);
+    let job = cube_job(&dir, "marlin_fff", |job, _, _| {
+        job["process"]["wave"] = wave_block();
+        job["process"].as_object_mut().unwrap().remove("skirt");
+        edit(job);
+    });
+    boxes_stl(&dir.join("cube10.stl"), &[([0.0, 0.0, 0.0], [6.0, 6.0, 0.6]), ([0.0, 0.0, 0.6], [9.0, 6.0, 1.0])]);
+    job
+}
+
+#[test]
+fn a_wave_ledge_matches_golden() {
+    let job = wave_job("f3-wave-golden", |_| {});
+    let out_path = job.with_file_name("wave.gcode");
+    let out = run(&["fff", job.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("wave overhangs: 1 region(s) on 1 layer(s)"), "{stdout}");
+    let gcode = std::fs::read_to_string(&out_path).unwrap();
+    assert!(gcode.contains(";FEATURE wave_overhang\n"));
+    assert!(gcode.contains("; WAVE_OVERHANG_START\nM104 S205\n"), "wave temperature without waiting");
+    assert!(gcode.contains("M104 S210\n; WAVE_OVERHANG_END\n"), "normal temperature restored");
+    assert!(gcode.contains("; WAVE_FRONT region=0 index=0\n"));
+    check_golden("fff_wave_ledge.marlin_fff.gcode", &gcode);
+}
+
+#[test]
+fn the_shipped_wave_example_slices_and_checks_clean() {
+    let out_path = tmp("f3-wave-example").join("wave.gcode");
+    let job = examples().join("example_wave.fff.json");
+    let out = run(&["fff", job.to_str().unwrap(), "-o", out_path.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("checks: passed") && stdout.contains("wave overhangs:"), "{}", text(&out));
+    assert!(!text(&out).contains("no supported edge"), "{}", text(&out));
+    let gcode = std::fs::read_to_string(&out_path).unwrap();
+    assert!(gcode.matches("; WAVE_FRONT ").count() > 30);
+}
+
+#[test]
+fn wave_options_refuse_missing_or_bad_values() {
+    let keys = [
+        "supported_width",
+        "line_spacing",
+        "line_width",
+        "outer_perimeters",
+        "perimeter_overlap",
+        "min_area",
+        "min_new_area",
+        "max_fronts",
+        "flow_mm3_per_mm",
+        "speed",
+        "travel_speed",
+        "fan_percent",
+        "nozzle_temp",
+    ];
+    for key in keys {
+        let job = wave_job(&format!("f3-wave-no-{key}"), |j| {
+            j["process"]["wave"].as_object_mut().unwrap().remove(key);
+        });
+        let out = run(&["fff", job.to_str().unwrap()]);
+        assert!(!out.status.success(), "{key}");
+        assert!(text(&out).contains(&format!("process.wave.{key}")), "{key}: {}", text(&out));
+    }
+    let bad: Vec<(&str, Box<dyn Fn(&mut Value)>, &str)> = vec![
+        ("f3-wave-wide", Box::new(|j| j["process"]["wave"]["line_spacing"] = json!(0.6)), "fronts would not touch"),
+        ("f3-wave-fan", Box::new(|j| j["process"]["wave"]["fan_percent"] = json!(120)), "process.wave.fan_percent"),
+        ("f3-wave-speed", Box::new(|j| j["process"]["wave"]["speed"] = json!(0)), "process.wave.speed"),
+        ("f3-wave-fronts", Box::new(|j| j["process"]["wave"]["max_fronts"] = json!(0)), "max_fronts"),
+        ("f3-wave-unknown", Box::new(|j| j["process"]["wave"]["arc_mode"] = json!(true)), "arc_mode"),
+    ];
+    for (name, edit, needle) in bad {
+        let job = wave_job(name, edit);
+        let out = run(&["fff", job.to_str().unwrap()]);
+        assert!(!out.status.success(), "{name}");
+        assert!(text(&out).contains(needle), "{name}: {}", text(&out));
+    }
+}

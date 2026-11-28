@@ -1,6 +1,6 @@
 //! Bridge between plain loops and `campanion-geom` regions, for offsets.
 
-use campanion_geom::{Contour, Line, Point, Region, Segment, Tolerance, offset_region};
+use campanion_geom::{BooleanOp, Contour, Line, Point, Region, Segment, Tolerance, boolean_regions, offset_region};
 
 use crate::error::{FffError, Result};
 use crate::poly::{self, P2};
@@ -90,6 +90,112 @@ pub fn offset_island(island: &Island, distance: f64) -> Result<Vec<Island>> {
     let region = to_region(island)?;
     let out = offset_region(&region, distance, &tolerance()).map_err(geom)?;
     Ok(out.iter().map(to_island).filter(|i| i.outer.len() >= 3).collect())
+}
+
+/// Regions of a set of islands.
+pub fn regions_of(islands: &[Island]) -> Result<Vec<Region>> {
+    islands.iter().map(to_region).collect()
+}
+
+/// Islands of a set of regions.
+pub fn islands_of(regions: &[Region]) -> Vec<Island> {
+    regions.iter().map(to_island).filter(|i| i.outer.len() >= 3).collect()
+}
+
+/// Total area of a set of disjoint regions, square millimetres.
+pub fn area_of(regions: &[Region]) -> f64 {
+    regions.iter().filter_map(|r| r.area().ok()).sum()
+}
+
+fn boxes_touch(a: &Region, b: &Region, margin: f64) -> bool {
+    match (a.outer().bounding_box(), b.outer().bounding_box()) {
+        (Ok(p), Ok(q)) => {
+            p.min().x() <= q.max().x() + margin
+                && q.min().x() <= p.max().x() + margin
+                && p.min().y() <= q.max().y() + margin
+                && q.min().y() <= p.max().y() + margin
+        }
+        _ => true,
+    }
+}
+
+/// Union of any regions, as disjoint regions.
+pub fn union_all(regions: Vec<Region>) -> Result<Vec<Region>> {
+    let tol = tolerance();
+    let mut out: Vec<Region> = Vec::new();
+    for region in regions {
+        let mut cur = region;
+        loop {
+            let mut merged = false;
+            let mut i = 0;
+            while i < out.len() {
+                let Some(other) = out.get(i) else { break };
+                if boxes_touch(&cur, other, 1e-9) {
+                    let u = boolean_regions(BooleanOp::Union, &cur, other, &tol).map_err(geom)?;
+                    if u.len() == 1
+                        && let Some(one) = u.into_iter().next()
+                    {
+                        cur = one;
+                        out.swap_remove(i);
+                        merged = true;
+                        continue;
+                    }
+                }
+                i += 1;
+            }
+            if !merged {
+                break;
+            }
+        }
+        out.push(cur);
+    }
+    Ok(out)
+}
+
+/// Intersection of two sets of disjoint regions.
+pub fn intersect_all(a: &[Region], b: &[Region]) -> Result<Vec<Region>> {
+    let tol = tolerance();
+    let mut out = Vec::new();
+    for x in a {
+        for y in b {
+            if boxes_touch(x, y, 0.0) {
+                out.extend(boolean_regions(BooleanOp::Intersection, x, y, &tol).map_err(geom)?);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `a` minus `b`, for sets of disjoint regions.
+pub fn subtract_all(a: &[Region], b: &[Region]) -> Result<Vec<Region>> {
+    let tol = tolerance();
+    let mut out = Vec::new();
+    for x in a {
+        let mut pieces = vec![x.clone()];
+        for y in b {
+            let mut next = Vec::new();
+            for p in pieces {
+                if boxes_touch(&p, y, 0.0) {
+                    next.extend(boolean_regions(BooleanOp::Difference, &p, y, &tol).map_err(geom)?);
+                } else {
+                    next.push(p);
+                }
+            }
+            pieces = next;
+        }
+        out.extend(pieces);
+    }
+    Ok(out)
+}
+
+/// Grow every region by `d` (negative shrinks) and union the result.
+pub fn grow_all(regions: &[Region], d: f64) -> Result<Vec<Region>> {
+    let tol = tolerance();
+    let mut out = Vec::new();
+    for r in regions {
+        out.extend(offset_region(r, -d, &tol).map_err(geom)?);
+    }
+    if d > 0.0 { union_all(out) } else { Ok(out) }
 }
 
 #[cfg(test)]
