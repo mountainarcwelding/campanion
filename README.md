@@ -206,9 +206,12 @@ A `campanion-fff/1` job names an STL (or a STEP part, converted through SolidCra
 `solidcraft-cli`), a machine profile whose extruder head has an `fff` block (nozzle and filament
 diameters, E mode, your start and end G-code), a `campanion-filament/1` file, an extruder post
 (`marlin_fff` or `prusa_fff`) and the process values. Nothing has a default: every missing value
-is listed and the job is refused. F1 prints perimeters, top and bottom skins, rectilinear sparse
-infill, skirt and brim, with retraction, optional z-hop, fan by layer and minimum layer time. No
-supports, bridges or wave overhangs yet. The files in `examples/fff/` hold **example values for
+is listed and the job is refused. It prints perimeters, top and bottom skins (zigzag or monotonic
+tops), lines, grid or gyroid sparse infill, skirt and brim, with aligned, rear, nearest, seeded
+random or hinted seams, retraction, optional z-hop, fan by layer and minimum layer time. No
+supports, bridges or wave overhangs yet. `campanion send` uploads the G-code to PrusaLink over its
+documented local API, upload only unless you add `--start` ([docs/prusalink.md](docs/prusalink.md);
+not yet tried on a real printer). The files in `examples/fff/` hold **example values for
 tests only**. See [docs/fff.md](docs/fff.md).
 
 ## Resin output (Anycubic Photon Mono M7 Max)

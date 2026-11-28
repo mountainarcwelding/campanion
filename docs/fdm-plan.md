@@ -478,6 +478,20 @@ for other heads. Multi-material through the crib is F4.
   The standalone `campanion-view` window shows the whole program without a layer slider.
 - Benchmark against PrusaSlicer 2.8.1: see [fff-benchmark.md](fff-benchmark.md).
 
+**F2, first part as built (v0.34.0).** Nothing has been printed yet.
+
+- Seams: `nearest` (vertex nearest the nozzle), `random` (from a required `seam_seed`, repeatable),
+  `hint` (vertex nearest a required `seam_point`).
+- `top_fill: monotonic`: rows strictly in order across the area, alternating direction, short
+  connectors only where they stay inside.
+- `infill.pattern`: `lines`, `grid` (both directions every layer at twice the spacing), `gyroid`
+  (marching-squares cross-section, period from the measured unit length per area).
+- `infill.pattern` and `top_fill` are required; jobs from 0.33 need both added.
+- `campanion send` / `campanion link` and a GUI button upload to PrusaLink over its documented v1
+  API (Digest auth, `PUT /api/v1/files/...`), upload only unless asked to start. Tested against a
+  mock server only. See [prusalink.md](prusalink.md).
+- Not yet: supports, bridges, overhang slowdown, gap fill, infill anchors, travel routing, wipe.
+
 **F2: supports, seams, bridges.**
 
 - Normal (grid/snug) supports with a contact Z gap and XY gap, interface layers, and

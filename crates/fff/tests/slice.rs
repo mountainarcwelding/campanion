@@ -2,7 +2,7 @@
 
 #![allow(clippy::expect_used)]
 
-use campanion_fff::{Brim, PathKind, Seam, Skirt, SliceSettings, SliceWarning, SlicedPrint, Widths, bead_area, poly, slice};
+use campanion_fff::{Brim, InfillPattern, PathKind, Seam, Skirt, SliceSettings, SliceWarning, SlicedPrint, TopFill, Widths, bead_area, poly, slice};
 use campanion_mesh::{Aabb, Mesh, Triangle, Vec3};
 use proptest::prelude::*;
 
@@ -25,6 +25,8 @@ fn settings() -> SliceSettings {
         skirt: None,
         brim: None,
         seam: Seam::Aligned,
+        infill_pattern: InfillPattern::Lines,
+        top_fill: TopFill::Zigzag,
     }
 }
 

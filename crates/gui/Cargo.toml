@@ -26,6 +26,7 @@ campanion-import.workspace = true
 campanion-path.workspace = true
 campanion-view = { path = "../view" }
 campanion-cli = { path = "../cli" }
+campanion-link.workspace = true
 campanion-mesh.workspace = true
 campanion-resin.workspace = true
 campanion-post.workspace = true

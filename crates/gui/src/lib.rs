@@ -14,6 +14,7 @@ pub mod fields;
 pub mod files;
 pub mod machines;
 pub mod operations;
+pub mod prusalink_ui;
 pub mod resin_ui;
 pub mod run_stream;
 pub mod session;

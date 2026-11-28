@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.33.1"
+version = "0.34.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
@@ -30,6 +30,7 @@ campanion-turn = { path = "crates/turn" }
 campanion-testsupport = { path = "crates/testsupport" }
 campanion-cli = { path = "crates/cli" }
 campanion-stream = { path = "crates/stream" }
+campanion-link = { path = "crates/link" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -1,0 +1,21 @@
+[package]
+name = "campanion-link"
+description = "Send G-code to a printer host over its documented local API (PrusaLink v1: HTTP Digest, PUT upload)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true
+serde_json.workspace = true
+# MIT OR Apache-2.0. MD5 for HTTP Digest authentication (RFC 7616), which PrusaLink's v1 API requires.
+md-5 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"

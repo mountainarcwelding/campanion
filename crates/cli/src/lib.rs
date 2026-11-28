@@ -45,6 +45,7 @@ mod supports;
 #[allow(dead_code)]
 mod run;
 mod safety;
+pub mod send;
 mod stock;
 mod stream;
 mod surface;
@@ -91,6 +92,9 @@ Usage:
   campanion posts
   campanion audit FILE.nc --post ID|FILE.json
   campanion fff JOB.fff.json [-o OUT.gcode] [--ir OUT.json]
+  campanion send FILE.gcode --link NAME [--name REMOTE.gcode] [--overwrite] [--start]
+  campanion link set NAME --host HOST[:PORT] --username USER --storage STORAGE --password-stdin
+  campanion link list | campanion link show NAME
   campanion resin MODEL.stl -o OUT.pm7m [--params-from SAMPLE.pm7m] [--layer-height MM] [--bottom-layers N] [--bottom-exposure S] [--exposure S]
                   [--bottom-lift-height MM] [--bottom-lift-speed V] [--lift-height MM] [--lift-speed V] [--resin-name NAME] [--keep-xy]
                   [--supports --support-params FILE.json | support flags] [--supports-out FILE.stl] [--preview FILE.png] [--points FILE] [--points-only]
@@ -215,6 +219,11 @@ gui     Open the graphical workspace preview (the campanion-gui program). FILE m
         a part, IR JSON, or G-code. CAMpanion is primarily command-line driven; the GUI is still
         in development. The Run tab can stream to a Grbl-class controller over USB serial.
         That path is NOT hardware-tested. First run: low power, hand on the power switch.
+send    Upload G-code written by `campanion fff` to PrusaLink, using its documented v1 API (HTTP Digest,
+        PUT /api/v1/files/STORAGE/NAME). Upload only: the print starts only with --start. --overwrite
+        replaces a file with the same name. Plain http on your network only. NOT yet printed.
+link    Save PrusaLink connection settings you enter (host, user name, storage, password read from
+        stdin) to CONFIG/prusalink/NAME.json, owner-only. The password is stored there in plain text.
 stream  Stream a posted G-code file to a Grbl-class controller over a serial port.
         --port PATH --baud RATE are required (Grbl documents 115200 8-N-1; nothing is assumed).
         --rx-buffer N uses character-counting with a size you enter; --machine FILE.json can
@@ -286,6 +295,8 @@ pub fn try_main() -> Result<ExitCode, CliError> {
         name if name == "view" => view(rest),
         name if name == "gui" => gui(rest),
         name if name == "stream" => stream::stream(rest),
+        name if name == "send" => send::send_command(rest),
+        name if name == "link" => send::link_command(rest),
         name if name == "machine" => heads::machine_command(rest),
         name if name == "schema" => schema(rest),
         _ => Err(CliError::usage("unknown command")),

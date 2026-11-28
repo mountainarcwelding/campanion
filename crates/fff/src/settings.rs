@@ -21,12 +21,47 @@ pub struct Widths {
 }
 
 /// Where a closed loop starts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Seam {
     /// The sharpest concave corner; on a loop with none, the point nearest the previous seam.
     Aligned,
     /// The point with the largest Y (the back of the bed).
     Rear,
+    /// The loop vertex nearest the nozzle when the loop starts (shortest travel).
+    Nearest,
+    /// A vertex picked by a pseudo-random sequence from the user's seed, so the same job and seed
+    /// always give the same G-code.
+    Random {
+        /// The user's seed.
+        seed: u64,
+    },
+    /// The loop vertex nearest a point the user gives, in bed coordinates (millimetres).
+    Hint {
+        /// The point.
+        point: [f64; 2],
+    },
+}
+
+/// Sparse infill pattern.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InfillPattern {
+    /// Parallel lines, turned 90° every layer.
+    Lines,
+    /// Lines in both directions on every layer, at twice the line spacing (same material).
+    Grid,
+    /// The cross-section of a gyroid surface at each layer's height, scaled for the density.
+    Gyroid,
+}
+
+/// How top skins are laid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TopFill {
+    /// Scan lines joined into zigzags, like the other skins.
+    Zigzag,
+    /// Lines laid strictly in order across the area (every line of one row before the next
+    /// row), so each line is laid against lines on one side only. Direction alternates row to
+    /// row, with short connectors where they stay inside.
+    Monotonic,
 }
 
 /// Skirt: loops around everything on the first layer, not touching the part.
@@ -70,6 +105,10 @@ pub struct SliceSettings {
     pub brim: Option<Brim>,
     /// Seam placement.
     pub seam: Seam,
+    /// Sparse infill pattern.
+    pub infill_pattern: InfillPattern,
+    /// Top skin order.
+    pub top_fill: TopFill,
 }
 
 /// Most layers in one print.
@@ -134,6 +173,11 @@ impl SliceSettings {
             && (brim.loops == 0 || brim.loops > MAX_LOOPS)
         {
             return Err(invalid(format!("brim.loops must be 1 to {MAX_LOOPS}")));
+        }
+        if let Seam::Hint { point } = self.seam
+            && !(point[0].is_finite() && point[1].is_finite())
+        {
+            return Err(invalid("seam_point must be two numbers"));
         }
         Ok(())
     }

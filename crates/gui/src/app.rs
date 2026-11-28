@@ -158,6 +158,7 @@ struct App {
     resin_undo: Vec<ResinSnapshot>,
     resin_view3d: View3d,
     fdm: crate::fdm_ui::FdmSession,
+    prusalink: crate::prusalink_ui::PrusaLinkPanel,
     fdm_view3d: View3d,
     resin_generate: ResinGenerateJob,
     orient_drag: Option<OrientDrag>,
@@ -224,11 +225,13 @@ impl App {
             resin_undo: Vec::new(),
             resin_view3d: View3d::default(),
             fdm: crate::fdm_ui::FdmSession::default(),
+            prusalink: crate::prusalink_ui::PrusaLinkPanel::default(),
             fdm_view3d: View3d::default(),
             resin_generate: ResinGenerateJob::default(),
             orient_drag: None,
             resin_paint_stroke: false,
         };
+        app.prusalink.refresh(&app.profile_store);
         let presets_path = app.profile_store.root().join(RESIN_PRESETS_FILE);
         app.resin.load_presets(presets_path);
         app
@@ -944,6 +947,10 @@ impl App {
                 (Workspace::Fdm, ModeTab::Slice, "fdm-slice-first-layer-top.png".to_string()),
                 (Workspace::Fdm, ModeTab::Slice, "fdm-slice-top-skin.png".to_string()),
                 (Workspace::Fdm, ModeTab::Export, "fdm-export-gcode.png".to_string()),
+                (Workspace::Fdm, ModeTab::Export, "fdm-export-prusalink-settings.png".to_string()),
+                // examples/fff/example_gyroid.fff.json: gyroid infill, monotonic tops, nearest seam.
+                (Workspace::Fdm, ModeTab::Slice, "fdm-slice-gyroid-layer-25-infill.png".to_string()),
+                (Workspace::Fdm, ModeTab::Slice, "fdm-slice-gyroid-monotonic-top-skin.png".to_string()),
             ]
         } else if l2_set {
             // The opened FILE as posted: Export (generic-output warning on a job without a
@@ -4148,11 +4155,12 @@ impl App {
     }
 
     fn prepare_fdm_screenshot(&mut self, name: &str) {
-        if !self.fdm.sliced() {
-            let Some(path) = screenshot_part_path("fff/example.fff.json") else {
-                self.state.status = "examples/fff/example.fff.json not found".to_string();
-                return;
-            };
+        let wanted = if name.contains("gyroid") { "fff/example_gyroid.fff.json" } else { "fff/example.fff.json" };
+        let Some(path) = screenshot_part_path(wanted) else {
+            self.state.status = format!("examples/{wanted} not found");
+            return;
+        };
+        if !self.fdm.sliced() || self.fdm.job_path.as_deref() != Some(path.as_path()) {
             self.open_fff_job(&path);
             self.slice_fdm();
         }
@@ -4179,6 +4187,8 @@ impl App {
         self.fdm_view3d = View3d::default();
         self.fdm_view3d.set_standard(standard);
         self.fdm_view3d.user_adjusted = false;
+        // The settings form opens empty: no host or credential is ever filled in for the user.
+        self.prusalink.editing = name.contains("prusalink");
         if name.contains("export") {
             self.state.set_workspace(Workspace::Fdm);
             let _ = self.state.set_tab(ModeTab::Export);
@@ -4292,6 +4302,8 @@ impl App {
             }
             ui.label(RichText::new(format!("{} lines", self.fdm.gcode.lines().count())).color(theme::MUTED).size(11.0));
         });
+        crate::prusalink_ui::show(ui, &mut self.prusalink, &self.profile_store, &self.fdm.gcode, &self.state.export_name);
+        ui.separator();
         egui::ScrollArea::vertical().id_salt("fdm-gcode").auto_shrink([false, false]).show(ui, |ui| {
             let shown: String = self.fdm.gcode.lines().take(400).collect::<Vec<_>>().join("\n");
             ui.label(RichText::new(shown).monospace().size(11.0));

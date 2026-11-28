@@ -26,7 +26,7 @@ use crate::error::{FffError, Result, invalid};
 use crate::poly::{self, P2};
 use crate::region::offset_island;
 use crate::scan::{self, EdgeSet, Spans};
-use crate::settings::{MAX_LAYERS, Seam, SliceSettings, bead_spacing};
+use crate::settings::{InfillPattern, MAX_LAYERS, Seam, SliceSettings, TopFill, bead_spacing};
 use crate::slice::{Island, WeldedMesh};
 
 /// What a printed path is.
@@ -176,13 +176,13 @@ pub fn slice(mesh: &Mesh, settings: &SliceSettings, shift_xy: [f64; 2]) -> Resul
         }
         let mut parts = Vec::new();
         for island in islands {
-            match island_paths(island, index, h, settings, &raw, &mut warnings) {
+            match island_paths(island, index, top, h, settings, &raw, &mut warnings) {
                 Ok(Some(part)) => parts.push(part),
                 Ok(None) => {}
                 Err(err) => warnings.push(SliceWarning::Skipped { layer: index, message: err.to_string() }),
             }
         }
-        order_parts(parts, &mut cursor, &mut last_seam, settings.seam, &mut paths);
+        order_parts(parts, index, &mut cursor, &mut last_seam, settings.seam, &mut paths);
         layers.push(PrintLayer { index, z: top, height: h, paths });
     }
     Ok(SlicedPrint { layers, warnings, model_height })
@@ -194,6 +194,8 @@ struct Part {
     walls: Vec<PrintPath>,
     /// Skin and infill segments.
     fills: Vec<PrintPath>,
+    /// Monotonic top strokes, printed last and in this order.
+    ordered: Vec<PrintPath>,
 }
 
 fn loops_of(island: &Island) -> impl Iterator<Item = &Vec<P2>> {
@@ -203,6 +205,7 @@ fn loops_of(island: &Island) -> impl Iterator<Item = &Vec<P2>> {
 fn island_paths(
     island: &Island,
     layer: usize,
+    z: f64,
     h: f64,
     s: &SliceSettings,
     raw: &[Vec<Island>],
@@ -249,8 +252,8 @@ fn island_paths(
     }
     let walls: Vec<PrintPath> = walls_by_ring.into_iter().rev().flatten().collect();
     let fill_area = offset_island(island, distance + last_spacing / 2.0)?;
-    let fills = fill_paths(&fill_area, layer, h, s, raw, warnings);
-    Ok(Some(Part { walls, fills }))
+    let (fills, ordered) = fill_paths(&fill_area, layer, z, h, s, raw, warnings)?;
+    Ok(Some(Part { walls, fills, ordered }))
 }
 
 /// Coverage spans of the raw outlines of a range of layers, intersected; `None` layers count as
@@ -277,34 +280,91 @@ fn edge_set(loops: &[Vec<P2>]) -> EdgeSet {
     EdgeSet::new(loops.iter().map(Vec::as_slice), 1.0)
 }
 
-fn fill_paths(area: &[Island], layer: usize, h: f64, s: &SliceSettings, raw: &[Vec<Island>], warnings: &mut Vec<SliceWarning>) -> Vec<PrintPath> {
+/// Skins and infill of one island's infill area: `(fills, ordered)`. `fills` are reordered for
+/// short travel; `ordered` (monotonic tops) must print in the given order.
+fn fill_paths(
+    area: &[Island],
+    layer: usize,
+    z: f64,
+    h: f64,
+    s: &SliceSettings,
+    raw: &[Vec<Island>],
+    warnings: &mut Vec<SliceWarning>,
+) -> Result<(Vec<PrintPath>, Vec<PrintPath>)> {
     if area.is_empty() {
-        return Vec::new();
+        return Ok((Vec::new(), Vec::new()));
     }
-    let angle = (s.infill_angle_deg + if layer % 2 == 1 { 90.0 } else { 0.0 }).to_radians();
+    let layer_angle = s.infill_angle_deg + if layer % 2 == 1 { 90.0 } else { 0.0 };
+    let mut over_air = 0.0;
+    let mut fills = Vec::new();
+    let mut ordered = Vec::new();
+    let skins = scan_pass(area, layer, h, s, raw, layer_angle, &[PathKind::Top, PathKind::Bottom, PathKind::Solid], 1.0, &mut over_air);
+    for path in skins {
+        if path.kind == PathKind::Top && s.top_fill == TopFill::Monotonic {
+            ordered.push(path);
+        } else {
+            fills.push(path);
+        }
+    }
+    if s.infill_density > 0.0 {
+        match s.infill_pattern {
+            InfillPattern::Lines => fills.extend(scan_pass(area, layer, h, s, raw, layer_angle, &[PathKind::Infill], 1.0, &mut over_air)),
+            InfillPattern::Grid => {
+                // Both directions every layer at twice the spacing: the same material per layer.
+                for angle in [s.infill_angle_deg, s.infill_angle_deg + 90.0] {
+                    fills.extend(scan_pass(area, layer, h, s, raw, angle, &[PathKind::Infill], 2.0, &mut over_air));
+                }
+            }
+            InfillPattern::Gyroid => fills.extend(gyroid_pass(area, layer, z, h, s, raw)?),
+        }
+    }
+    if over_air > 0.0 {
+        warnings.push(SliceWarning::OverAir { layer, area: over_air });
+    }
+    Ok((fills, ordered))
+}
+
+/// Coverage sets of the `top_layers` above and `bottom_layers` below, in a frame turned by
+/// `(cos, sin)`.
+fn neighbour_sets(layer: usize, s: &SliceSettings, raw: &[Vec<Island>], cos: f64, sin: f64) -> (Vec<Option<EdgeSet>>, Vec<Option<EdgeSet>>) {
+    let neighbour = |i: isize| -> Option<EdgeSet> {
+        let index = usize::try_from(i).ok()?;
+        let islands = raw.get(index)?;
+        Some(edge_set(&rotated_loops(islands, cos, sin)))
+    };
+    let li = layer as isize;
+    let above: Vec<Option<EdgeSet>> = (1..=s.top_layers as isize).map(|k| neighbour(li + k)).collect();
+    let below: Vec<Option<EdgeSet>> = (1..=s.bottom_layers as isize).map(|k| neighbour(li - k)).collect();
+    (above, below)
+}
+
+/// Scan-line fill of `kinds` at `angle_deg`, line spacing scaled by `spacing_scale`.
+#[allow(clippy::too_many_arguments)]
+fn scan_pass(
+    area: &[Island],
+    layer: usize,
+    h: f64,
+    s: &SliceSettings,
+    raw: &[Vec<Island>],
+    angle_deg: f64,
+    kinds: &[PathKind],
+    spacing_scale: f64,
+    over_air: &mut f64,
+) -> Vec<PrintPath> {
+    let angle = angle_deg.to_radians();
     // Work in a frame where scan lines are horizontal.
     let (cos_in, sin_in) = ((-angle).cos(), (-angle).sin());
     let (cos_out, sin_out) = (angle.cos(), angle.sin());
     let own = rotated_loops(area, cos_in, sin_in);
     let own_set = edge_set(&own);
     let Some(b) = poly::bounds(own.iter().flatten()) else { return Vec::new() };
-    let neighbour = |i: isize| -> Option<EdgeSet> {
-        let index = usize::try_from(i).ok()?;
-        let islands = raw.get(index)?;
-        Some(edge_set(&rotated_loops(islands, cos_in, sin_in)))
-    };
-    let li = layer as isize;
-    let above_all: Vec<Option<EdgeSet>> = (1..=s.top_layers as isize).map(|k| neighbour(li + k)).collect();
-    let below_all: Vec<Option<EdgeSet>> = (1..=s.bottom_layers as isize).map(|k| neighbour(li - k)).collect();
+    let (above_all, below_all) = neighbour_sets(layer, s, raw, cos_in, sin_in);
     let above_one: Vec<Option<EdgeSet>> = above_all.first().cloned().into_iter().collect();
     let below_one: Vec<Option<EdgeSet>> = below_all.first().cloned().into_iter().collect();
     let mut out = Vec::new();
-    let mut over_air = 0.0;
-    // (kind, width) passes. Each pass keeps its own class of spans.
-    let passes = [PathKind::Top, PathKind::Bottom, PathKind::Solid, PathKind::Infill];
-    for kind in passes {
+    for &kind in kinds {
         let width = crate::program::width_of(kind, layer, s);
-        let mut spacing = bead_spacing(width, h);
+        let mut spacing = bead_spacing(width, h) * spacing_scale;
         if kind == PathKind::Infill {
             if s.infill_density <= 0.0 {
                 continue;
@@ -344,17 +404,113 @@ fn fill_paths(area: &[Island], layer: usize, h: f64, s: &SliceSettings, raw: &[V
             };
             let keep: Vec<(f64, f64)> = keep.into_iter().filter(|(x0, x1)| x1 - x0 >= width).collect();
             if kind == PathKind::Bottom && layer > 0 {
-                over_air += keep.iter().map(|(x0, x1)| (x1 - x0) * spacing).sum::<f64>();
+                *over_air += keep.iter().map(|(x0, x1)| (x1 - x0) * spacing).sum::<f64>();
             }
             rows.push((y, keep));
         }
-        for chain in zigzag(&rows, spacing, &own_set) {
+        let chains = if kind == PathKind::Top && s.top_fill == TopFill::Monotonic {
+            monotonic(&rows, spacing, &own_set)
+        } else {
+            zigzag(&rows, spacing, &own_set)
+        };
+        for chain in chains {
             let points = chain.into_iter().map(|p| poly::rotate(p, cos_out, sin_out)).collect();
             out.push(PrintPath { kind, width, points, closed: false });
         }
     }
-    if over_air > 0.0 {
-        warnings.push(SliceWarning::OverAir { layer, area: over_air });
+    out
+}
+
+/// Gyroid sparse infill, clipped to the infill area inset by half a line width and to the
+/// region covered by every skin layer above and below (where sparse infill belongs).
+fn gyroid_pass(area: &[Island], layer: usize, z: f64, h: f64, s: &SliceSettings, raw: &[Vec<Island>]) -> Result<Vec<PrintPath>> {
+    let width = crate::program::width_of(PathKind::Infill, layer, s);
+    let spacing = bead_spacing(width, h);
+    let mut inset = Vec::new();
+    for island in area {
+        inset.extend(offset_island(island, width / 2.0)?);
+    }
+    let loops: Vec<Vec<P2>> = inset.iter().flat_map(|i| loops_of(i).cloned()).collect();
+    let Some(b) = poly::bounds(loops.iter().flatten()) else { return Ok(Vec::new()) };
+    let own = edge_set(&loops);
+    let (above, below) = neighbour_sets(layer, s, raw, 1.0, 0.0);
+    let inside = |p: P2| -> bool {
+        let at = |spans: &Spans| spans.iter().any(|(x0, x1)| p[0] > *x0 && p[0] < *x1);
+        at(&own.spans(p[1])) && at(&coverage(&above, p[1])) && at(&coverage(&below, p[1]))
+    };
+    let curves = crate::gyroid::infill(b, z, spacing, s.infill_density, width / 2.0, width, &inside);
+    // Join pieces like zigzag lines: a connector of at most three line spacings that touches no
+    // edge of the infill area (the area itself, not the inset, so ends on the inset stay clear).
+    let area_loops: Vec<Vec<P2>> = area.iter().flat_map(|i| loops_of(i).cloned()).collect();
+    let area_set = edge_set(&area_loops);
+    let chains = join_pieces(curves, 3.0 * spacing / s.infill_density, &area_set);
+    Ok(chains.into_iter().map(|points| PrintPath { kind: PathKind::Infill, width, points, closed: false }).collect())
+}
+
+/// Greedy nearest-end joining of open pieces. A piece joins the current chain when the gap from
+/// the chain's end to the piece's nearer end is at most `max_gap` and touches no edge of `area`.
+fn join_pieces(mut pieces: Vec<Vec<P2>>, max_gap: f64, area: &EdgeSet) -> Vec<Vec<P2>> {
+    let mut out: Vec<Vec<P2>> = Vec::new();
+    let mut chain: Vec<P2> = Vec::new();
+    while !pieces.is_empty() {
+        let Some(end) = chain.last().copied() else {
+            chain = pieces.swap_remove(0);
+            continue;
+        };
+        let mut best: Option<(usize, bool, f64)> = None;
+        for (i, piece) in pieces.iter().enumerate() {
+            let (Some(a), Some(b)) = (piece.first(), piece.last()) else { continue };
+            for (flip, q) in [(false, a), (true, b)] {
+                let d = poly::dist(end, *q);
+                if best.is_none_or(|(_, _, bd)| d < bd) {
+                    best = Some((i, flip, d));
+                }
+            }
+        }
+        let Some((i, flip, d)) = best else { break };
+        let mut piece = pieces.swap_remove(i);
+        if flip {
+            piece.reverse();
+        }
+        let joins = d <= max_gap && piece.first().is_some_and(|q| !area.crosses(end, *q));
+        if joins {
+            chain.extend(piece);
+        } else {
+            out.push(std::mem::replace(&mut chain, piece));
+        }
+    }
+    if !chain.is_empty() {
+        out.push(chain);
+    }
+    out
+}
+
+/// Monotonic order (in the scan frame): every span of a row prints before any span of the next
+/// row, so each line is laid against lines already printed on one side only. Direction alternates
+/// row to row. Consecutive strokes are joined by an extruded connector under the same rule as
+/// [`zigzag`] (at most three spacings, touching no edge); otherwise a new chain starts.
+fn monotonic(rows: &[(f64, Vec<(f64, f64)>)], spacing: f64, area: &EdgeSet) -> Vec<Vec<P2>> {
+    let mut out: Vec<Vec<P2>> = Vec::new();
+    let mut chain: Vec<P2> = Vec::new();
+    let mut forward = true;
+    for (y, spans) in rows {
+        if spans.is_empty() {
+            continue;
+        }
+        let ordered: Vec<(f64, f64)> = if forward { spans.clone() } else { spans.iter().rev().map(|&(a, b)| (b, a)).collect() };
+        for (x0, x1) in ordered {
+            let (a, b) = ([x0, *y], [x1, *y]);
+            let join = chain.last().is_some_and(|end| poly::dist(*end, a) <= 3.0 * spacing && !area.crosses(*end, a));
+            if !join && !chain.is_empty() {
+                out.push(std::mem::take(&mut chain));
+            }
+            chain.push(a);
+            chain.push(b);
+        }
+        forward = !forward;
+    }
+    if !chain.is_empty() {
+        out.push(chain);
     }
     out
 }
@@ -451,7 +607,45 @@ fn skirt_and_brim(islands: &[Island], s: &SliceSettings, h: f64) -> Result<Vec<P
     Ok(out)
 }
 
-/// Rotate a closed loop so it starts at its seam.
+/// SplitMix64: a small, fixed pseudo-random mix, so a seed always gives the same seams.
+fn mix(seed: u64, key: u64) -> u64 {
+    let mut z = seed ^ key.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+fn nearest_vertex(points: &[P2], to: P2) -> usize {
+    let mut best = 0usize;
+    for (i, p) in points.iter().enumerate() {
+        if points.get(best).is_some_and(|b| poly::dist(*p, to) < poly::dist(*b, to)) {
+            best = i;
+        }
+    }
+    best
+}
+
+/// Rotate a closed loop so it starts at its seam. `cursor` is the nozzle position (for
+/// `Nearest`) and `key` identifies the loop (for `Random`).
+fn place_seam_at(points: &[P2], mode: Seam, previous: Option<P2>, cursor: Option<P2>, key: u64) -> Vec<P2> {
+    let n = points.len();
+    if n < 3 {
+        return points.to_vec();
+    }
+    let best = match mode {
+        Seam::Nearest => match cursor.or(previous) {
+            Some(c) => nearest_vertex(points, c),
+            None => return place_seam(points, Seam::Rear, None),
+        },
+        Seam::Hint { point } => nearest_vertex(points, point),
+        Seam::Random { seed } => (mix(seed, key) % n as u64) as usize,
+        Seam::Aligned | Seam::Rear => return place_seam(points, mode, previous),
+    };
+    points[best..].iter().chain(points[..best].iter()).copied().collect()
+}
+
+/// Rotate a closed loop so it starts at its seam (aligned and rear).
 fn place_seam(points: &[P2], mode: Seam, previous: Option<P2>) -> Vec<P2> {
     let n = points.len();
     if n < 3 {
@@ -463,6 +657,7 @@ fn place_seam(points: &[P2], mode: Seam, previous: Option<P2>) -> Vec<P2> {
     };
     let mut best = 0usize;
     match mode {
+        Seam::Nearest | Seam::Random { .. } | Seam::Hint { .. } => {}
         Seam::Rear => {
             for i in 1..n {
                 if rear(i, best) {
@@ -507,7 +702,8 @@ fn place_seam(points: &[P2], mode: Seam, previous: Option<P2>) -> Vec<P2> {
     points[best..].iter().chain(points[..best].iter()).copied().collect()
 }
 
-fn order_parts(mut parts: Vec<Part>, cursor: &mut Option<P2>, last_seam: &mut Option<P2>, seam: Seam, out: &mut Vec<PrintPath>) {
+fn order_parts(mut parts: Vec<Part>, layer: usize, cursor: &mut Option<P2>, last_seam: &mut Option<P2>, seam: Seam, out: &mut Vec<PrintPath>) {
+    let mut loop_index = 0u64;
     let start_of = |part: &Part| part.walls.first().and_then(|w| w.points.first()).copied();
     let mut layer_seam: Option<P2> = None;
     while !parts.is_empty() {
@@ -528,13 +724,16 @@ fn order_parts(mut parts: Vec<Part>, cursor: &mut Option<P2>, last_seam: &mut Op
         };
         let part = parts.swap_remove(pick);
         for mut wall in part.walls {
-            wall.points = place_seam(&wall.points, seam, *last_seam);
+            let key = ((layer as u64) << 32) ^ loop_index;
+            loop_index += 1;
+            wall.points = place_seam_at(&wall.points, seam, *last_seam, *cursor, key);
             if wall.kind == PathKind::ExternalPerimeter && layer_seam.is_none() {
                 layer_seam = wall.points.first().copied();
             }
             *cursor = wall.points.first().copied();
             out.push(wall);
         }
+        let ordered = part.ordered;
         let mut fills = part.fills;
         while !fills.is_empty() {
             let c = cursor.unwrap_or([0.0, 0.0]);
@@ -560,6 +759,10 @@ fn order_parts(mut parts: Vec<Part>, cursor: &mut Option<P2>, last_seam: &mut Op
             if flip {
                 f.points.reverse();
             }
+            *cursor = f.points.last().copied();
+            out.push(f);
+        }
+        for f in ordered {
             *cursor = f.points.last().copied();
             out.push(f);
         }

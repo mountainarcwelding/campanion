@@ -2,6 +2,39 @@
 
 ## [Unreleased]
 
+## 0.34.0 — 2026-11-28
+
+**NOT yet printed, and the PrusaLink upload has not been tried on a real printer.** First part of
+FDM milestone F2 (`docs/fdm-plan.md`).
+
+### Added
+
+- `campanion send FILE.gcode --link NAME [--name REMOTE.gcode] [--overwrite] [--start]` and
+  `campanion link set|list|show`: upload G-code written by `campanion fff` to PrusaLink using only
+  its documented v1 API (HTTP Digest, `GET /api/version`, `GET /api/v1/storage`,
+  `PUT /api/v1/files/STORAGE/NAME`). Upload only by default; the print starts only with
+  `--start`. Settings are entered by you and saved owner-only (0600) in
+  `CONFIG/prusalink/NAME.json`; the password is stored there in plain text and never printed.
+  Plain HTTP only. Tested against a local mock server. See `docs/prusalink.md`.
+- New crate `campanion-link`: a small HTTP/1.1 client and MD5 Digest authentication.
+- GUI: the FDM Export tab has a PrusaLink row (saved settings, a settings form with no values
+  filled in, name on printer, Overwrite, "Start printing after upload" which clears after each
+  send).
+- Seams `nearest`, `random` (with a required `seam_seed`) and `hint` (with a required
+  `seam_point`).
+- `top_fill`: `zigzag` or `monotonic`.
+- `infill.pattern`: `lines`, `grid` or `gyroid`.
+
+### Changed
+
+- `process.top_fill` and `process.infill.pattern` are required. Add `"top_fill": "zigzag"` and
+  `"pattern": "lines"` to a 0.33 job to get the same G-code as before.
+
+### Not yet
+
+Supports, bridges, overhang slowdown, gap fill, infill anchors, travel routing inside the part,
+and wipe. Travel can still cross printed perimeters.
+
 ## 0.33.1 — 2026-11-28
 
 **NOT yet printed.** The first travel after the start G-code no longer moves X, Y and Z together.

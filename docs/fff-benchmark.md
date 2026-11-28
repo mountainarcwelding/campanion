@@ -36,3 +36,28 @@ Per layer:
 
 Conclusion: geometry (layer count, outlines, bounds) and flow per mm match. The total difference
 comes from features F1 does not have yet (infill anchors, internal bridges), not from a flow error.
+
+## F2 first part (0.34.0)
+
+Same part, same settings and the same script, re-run with CAMpanion 0.34.0 and PrusaSlicer 2.8.1.
+Only one setting changes per row, in both programs: `infill.pattern` (`fill_pattern`) or
+`top_fill` (`top_fill_pattern`). Output only; neither has been printed.
+
+| Variant | Filament CAMpanion / PrusaSlicer (mm) | Path length (mm) | Retractions | Bounds |
+| --- | --- | --- | --- | --- |
+| Lines, zigzag tops (as 0.33) | 706.7 / 777.4 (−9.1 %) | 20 862 / 22 606 (−7.7 %) | 302 / 217 | ≤ 0.02 mm |
+| Grid infill | 682.5 / 756.8 (−9.8 %) | 20 149 / 21 998 (−8.4 %) | 388 / 261 | ≤ 0.02 mm |
+| Gyroid infill | 734.1 / 764.5 (−4.0 %) | 21 672 / 22 206 (−2.4 %) | 344 / 268 | ≤ 0.02 mm |
+| Monotonic tops | 706.3 / 777.6 (−9.2 %) | 20 850 / 22 610 (−7.8 %) | 328 / 218 | ≤ 0.02 mm |
+
+- **Lines** output is unchanged from 0.33 apart from the 0.33.1 first approach.
+- **Grid**: sparse layers are about 11 % lighter than PrusaSlicer's, as with lines; the gap is the
+  infill anchors CAMpanion does not have yet. More retractions, because a crossing grid has more
+  line ends that cannot be joined by a short connector.
+- **Gyroid**: sparse layers within about 2–6 %. The curve pieces cut by the boundary are joined
+  with the same short-connector rule as the zigzag lines; before that join (during development)
+  the same part had 906 retractions.
+- **Monotonic tops**: the top layer is 1.3 % shorter than zigzag (fewer connectors) and has more
+  travel breaks (+26 retractions), the expected cost of laying every row in order.
+- The first solid layer over sparse infill (Z 9.4) is still about 25 % lighter than PrusaSlicer's
+  internal bridge layer; bridges are planned for the next release.
