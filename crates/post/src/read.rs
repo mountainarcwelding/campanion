@@ -159,6 +159,8 @@ struct Parser<'a> {
     b_deg: f64,
     /// True after the thread feed word (`G99` on Haas) until `lathe.feed_mode`.
     thread_feed_on: bool,
+    /// True between the `HEAD CHANGE` and `END HEAD CHANGE` comments.
+    in_head_change: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -177,10 +179,33 @@ impl<'a> Parser<'a> {
             on_sub: false,
             b_deg: 0.0,
             thread_feed_on: false,
+            in_head_change: false,
         }
     }
 
     fn line(&mut self, raw: &str) -> Result<Option<ReadMove>> {
+        // A head-change block holds the user's own park, activate and offset lines. They are
+        // written as entered and are not part-frame moves.
+        match self.post.head_change_marker(raw) {
+            Some(true) => {
+                if self.in_head_change {
+                    return Err(invalid("head change opens inside another head change"));
+                }
+                self.in_head_change = true;
+                return Ok(None);
+            }
+            Some(false) => {
+                if !self.in_head_change {
+                    return Err(invalid("END HEAD CHANGE without a HEAD CHANGE"));
+                }
+                self.in_head_change = false;
+                self.motion = None;
+                self.feed = None;
+                return Ok(None);
+            }
+            None if self.in_head_change => return Ok(None),
+            None => {}
+        }
         self.note_channel_line(raw);
         let stripped = strip_comments(raw);
         if stripped.trim() == "%" {
@@ -233,6 +258,9 @@ pub fn read_back_indexed(text: &str, post: &PostDef) -> Result<Vec<IndexedMove>>
         if let Some(move_) = parser.line(line).map_err(|err| annotate(index + 1, err))? {
             moves.push(IndexedMove { line: index, motion: move_ });
         }
+    }
+    if parser.in_head_change {
+        return Err(invalid("HEAD CHANGE block has no END HEAD CHANGE"));
     }
     Ok(moves)
 }

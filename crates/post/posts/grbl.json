@@ -26,6 +26,11 @@
     "other": { "on": ["M3 S{speed}"], "off": ["M5"] }
   },
   "tool_change": ["(tool {tool})"],
+  "head_change": {
+    "retract": ["G53 G0 Z{retract_z}"],
+    "waypoint": ["G53 G0 X{x} Y{y}"],
+    "references": ["https://github.com/gnea/grbl/blob/master/README.md"]
+  },
   "coolant": { "flood": ["M8"], "mist": ["M7"], "off": ["M9"] },
   "comments": { "style": "paren" },
   "program_end": ["M30"],

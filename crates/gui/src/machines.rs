@@ -64,6 +64,8 @@ struct HeadDraft {
     safe_z: Option<f64>,
     max_power: Option<PowerValue>,
     shared_axes: Vec<String>,
+    /// Kept as loaded; not edited in the GUI yet.
+    head_change: Option<campanion_cli::HeadChangeSetup>,
 }
 
 #[derive(Clone)]
@@ -723,6 +725,7 @@ impl HeadDraft {
             safe_z: None,
             max_power: None,
             shared_axes: Vec::new(),
+            head_change: None,
         }
     }
 
@@ -740,6 +743,7 @@ impl HeadDraft {
             safe_z: head.safe_z,
             max_power: head.max_power,
             shared_axes: head.shared_axes.clone(),
+            head_change: head.head_change.clone(),
         }
     }
 
@@ -772,6 +776,7 @@ impl HeadDraft {
             changer: self.changer.clone(),
             tool_change: self.tool_change.clone(),
             shared_axes: self.shared_axes.clone(),
+            head_change: self.head_change.clone(),
         })
     }
 }
@@ -1075,6 +1080,7 @@ pub fn screenshot_example(name: &str) -> MachineFile {
             changer: None,
             tool_change: None,
             shared_axes: Vec::new(),
+            head_change: None,
         }],
         reference_head: None,
     }
@@ -1123,6 +1129,7 @@ pub fn first_user_laser_profile() -> MachineFile {
             changer: None,
             tool_change: None,
             shared_axes: Vec::new(),
+            head_change: None,
         }],
         reference_head: None,
     }
@@ -1164,6 +1171,7 @@ pub fn screenshot_example_plasma_laser(name: &str) -> MachineFile {
         changer: None,
         tool_change: None,
         shared_axes: vec!["x".to_string(), "y".to_string()],
+        head_change: None,
     };
     MachineFile {
         name: name.to_string(),

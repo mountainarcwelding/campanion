@@ -2,6 +2,9 @@
 O0001
 N10 (two_channel.lathe)
 N20 G21 G40 G80
+(GENERIC OUTPUT: no machine profile.)
+(Not checked against any machine.)
+(Review before running. Use at operator's discretion.)
 N30 G18
 N40 G98
 N50 (CHANNEL 1)

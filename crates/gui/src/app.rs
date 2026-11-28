@@ -926,7 +926,15 @@ impl App {
         let fix282_set = set == Some("fix282") || dir_name == Some("gui-shots-fix282");
         let p1_set = set == Some("p1") || dir_name == Some("gui-shots-p1");
         let heads_set = set == Some("heads") || dir_name == Some("gui-shots-heads");
-        let plan = if heads_set {
+        let l2_set = set == Some("l2") || dir_name == Some("gui-shots-l2");
+        let plan = if l2_set {
+            // The opened FILE as posted: Export (generic-output warning on a job without a
+            // machine profile) and Simulate (head-change marks on the timeline).
+            vec![
+                (Workspace::ThermalJet, ModeTab::Export, "l2-export.png".to_string()),
+                (Workspace::ThermalJet, ModeTab::Simulate, "l2-simulate.png".to_string()),
+            ]
+        } else if heads_set {
             vec![
                 (Workspace::ThermalJet, ModeTab::Setup, "heads-plasma-laser-plasma.png".to_string()),
                 (Workspace::ThermalJet, ModeTab::Setup, "heads-plasma-laser-laser.png".to_string()),
@@ -1011,6 +1019,9 @@ impl App {
         }
         if name.is_some_and(|name| name.starts_with("heads-")) {
             self.prepare_heads_screenshot(name.unwrap_or(""));
+            return;
+        }
+        if name.is_some_and(|name| name.starts_with("l2-")) {
             return;
         }
         if name.is_some_and(|name| name.starts_with("resin-p1-")) {
@@ -4388,6 +4399,10 @@ impl App {
         if !process.is_empty() {
             ui.label(RichText::new("Posts shown are those documented for this head.").color(theme::MUTED).size(11.0));
         }
+        if self.session.machine_profile.trim().is_empty() && self.session.machine_path.trim().is_empty() {
+            ui.add_space(4.0);
+            ui.label(RichText::new(campanion_cli::GENERIC_OUTPUT_WARNING).color(theme::OVERRIDE).size(11.0));
+        }
         if ui.button("Preview G-code").clicked() {
             self.preview_gcode();
         }
@@ -5519,6 +5534,7 @@ fn empty_scene_with_bounds(bounds: [f64; 4]) -> Scene {
         rotary: None,
         lathe: None,
         timeline: Vec::new(),
+        head_changes: Vec::new(),
     }
 }
 
@@ -5859,6 +5875,18 @@ fn draw_timeline_segments(ui: &mut egui::Ui, scene: Option<&Scene>, position: f6
         if stroke.kind == StrokeKind::Cut {
             index = index.saturating_add(1);
         }
+    }
+    // Head changes: a tick and the head names where each change happens.
+    for mark in &scene.head_changes {
+        let hx = rect.left() + ((mark.position / total).clamp(0.0, 1.0) as f32) * rect.width();
+        painter.line_segment([egui::Pos2::new(hx, rect.top()), egui::Pos2::new(hx, rect.bottom())], Stroke::new(2.0, theme::OVERRIDE));
+        painter.text(
+            egui::Pos2::new(hx + 3.0, rect.top() + 1.0),
+            egui::Align2::LEFT_TOP,
+            format!("head {}", mark.label()),
+            egui::FontId::proportional(10.0),
+            Color32::WHITE,
+        );
     }
     let x = rect.left() + ((position / total).clamp(0.0, 1.0) as f32) * rect.width();
     painter.line_segment([egui::Pos2::new(x, rect.top()), egui::Pos2::new(x, rect.bottom())], Stroke::new(1.5, theme::TOOL));

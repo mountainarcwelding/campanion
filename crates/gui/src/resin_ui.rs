@@ -783,6 +783,7 @@ fn mesh_scene_with(mesh: &Mesh, project: impl Fn(Vec3) -> [f64; 2]) -> Scene {
         rotary: None,
         lathe: None,
         timeline: Vec::new(),
+        head_changes: Vec::new(),
     }
 }
 

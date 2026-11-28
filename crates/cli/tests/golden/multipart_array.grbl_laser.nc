@@ -3,6 +3,9 @@ G21
 G90
 G17
 M4 S0
+(GENERIC OUTPUT: no machine profile.)
+(Not checked against any machine.)
+(Review before running. Use at operator's discretion.)
 (toolpath cut)
 (tool 1)
 G0 X0.7 Y4.8

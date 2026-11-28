@@ -145,9 +145,10 @@ skipped; nothing is invented. A stated job `type` must match the selected head
 
 v2 replaces the single top-level `source` and `placement` with a `parts` list. Each operation
 may name the head it runs on (`operations[].head`); see [Heads and crib links](#heads-and-crib-links).
-A job that runs on more than one head can be checked (`campanion machine PROFILE --job JOB`),
-but it is not posted yet: head-change G-code is not written, so `run` refuses it. A job that
-names `machine.heads` is refused.
+A job that runs on more than one head can be checked (`campanion machine PROFILE --job JOB`).
+When every head is a plasma or laser head it is posted with a head change between them (see
+[head-change.md](head-change.md)); other multi-head jobs are refused as not supported yet.
+A job that names `machine.heads` is refused.
 
 ```json
 {
@@ -306,6 +307,18 @@ listed together, one per line, with the rule id at the end, and nothing is writt
 | J9 | A link disagrees with its crib tool: diameter, tool kind, `t` or `h` | Tool 1 links to `em6`, which is T5. The job tool id is the posted T number, so set it to 5. |
 | J10 | Operations on a spindle or extruder head use more than one tool and the head has no `tool_change` | Ops on head `spindle` use tools 1 and 2, but the head has no tool_change setup. Add one in the machine profile, or split the job by tool. |
 | J11 | The job uses more than one head and the machine has no `reference_head`, or a used head has no `offset` from it | Head `laser` has no offset from reference head `plasma`. Enter it in the machine profile. |
+| J12 | The job uses more than one plasma or laser head and a used head has no `head_change.offset` lines (the reference head included) | Head `laser` has no head_change offset lines. Enter the line that applies its offset on your controller; CAMpanion does not write offset values. |
+| J13 | Two used heads do not both share X and Y and a head has no `head_change.corridor` | Head `laser` doesn't share X and Y with `plasma`, so they move separately. Enter a swap corridor (head_change.corridor, machine X Y points) for head `laser`. |
+
+A job whose heads are all plasma or laser heads posts the head change described in
+[head-change.md](head-change.md), on a post that has a head-change sequence (`linuxcnc`,
+`linuxcnc_router`, `plasma`, `grbl`). Other multi-head jobs are refused as not supported yet.
+
+A job with no `machine` is generic: it is posted, with a comment block right after the post
+header (`GENERIC OUTPUT: no machine profile.` / `Not checked against any machine.` /
+`Review before running. Use at operator's discretion.`) and the same warning on stderr and in
+the GUI. It is not checked against any machine and should not be run on a machine without
+review.
 
 J10 applies only to a job that names a machine profile; a job without one keeps its earlier
 tool-change output.

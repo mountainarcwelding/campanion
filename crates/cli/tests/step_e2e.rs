@@ -497,10 +497,15 @@ fn step_auto_y_turns_and_notes() -> Result<(), String> {
     if ran.calls[0].0.get(1).and_then(|path| Path::new(path).parent()) != ran.calls[1].0.get(1).and_then(|path| Path::new(path).parent()) {
         return Err("auto: probe and main used different temp dirs".into());
     }
-    if ran.stderr.trim() != Y_NOTE {
+    if without_generic(&ran.stderr).trim() != Y_NOTE {
         return Err(format!("auto: stderr {:?}", ran.stderr));
     }
     Ok(())
+}
+
+/// `stderr` without the generic-output warning, which every job without a machine profile prints.
+fn without_generic(stderr: &str) -> String {
+    stderr.lines().filter(|line| !line.contains("GENERIC OUTPUT: no machine profile.")).map(|line| format!("{line}\n")).collect()
 }
 
 fn temp_step(probe_script: &str) -> Result<PathBuf, String> {
@@ -533,7 +538,7 @@ fn step_auto_non_y_uses_in() -> Result<(), String> {
         if ran.stderr.contains("note:") || ran.stderr.contains("turned Y up") {
             return Err(format!("{name}: unexpected note {}", ran.stderr));
         }
-        if !ran.stderr.is_empty() {
+        if !without_generic(&ran.stderr).is_empty() {
             return Err(format!("{name}: stderr {}", ran.stderr));
         }
     }

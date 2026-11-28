@@ -312,6 +312,32 @@ pub struct Scene {
     /// Two-spindle state along playback. Empty for a mill program and for a turning program
     /// whose setup has no spindle named `sub`.
     pub timeline: Vec<TimelineStep>,
+    /// One mark per [`Event::HeadChange`], in program order. Empty on a single-head program.
+    pub head_changes: Vec<HeadMark>,
+}
+
+/// A head change along playback.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeadMark {
+    /// Playback distance, millimetres along [`Scene::total_length`], where the change happens.
+    pub position: f64,
+    /// Toolpath index in program order.
+    pub toolpath: usize,
+    /// Head that was working. `None` at the start of the program.
+    pub from: Option<String>,
+    /// Head that takes over.
+    pub to: String,
+}
+
+impl HeadMark {
+    /// Short label for the timeline, such as `plasma → laser` or `→ plasma`.
+    #[must_use]
+    pub fn label(&self) -> String {
+        match &self.from {
+            Some(from) => format!("{from} \u{2192} {}", self.to),
+            None => format!("\u{2192} {}", self.to),
+        }
+    }
 }
 
 /// Parse a program and build its preview scene.
@@ -1142,6 +1168,7 @@ fn empty_scene() -> Scene {
         rotary: None,
         lathe: None,
         timeline: Vec::new(),
+        head_changes: Vec::new(),
     }
 }
 
@@ -1217,6 +1244,9 @@ fn record_event(scene: &mut Scene, toolpath: usize, event: &Event, cursor: Optio
                 return;
             }
             scene.pierces.push(Marker { at, toolpath, stroke_index: scene.strokes.len() });
+        }
+        Event::HeadChange { from, to } => {
+            scene.head_changes.push(HeadMark { position: scene.total_length, toolpath, from: from.clone(), to: to.clone() });
         }
         Event::ProcessOff { .. } | Event::Dwell { .. } => {}
         _ => {}
@@ -2357,6 +2387,7 @@ mod tests {
             rotary: None,
             lathe: None,
             timeline: Vec::new(),
+            head_changes: Vec::new(),
         }
     }
 
@@ -2408,6 +2439,7 @@ mod tests {
             rotary: None,
             lathe: None,
             timeline: Vec::new(),
+            head_changes: Vec::new(),
         };
         let shown = visible(&bend, 15.0);
         assert_eq!(shown.len(), 1);
@@ -2439,6 +2471,7 @@ mod tests {
             rotary: None,
             lathe: None,
             timeline: Vec::new(),
+            head_changes: Vec::new(),
         };
         let half = visible(&ramp, length * 0.5);
         assert_eq!(half.len(), 1);
@@ -2693,6 +2726,7 @@ mod tests {
             rotary: None,
             lathe: None,
             timeline: Vec::new(),
+            head_changes: Vec::new(),
         };
         assert!(projected_bounds(&empty, Projection::Top).is_none());
         assert!(projected_bounds(&empty, Projection::Iso).is_none());
@@ -3261,5 +3295,32 @@ mod tests {
         let main_only = build_scene(&Document::new(main_only).expect("document"), 0.05);
         assert!(main_only.lathe.is_some());
         assert!(main_only.timeline.is_empty(), "a lathe with no sub spindle has no timeline");
+    }
+}
+
+#[cfg(test)]
+mod head_change_tests {
+    use super::*;
+
+    #[test]
+    fn head_changes_are_marked_on_the_timeline() {
+        let path = |name: &str, from: Option<&str>, to: &str, x: f64| {
+            let from = from.map_or(String::new(), |from| format!(r#","from":"{from}""#));
+            format!(
+                r#"{{"name":"{name}","tool_id":1,"compensation":"off","feeds":{{"cut":900.0,"lead_in":null,"lead_out":null,"plunge":null,"retract":null}},"pierce":null,"tabs":[],"blocks":[{{"type":"head_change"{from},"to":"{to}"}},{{"type":"rapid","to":{{"tip":{{"x":{x},"y":0.0,"z":5.0}},"axis":{{"x":0.0,"y":0.0,"z":1.0}}}},"feed":null}},{{"type":"linear","to":{{"tip":{{"x":{x},"y":10.0,"z":5.0}},"axis":{{"x":0.0,"y":0.0,"z":1.0}}}},"feed":900.0,"role":"cut","power":null}}]}}"#
+            )
+        };
+        let json = format!(
+            r#"{{"format":"campanion-ir/2","program":{{"tools":[{{"id":1,"name":"torch","diameter":null,"kerf":1.5}}],"toolpaths":[{},{}],"channel_programs":[],"syncs":[]}}}}"#,
+            path("cut", None, "plasma", 0.0),
+            path("mark", Some("plasma"), "laser", 20.0)
+        );
+        let doc = Document::from_json(&json).expect("doc");
+        let scene = build_scene(&doc, 0.05);
+        assert_eq!(scene.head_changes.len(), 2);
+        assert_eq!(scene.head_changes[0].label(), "\u{2192} plasma");
+        assert_eq!(scene.head_changes[1].label(), "plasma \u{2192} laser");
+        assert_eq!(scene.head_changes[1].toolpath, 1);
+        assert!(scene.head_changes[1].position > scene.head_changes[0].position);
     }
 }

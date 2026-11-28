@@ -88,7 +88,7 @@ fn program_of(five: FiveAxisSetup, blocks: Vec<ClBlock>) -> Program {
 
 /// TCP hooks name `{tool}`, so TCP programs start with a tool change to tool 1.
 fn tcp_program_of(five: FiveAxisSetup, mut blocks: Vec<ClBlock>) -> Program {
-    blocks.insert(0, ClBlock::Event(Event::ToolChange { tool_id: 1 }));
+    blocks.insert(0, ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }));
     let tool = Tool::try_new(1, None, None, None).expect("tool");
     Program::try_new(Some("swarf".into()), vec![tool], None, vec![path_of(blocks)], Vec::new(), Vec::new(), None)
         .expect("program")
@@ -1060,7 +1060,7 @@ fn tcp_after_indexed_cancels_g254_before_g234() {
     )
     .expect("indexed");
     let mut cont_blocks = tilt_blocks(Vec3::Z, axis);
-    cont_blocks.insert(0, ClBlock::Event(Event::ToolChange { tool_id: 7 }));
+    cont_blocks.insert(0, ClBlock::Event(Event::ToolChange { tool_id: 7, head: None }));
     let tool = Tool::try_new(7, None, None, None).expect("tool");
     let program = Program::try_new(Some("mix".into()), vec![tool], None, vec![indexed_path, path_of(cont_blocks)], Vec::new(), Vec::new(), None)
         .expect("program")

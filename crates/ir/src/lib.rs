@@ -127,10 +127,20 @@ pub use wrap::{Cylinder, unwrap_pose, wrap_point, wrap_polyline};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Identifier for the current on-disk / interchange IR format.
-pub const FORMAT_TAG: &str = "campanion-ir/1";
+///
+/// A program that uses no `/2` feature ([`Event::HeadChange`] or a head on
+/// [`Event::ToolChange`]) is still written as [`FORMAT_TAG_V1`], so single-head documents keep
+/// their bytes and older builds can read them.
+pub const FORMAT_TAG: &str = "campanion-ir/2";
 
-/// Major version this build reads and writes.
-pub const FORMAT_MAJOR: u32 = 1;
+/// Tag of the first IR format. This build still reads it.
+pub const FORMAT_TAG_V1: &str = "campanion-ir/1";
+
+/// Newest major version this build reads and writes.
+pub const FORMAT_MAJOR: u32 = 2;
+
+/// Oldest major version this build reads.
+pub const MIN_FORMAT_MAJOR: u32 = 1;
 
 /// Hard cap on joint/axis count.
 ///
@@ -158,7 +168,7 @@ pub enum IrError {
     #[error("invalid input: {0}")]
     InvalidInput(String),
     /// `format` names this family but the major version is not [`FORMAT_MAJOR`].
-    #[error("unsupported IR major version {found}; this build reads major {supported}")]
+    #[error("unsupported IR major version {found}; this build reads majors 1 to {supported}")]
     UnsupportedVersion {
         /// Major version parsed from the document tag.
         found: u32,
@@ -176,7 +186,7 @@ pub enum IrError {
     Path(#[from] campanion_path::PathError),
 }
 
-/// Accept [`FORMAT_TAG`] and later minor tags of the same major (`campanion-ir/1.2`).
+/// Accept majors [`MIN_FORMAT_MAJOR`] to [`FORMAT_MAJOR`] and their minor tags (`campanion-ir/1.2`).
 ///
 /// A different major is [`IrError::UnsupportedVersion`]. Anything that is not a
 /// `campanion-ir/<major>` tag is [`IrError::UnknownFormat`].
@@ -191,7 +201,7 @@ pub fn check_format(tag: &str) -> Result<()> {
     let Some(major) = parse_major(major_token) else {
         return Err(IrError::UnknownFormat(tag.to_string()));
     };
-    if major != FORMAT_MAJOR {
+    if !(MIN_FORMAT_MAJOR..=FORMAT_MAJOR).contains(&major) {
         return Err(IrError::UnsupportedVersion { found: major, supported: FORMAT_MAJOR });
     }
     if let Some(minor) = minor
@@ -200,6 +210,12 @@ pub fn check_format(tag: &str) -> Result<()> {
         return Err(IrError::UnknownFormat(tag.to_string()));
     }
     Ok(())
+}
+
+/// Major version of a tag that [`check_format`] accepted.
+pub(crate) fn format_major(tag: &str) -> Option<u32> {
+    let rest = tag.strip_prefix("campanion-ir/")?;
+    parse_major(rest.split_once('.').map_or(rest, |(major, _)| major))
 }
 
 fn parse_major(token: &str) -> Option<u32> {

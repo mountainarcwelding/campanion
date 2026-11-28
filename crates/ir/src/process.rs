@@ -600,6 +600,22 @@ pub enum Event {
     ToolChange {
         /// Tool id.
         tool_id: u32,
+        /// Head that holds the tool, on a multi-head program (`campanion-ir/2`). Absent on a
+        /// single-head program, which keeps its `/1` bytes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<String>,
+    },
+    /// Hand the work to another head on the same machine (`campanion-ir/2`).
+    ///
+    /// `from` is the head that was working, or `None` at the start of the program. The event
+    /// carries no machine values: the retract, corridor, park, activate and offset lines come
+    /// from the user's machine profile when the program is posted.
+    HeadChange {
+        /// Head that was working. `None` selects the first head of the program.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        /// Head that takes over.
+        to: String,
     },
     /// Coolant or assist.
     Coolant {
@@ -779,7 +795,21 @@ impl Event {
             Self::Dwell { seconds } => {
                 non_negative(*seconds, "dwell")?;
             }
-            Self::ToolChange { .. } | Self::Coolant { .. } | Self::Sync { .. } => {}
+            Self::ToolChange { head, .. } => {
+                if let Some(head) = head {
+                    required_name(head, "tool change head")?;
+                }
+            }
+            Self::HeadChange { from, to } => {
+                required_name(to, "head change head")?;
+                if let Some(from) = from {
+                    required_name(from, "head change head")?;
+                    if from == to {
+                        return Err(crate::check::invalid(format!("head change from `{from}` to the same head")));
+                    }
+                }
+            }
+            Self::Coolant { .. } | Self::Sync { .. } => {}
             Self::Probe { toward, feed } => {
                 if let Some(pose) = toward {
                     pose.check()?;
@@ -866,7 +896,7 @@ impl Event {
 
     pub(crate) fn tool_change_id(&self) -> Option<u32> {
         match self {
-            Self::ToolChange { tool_id } => Some(*tool_id),
+            Self::ToolChange { tool_id, .. } => Some(*tool_id),
             _ => None,
         }
     }

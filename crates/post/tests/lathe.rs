@@ -211,7 +211,7 @@ fn spindle_lines_follow_css_rpm_the_process_param_and_reversed() {
 
 #[test]
 fn tool_change_uses_the_lathe_template_and_the_two_digit_offset() {
-    let program = with_tool(vec![ClBlock::Event(Event::ToolChange { tool_id: 1 }), rapid(10.0, 1.0)], turning(None, false));
+    let program = with_tool(vec![ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }), rapid(10.0, 1.0)], turning(None, false));
     let text = post_program(&program, &linux_lathe(), &options()).expect("post");
     assert!(text.contains("T1 M6"), "{text}");
     assert!(has_word(&text, "G43"), "{text}");
@@ -398,7 +398,7 @@ fn turn_fixture_posts_and_matches_the_helper() {
 }
 
 fn css_tool_program() -> Program {
-    let mut blocks = vec![ClBlock::Event(Event::ToolChange { tool_id: 1 }), spindle_on(None)];
+    let mut blocks = vec![ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }), spindle_on(None)];
     blocks.extend(quarter_blocks());
     blocks.push(spindle_off());
     with_tool(blocks, turning(Some(SpindleSpeed::css(200.0, 2_500.0).expect("css")), false))
@@ -694,7 +694,7 @@ fn assert_in_order(text: &str, needles: &[&str]) {
 #[test]
 fn haas_millturn_writes_c_brake_and_live_tool_and_reads_back() {
     let blocks = vec![
-        ClBlock::Event(Event::ToolChange { tool_id: 1 }),
+        ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }),
         ClBlock::Event(Event::CAxis { spindle: "main".into(), engage: true }),
         rapid_c(20.0, 2.0, 0.0),
         ClBlock::Event(Event::LiveToolOn { rpm: 1_500.0, direction: LiveDirection::Forward }),
@@ -725,7 +725,7 @@ fn haas_millturn_writes_c_brake_and_live_tool_and_reads_back() {
 #[test]
 fn haas_y_axis_writes_g19_y_and_restores_g18() {
     let blocks = vec![
-        ClBlock::Event(Event::ToolChange { tool_id: 1 }),
+        ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }),
         ClBlock::Event(Event::CAxis { spindle: "main".into(), engage: true }),
         ClBlock::Motion(ClMotion::Rapid { to: radial_pose(20.0, 0.0, 2.0, 90.0), feed: None }),
         ClBlock::Event(Event::SpindleBrake { spindle: "main".into(), clamp: true }),
@@ -1179,7 +1179,7 @@ fn assert_no_native_interp(text: &str) {
 #[test]
 fn linuxcnc_millturn_writes_spindle_select_and_reads_back() {
     let blocks = vec![
-        ClBlock::Event(Event::ToolChange { tool_id: 1 }),
+        ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }),
         ClBlock::Event(Event::CAxis { spindle: "main".into(), engage: true }),
         rapid_c(20.0, 2.0, 0.0),
         ClBlock::Event(Event::LiveToolOn { rpm: 1_500.0, direction: LiveDirection::Forward }),
@@ -1248,7 +1248,7 @@ fn linuxcnc_cylinder_fallback_writes_inverse_time_and_reads_back() {
 #[test]
 fn linuxcnc_y_axis_writes_g19_and_live_spindle() {
     let blocks = vec![
-        ClBlock::Event(Event::ToolChange { tool_id: 1 }),
+        ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }),
         ClBlock::Event(Event::CAxis { spindle: "main".into(), engage: true }),
         ClBlock::Motion(ClMotion::Rapid { to: radial_pose(20.0, 0.0, 2.0, 90.0), feed: None }),
         ClBlock::Event(Event::SpindleBrake { spindle: "main".into(), clamp: true }),
@@ -1381,8 +1381,20 @@ fn program_on(spindles: Vec<Spindle>, bindings: Vec<TurnBinding>, paths: Vec<ClP
 /// precedes the home lines.
 #[test]
 fn haas_selects_the_sub_before_its_tool_change_and_deselects_before_home() {
-    let main = vec![ClBlock::Event(Event::ToolChange { tool_id: 1 }), spindle_on(None), rapid(12.0, 1.0), linear(12.0, 0.0, 100.0), spindle_off()];
-    let sub = vec![ClBlock::Event(Event::ToolChange { tool_id: 2 }), spindle_on(None), rapid(12.0, 0.5), linear(12.0, -5.0, 100.0), spindle_off()];
+    let main = vec![
+        ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }),
+        spindle_on(None),
+        rapid(12.0, 1.0),
+        linear(12.0, 0.0, 100.0),
+        spindle_off(),
+    ];
+    let sub = vec![
+        ClBlock::Event(Event::ToolChange { tool_id: 2, head: None }),
+        spindle_on(None),
+        rapid(12.0, 0.5),
+        linear(12.0, -5.0, 100.0),
+        spindle_off(),
+    ];
     let program = program_on(
         vec![spindle_named("main", None, 3_000.0), spindle_named("sub", None, 2_500.0)],
         vec![bound(0, "main"), bound(1, "sub")],
@@ -1409,8 +1421,8 @@ fn haas_selects_the_sub_before_its_tool_change_and_deselects_before_home() {
 /// The spindle is still on when the binding changes, so M5 is written before G55.
 #[test]
 fn haas_stops_the_running_spindle_before_selecting_the_sub() {
-    let main = vec![ClBlock::Event(Event::ToolChange { tool_id: 1 }), spindle_on(None), rapid(12.0, 1.0)];
-    let sub = vec![ClBlock::Event(Event::ToolChange { tool_id: 2 }), rapid(12.0, -5.0)];
+    let main = vec![ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }), spindle_on(None), rapid(12.0, 1.0)];
+    let sub = vec![ClBlock::Event(Event::ToolChange { tool_id: 2, head: None }), rapid(12.0, -5.0)];
     let program = program_on(
         vec![spindle_named("main", None, 3_000.0), spindle_named("sub", None, 2_500.0)],
         vec![bound(0, "main"), bound(1, "sub")],
@@ -1511,7 +1523,7 @@ fn haas_rejects_c_axis_and_live_tooling_on_the_sub() {
         Event::CylinderInterpolation { radius: Some(20.0) },
     ];
     for event in events {
-        let blocks = vec![ClBlock::Event(Event::ToolChange { tool_id: 1 }), ClBlock::Event(event)];
+        let blocks = vec![ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }), ClBlock::Event(event)];
         let program = program_on(
             vec![spindle_named("main", None, 3_000.0), spindle_named("sub", Some(0), 2_500.0)],
             vec![bound(0, "sub")],

@@ -6,7 +6,9 @@
 //! crib. Each operation runs on one head; a cut-order block cannot mix heads.
 //!
 //! [`check_profile`] runs when a profile loads (rules P1 to P13). [`check_job_setup`] runs before
-//! a job is planned (rules J1 to J11). Every issue is collected and reported together. Nothing
+//! a job is planned (rules J1 to J13). J12 and J13 are the head-change rules (Layer 2): every
+//! head of a multi-head job needs the user's offset lines, and heads that do not share X and Y
+//! need a swap corridor. Every issue is collected and reported together. Nothing
 //! here writes G-code, and no machine value is ever defaulted: a missing value is an error only
 //! when a job needs it.
 
@@ -196,7 +198,7 @@ impl TempUnit {
     }
 }
 
-/// One setup problem. `rule` is the rule id (`P1`..`P13`, `J1`..`J11`).
+/// One setup problem. `rule` is the rule id (`P1`..`P13`, `J1`..`J13`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetupIssue {
     pub rule: &'static str,
@@ -567,7 +569,7 @@ fn find_crib_tool<'a>(profile: &'a MachineFile, id: &str) -> Option<(&'a Machine
         .find_map(|head| head.changer.as_ref().and_then(|changer| changer.tools.iter().find(|tool| tool.id == id)).map(|tool| (head, tool)))
 }
 
-/// Job-setup rules J1 to J11 for `job` on `profile`. Empty when the setup is valid.
+/// Job-setup rules J1 to J13 for `job` on `profile`. Empty when the setup is valid.
 #[must_use]
 pub fn check_job_setup(job: &JobFile, profile: &MachineFile) -> Vec<SetupIssue> {
     let mut issues = Vec::new();
@@ -801,8 +803,72 @@ pub fn check_job_setup(job: &JobFile, profile: &MachineFile) -> Vec<SetupIssue> 
                 }
             }
         }
+        // J12 and J13 only matter where head-change G-code is written (plasma and laser heads);
+        // other multi-head jobs are refused as not supported yet before posting.
+        if used.iter().all(|head| head_change_supported(head)) {
+            issues.extend(head_change_issues(&used, profile.reference_head.as_deref()));
+        }
     }
     issues
+}
+
+/// J12 and J13 for the heads of a multi-head job.
+fn head_change_issues(used: &[&MachineHead], reference: Option<&str>) -> Vec<SetupIssue> {
+    let mut issues = Vec::new();
+    // J12: every head needs its offset lines, the reference head included, so changing back to
+    // it restores its offset. CAMpanion never writes offset values of its own.
+    for head in used {
+        let has_offset = head.head_change.as_ref().is_some_and(|change| !change.offset.is_empty());
+        if has_offset {
+            continue;
+        }
+        let what = if reference == Some(head.id.as_str()) {
+            format!(
+                "Head `{}` is the reference head but has no head_change offset lines. Enter the line that restores its own offset, so changing back to it undoes the other head's offset.",
+                head.id
+            )
+        } else {
+            format!(
+                "Head `{}` has no head_change offset lines. Enter the line that applies its offset on your controller; CAMpanion does not write offset values.",
+                head.id
+            )
+        };
+        issues.push(SetupIssue::new("J12", what));
+    }
+    // J13: heads that do not share X and Y move separately and need a swap corridor.
+    for head in used {
+        let separate: Vec<String> =
+            used.iter().filter(|other| other.id != head.id && !same_carriage(head, other)).map(|other| other.id.clone()).collect();
+        if separate.is_empty() {
+            continue;
+        }
+        let has_corridor = head.head_change.as_ref().is_some_and(|change| !change.corridor.is_empty());
+        if !has_corridor {
+            issues.push(SetupIssue::new(
+                "J13",
+                format!(
+                    "Head `{}` doesn't share X and Y with {}, so they move separately. Enter a swap corridor (head_change.corridor, machine X Y points) for head `{}`.",
+                    head.id,
+                    and_list(&separate.iter().map(|id| format!("`{id}`")).collect::<Vec<_>>()),
+                    head.id
+                ),
+            ));
+        }
+    }
+    issues
+}
+
+/// True when both heads flag X and Y as shared: they ride one carriage and differ only by offset.
+#[must_use]
+pub fn same_carriage(a: &MachineHead, b: &MachineHead) -> bool {
+    let shares = |head: &MachineHead, axis: &str| head.shared_axes.iter().any(|item| item == axis);
+    ["x", "y"].iter().all(|axis| shares(a, axis) && shares(b, axis))
+}
+
+/// Head kinds that head-change G-code is written for in this release.
+#[must_use]
+pub fn head_change_supported(head: &MachineHead) -> bool {
+    matches!(HeadKind::parse(&head.kind), HeadKind::Plasma | HeadKind::Laser)
 }
 
 /// One line per head for `campanion machine`.
@@ -907,8 +973,8 @@ pub(crate) fn machine_command(args: &[std::ffi::OsString]) -> Result<std::proces
                 }
             }
             let used = used_heads(&job, &profile);
-            if used.len() > 1 {
-                report.push_str("job setup OK, but posting a job on more than one head is not supported yet\n");
+            if used.len() > 1 && !used.iter().all(|head| head_change_supported(head)) {
+                report.push_str("job setup OK, but head-change G-code is only written for plasma and laser heads so far\n");
             } else {
                 report.push_str("job setup OK\n");
             }
@@ -986,9 +1052,10 @@ mod tests {
         )
     }
 
+    /// Layer 1 rules only. The head-change rules J12 and J13 have their own test.
     fn job_issues(profile: &str, job: &JobFile) -> Vec<String> {
         let profile = parse_profile(profile).expect("profile");
-        check_job_setup(job, &profile).iter().map(ToString::to_string).collect()
+        check_job_setup(job, &profile).iter().filter(|issue| issue.rule != "J12" && issue.rule != "J13").map(ToString::to_string).collect()
     }
 
     #[test]
@@ -1226,13 +1293,69 @@ mod tests {
         let profile = parse_profile(PLASMA_LASER).expect("profile");
         let tools = r#"[{"id":1,"kerf":1.5},{"id":2,"kerf":0.1}]"#;
         let pinned = job(tools, &format!("[{},{}]", op("cut", "profile", 1, Some("plasma")), op("mark", "engrave", 2, Some("laser"))), "");
-        assert!(check_job_setup(&pinned, &profile).is_empty(), "{:?}", check_job_setup(&pinned, &profile));
+        let layer1: Vec<SetupIssue> = check_job_setup(&pinned, &profile).into_iter().filter(|issue| issue.rule != "J12").collect();
+        assert!(layer1.is_empty(), "{layer1:?}");
         let used: Vec<&str> = used_heads(&pinned, &profile).iter().map(|head| head.id.as_str()).collect();
         assert_eq!(used, vec!["plasma", "laser"]);
         let laser_only = job(tools, &format!("[{}]", op("mark", "engrave", 2, Some("laser"))), "");
         assert_eq!(job_head(&laser_only, &profile).map(|head| head.id.as_str()), Some("laser"), "the one pinned head is the job head");
         let unpinned = job(tools, &format!("[{}]", op("mark", "engrave", 2, None)), "");
         assert_eq!(job_head(&unpinned, &profile).map(|head| head.id.as_str()), Some("plasma"), "no pin keeps the first-head default");
+    }
+
+    #[test]
+    fn j12_offset_lines_and_j13_corridor() {
+        let tools = r#"[{"id":1,"kerf":1.5},{"id":2,"kerf":0.1}]"#;
+        let pinned = job(tools, &format!("[{},{}]", op("cut", "profile", 1, Some("plasma")), op("mark", "engrave", 2, Some("laser"))), "");
+        let issues = |text: &str| -> Vec<String> {
+            let profile = parse_profile(text).expect("profile");
+            check_job_setup(&pinned, &profile).iter().map(ToString::to_string).collect()
+        };
+        // No head_change at all: both heads need offset lines, the reference head too.
+        assert_eq!(
+            issues(PLASMA_LASER),
+            vec![
+                "Head `plasma` is the reference head but has no head_change offset lines. Enter the line that restores its own offset, so changing back to it undoes the other head's offset. (J12)".to_string(),
+                "Head `laser` has no head_change offset lines. Enter the line that applies its offset on your controller; CAMpanion does not write offset values. (J12)".to_string(),
+            ]
+        );
+        let ready = PLASMA_LASER
+            .replacen(r#""shared_axes": ["x", "y"]}"#, r#""shared_axes": ["x", "y"], "head_change": {"offset": ["G54"]}}"#, 1)
+            .replacen(r#""shared_axes": ["x", "y"]}"#, r#""shared_axes": ["x", "y"], "head_change": {"offset": ["G55"]}}"#, 1);
+        assert!(issues(&ready).is_empty(), "{:?}", issues(&ready));
+        // Heads that don't share X and Y move separately and need a corridor.
+        let separate = ready.replace(r#""shared_axes": ["x", "y"], "#, "");
+        assert_eq!(
+            issues(&separate),
+            vec![
+                "Head `plasma` doesn't share X and Y with `laser`, so they move separately. Enter a swap corridor (head_change.corridor, machine X Y points) for head `plasma`. (J13)".to_string(),
+                "Head `laser` doesn't share X and Y with `plasma`, so they move separately. Enter a swap corridor (head_change.corridor, machine X Y points) for head `laser`. (J13)".to_string(),
+            ]
+        );
+        let corridor = separate
+            .replace(r#""offset": ["G54"]}"#, r#""offset": ["G54"], "corridor": [{"x": 10, "y": 20}]}"#)
+            .replace(r#""offset": ["G55"]}"#, r#""offset": ["G55"], "corridor": [{"x": 30, "y": 20}]}"#);
+        assert!(issues(&corridor).is_empty(), "{:?}", issues(&corridor));
+        let profile = parse_profile(&corridor).expect("profile");
+        let laser = profile.heads[1].head_change.clone().expect("head_change");
+        assert_eq!(laser.corridor, vec![[30.0, 20.0]]);
+        assert_eq!(laser.offset, vec!["G55".to_string()]);
+        // It round-trips through the saved profile.
+        let again = parse_profile(&profile_to_json(&profile).to_string()).expect("again");
+        assert_eq!(again.heads[1].head_change, profile.heads[1].head_change);
+    }
+
+    #[test]
+    fn head_change_lines_are_checked_on_load() {
+        let with = |change: &str| {
+            PLASMA_LASER.replacen(r#""shared_axes": ["x", "y"]}"#, &format!(r#""shared_axes": ["x", "y"], "head_change": {change}}}"#), 1)
+        };
+        assert!(parse_profile(&with(r#"{"offset": [""]}"#)).expect_err("empty").contains("empty line"));
+        assert!(parse_profile(&with(r#"{"offset": ["%"]}"#)).expect_err("tape").contains("tape mark"));
+        assert!(parse_profile(&with(r#"{"offset": ["G54\nG0 X0"]}"#)).expect_err("control").contains("control character"));
+        assert!(parse_profile(&with(r#"{"park": ["(END HEAD CHANGE)"]}"#)).expect_err("marker").contains("HEAD CHANGE"));
+        assert!(parse_profile(&with(r#"{"corridor": [{"x": 1}]}"#)).expect_err("corridor y").contains("corridor[0].y is required"));
+        assert!(parse_profile(&with(r#"{"offsets": ["G54"]}"#)).is_err());
     }
 
     #[test]

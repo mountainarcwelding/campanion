@@ -65,7 +65,9 @@ fn golden_nest_matches_the_example() -> Result<(), String> {
     assert_eq!(output.status.code(), Some(0), "stdout {stdout} stderr {stderr}");
     assert!(stderr.contains("nest: `left` at (0, 0) mm, 20 x 20 mm, rotation 0 deg"), "{stderr}");
     assert!(stderr.contains("nest: `right` at (24, 0) mm, 20 x 20 mm, rotation 0 deg"), "{stderr}");
-    assert!(!stderr.contains("warning"), "{stderr}");
+    // The only warning is the generic-output one: this job names no machine profile.
+    assert!(stderr.contains("GENERIC OUTPUT: no machine profile."), "{stderr}");
+    assert!(!stderr.lines().filter(|line| !line.contains("GENERIC OUTPUT")).any(|line| line.contains("warning")), "{stderr}");
     let ngc_text = std::fs::read_to_string(&ngc).map_err(|err| err.to_string())?;
     assert!(ngc_text.contains("X24.0000"), "{ngc_text}");
     assert!(ngc_text.contains("X44.0000"), "{ngc_text}");

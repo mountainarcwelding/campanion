@@ -1543,6 +1543,7 @@ mod tests {
             rotary,
             lathe: None,
             timeline: Vec::new(),
+            head_changes: Vec::new(),
         }
     }
 

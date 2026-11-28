@@ -331,7 +331,8 @@ impl Writer {
                 }
                 self.line(&format!("G4 P{}", fmt_num(*seconds)?));
             }
-            Event::ToolChange { tool_id } => self.line(&format!("T{tool_id} M6")),
+            Event::ToolChange { tool_id, .. } => self.line(&format!("T{tool_id} M6")),
+            Event::HeadChange { to, .. } => self.line(&format!("(head change to {})", strip_parens(to))),
             Event::Comment { text } => self.line(&format!("({})", strip_parens(text))),
             Event::Coolant { mode } => self.line(&format!("(coolant {})", coolant_label(*mode))),
             Event::Probe { .. } => self.line("(probe)"),
@@ -776,7 +777,7 @@ M30
                 }),
                 ClBlock::Event(Event::Dwell { seconds: 0.5 }),
                 ClBlock::Event(Event::ProcessOff { process: ProcessKind::Spindle }),
-                ClBlock::Event(Event::ToolChange { tool_id: 4 }),
+                ClBlock::Event(Event::ToolChange { tool_id: 4, head: None }),
                 ClBlock::Event(Event::Comment { text: "use (finish) pass\nnow".into() }),
                 ClBlock::Event(Event::Coolant { mode: CoolantMode::Flood }),
                 ClBlock::Event(Event::Coolant { mode: CoolantMode::Mist }),

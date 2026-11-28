@@ -247,6 +247,37 @@ assumed: the bed, offsets and power are left for you to enter.
 }
 ```
 
+### Head change (`head_change`)
+
+On a machine with more than one head, each head may have a `head_change` block. A job that runs
+on more than one head needs it on every head it uses (rules J12 and J13 in
+[job-file.md](job-file.md#heads-and-crib-links)); a single-head job ignores it. Every line is
+written to the G-code exactly as entered; CAMpanion does not write offset values of its own.
+
+```json
+{ "id": "laser", "kind": "laser", "process": "laser", "offset": {"x": 50, "y": 0, "z": 0},
+  "shared_axes": ["x", "y"],
+  "head_change": {
+    "retract_z": -7.25,
+    "park": ["M65 P0"],
+    "activate": ["M64 P1"],
+    "offset": ["G55"]
+  } }
+```
+
+| Key | Meaning |
+| --- | --- |
+| `retract_z` | Machine Z (`G53`, profile units) to retract to when this head hands over. Omitted: machine Z0, the top of travel on a controller whose Z homes at the top. |
+| `corridor` | Machine X Y points (`[{"x": .., "y": ..}]`, profile units) written in order at the retract height when the job changes to this head. Required when this head does not share X and Y with another head of the job. |
+| `park` | Lines written when this head is put away. |
+| `activate` | Lines written when this head takes over. |
+| `offset` | Lines that apply this head's offset on your controller, for example the work offset it uses. Required. On the reference head, the lines that restore its own offset. |
+
+The values above are an example of the format, not a recommendation for any machine. A line
+must not be empty, longer than 200 characters, contain a control character, be `%`, or contain
+the text `HEAD CHANGE`. See [head-change.md](head-change.md) for the sequence and what is
+refused.
+
 ### Setup rules (checked on load)
 
 A profile that breaks a rule is refused when it loads, and the GUI will not save it. Every
@@ -269,7 +300,7 @@ the heads and cribs and runs the same check.
 | P12 | The reference head has an `offset` | Head `laser` is the reference head, so it can't have an offset. Other heads' offsets are measured from it. |
 | P13 | A shared axis is not an axis, repeats, or no other head shares it | Head `laser` shares axis `z`, but no other head does. Mark it on every head that rides that axis, or remove it. |
 
-The job-side rules (J1 to J11: each operation's head, crib links, cut-order blocks) are in
+The job-side rules (J1 to J13: each operation's head, crib links, cut-order blocks, head-change setup) are in
 [job-file.md](job-file.md#heads-and-crib-links).
 
 ### Migrating `campanion-machine/2`

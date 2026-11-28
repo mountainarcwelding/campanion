@@ -73,10 +73,10 @@ pub use jobfile::{
     hash_bytes, load, parse, source_path,
 };
 pub use profiles::{
-    BedSize, ChangerTool, FORMAT_TAG_V1, HeadChanger, HeadOffset, HeadToolChange, JobMachineRef, JobType, MachineFile, MachineHead, MachineKind,
-    MaterialEntry, PROCESS_IDS, PowerUnit, PowerValue, ProfileStore, ToolLengthMode, ToolSetter, WorkArea, check_job_on_machine, effective_post,
-    job_selected_head, job_type_for, kind_from_process, load_job_ref, load_path, parse_profile, parse_profile_unchecked, profile_to_json,
-    selected_head, valid_profile_id, with_store,
+    BedSize, ChangerTool, FORMAT_TAG_V1, GENERIC_OUTPUT_NOTICE, GENERIC_OUTPUT_WARNING, HeadChangeSetup, HeadChanger, HeadOffset, HeadToolChange,
+    JobMachineRef, JobType, MachineFile, MachineHead, MachineKind, MaterialEntry, PROCESS_IDS, PowerUnit, PowerValue, ProfileStore, ToolLengthMode,
+    ToolSetter, WorkArea, check_job_on_machine, effective_post, generic_notice, job_selected_head, job_type_for, kind_from_process, load_job_ref,
+    load_path, parse_profile, parse_profile_unchecked, post_setup, profile_to_json, selected_head, valid_profile_id, with_store,
 };
 
 const HELP: &str = "\
@@ -190,9 +190,9 @@ supports    Write a watertight STL with a chamfered raft and vertical pillar sup
         preset in its fourth column. Roles left out use the base tip and pillar values. Not allowed with --optimize.
 machine Load a machine profile (campanion-machine/1, /2 or /3), print its heads, typed tool cribs,
         reference head and shared axes, and check the setup rules (P1..P13). --job also checks a job
-        on it (J1..J11): each operation's head, crib links, cut-order blocks. Every problem is printed,
-        one per line, and the status is 1. -o writes the profile as campanion-machine/3 when it passes.
-        This does not write G-code; a job on more than one head can be checked but not posted yet.
+        on it (J1..J13): each operation's head, crib links, cut-order blocks, head-change setup. Every
+        problem is printed, one per line, and the status is 1. -o writes the profile as
+        campanion-machine/3 when it passes. This does not write G-code.
 resin-info  Print the machine, layer count, height and layer settings of a .pm7m, after checking every layer image.
 verify  Verify an IR JSON file and print a report. The status is 1 when the report has errors.
         --mesh checks cutting moves using IR tool shapes. --tool overrides all cutters and needs --mesh.
@@ -213,7 +213,7 @@ stream  Stream a posted G-code file to a Grbl-class controller over a serial por
         not need a buffer size. --list prints serial ports. On Linux, the user typically needs
         to be in the dialout group to open a USB serial device.
         NOT hardware-tested. First run: low power, hand on the power switch.
-schema  Print the JSON Schema for campanion-ir/1.
+schema  Print the JSON Schema for campanion-ir/2.
 
 --job FILE
         Read a JSON job instead of the built-in sample. The job is one profile: process,

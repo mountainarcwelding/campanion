@@ -110,6 +110,35 @@ on the cycle-time display, similar to ten programmed two-second dwells. The caus
 unresolved; dwell values are not rescaled to compensate. These observations establish
 neither physical motion/I/O acceptance nor production tool-change macro behavior.
 
+## Head change (`head_change`)
+
+An optional block for multi-head machines. `linuxcnc`, `linuxcnc_router`, `plasma` and `grbl` set
+it; every other post refuses a program with a head change.
+
+```json
+"head_change": {
+  "retract": ["G53 G0 Z{retract_z}"],
+  "waypoint": ["G53 G0 X{x} Y{y}"],
+  "references": ["..."]
+}
+```
+
+At each `head_change` event the writer ends cutter compensation, writes the off lines of every
+running process and coolant, a `(HEAD CHANGE from TO to)` comment, `retract` with the outgoing
+head's machine Z (`{retract_z}`, 0 when unset), one `waypoint` per corridor point of the
+incoming head, the outgoing head's park lines, the incoming head's activate and offset lines,
+and `(END HEAD CHANGE)`. The user lines come from `PostSetup.heads` (the machine profile) and are
+written as entered. The next motion must be a rapid; it is split into X Y, then Z. `read_back`
+and `audit` skip every line between the two comments. `retract` must use `{retract_z}`,
+`waypoint` must use `{x}` and `{y}`, and `comments.style` must not be `none`.
+
+## Generic-output notice
+
+`PostSetup.generic` writes `GENERIC_OUTPUT_NOTICE` as three comment lines right after the
+header, without sequence numbers, so the numbered program after them keeps its numbers. The CLI
+and GUI set it for a job with no machine profile. `audit` accepts exactly those lines without a
+sequence number.
+
 ## Tool-change sequence (`tool_change_sequence`)
 
 An optional block that makes a mill tool change safe. `linuxcnc`, `linuxcnc_router`, `mach3` and

@@ -4,6 +4,9 @@ N30 G90
 N40 G40
 N50 G49
 N60 G64 P0.01
+(GENERIC OUTPUT: no machine profile.)
+(Not checked against any machine.)
+(Review before running. Use at operator's discretion.)
 N70 G7
 N80 G18
 N90 G94

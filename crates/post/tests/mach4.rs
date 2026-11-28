@@ -51,7 +51,7 @@ fn dwell_seconds(text: &str, post: &PostDef) -> Vec<f64> {
 fn startup_tool_change_process_and_shutdown() {
     let p = program(vec![
         rapid([0.0, 0.0, 5.0]),
-        ClBlock::Event(Event::ToolChange { tool_id: 7 }),
+        ClBlock::Event(Event::ToolChange { tool_id: 7, head: None }),
         ClBlock::Event(Event::ProcessOn { process: ProcessKind::Spindle, params: ProcessParams::new().speed(Some(12000.0)).expect("speed") }),
         ClBlock::Event(Event::Coolant { mode: CoolantMode::Flood }),
         ClBlock::Event(Event::Coolant { mode: CoolantMode::Mist }),

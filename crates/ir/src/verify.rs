@@ -426,6 +426,7 @@ fn verify_event(event: &Event, bound_spindle: Option<&str>, open: &mut Vec<Proce
             }
         }
         Event::ToolChange { .. }
+        | Event::HeadChange { .. }
         | Event::Coolant { .. }
         | Event::Comment { .. }
         | Event::Custom { .. }

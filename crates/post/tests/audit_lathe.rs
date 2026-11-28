@@ -446,7 +446,7 @@ struct TurnSpec {
 }
 
 fn build_turn(spec: &TurnSpec) -> Built {
-    let mut blocks = vec![ClBlock::Event(Event::ToolChange { tool_id: spec.tool }), spindle_on()];
+    let mut blocks = vec![ClBlock::Event(Event::ToolChange { tool_id: spec.tool, head: None }), spindle_on()];
     let mut moves = Vec::new();
     let tool = spec.tool;
     let feed = spec.feed;
@@ -600,7 +600,8 @@ fn axial(x: f64, y: f64, z: f64, c: f64) -> Pose {
 }
 
 fn build_live(spec: &LiveSpec) -> Built {
-    let mut blocks = vec![ClBlock::Event(Event::ToolChange { tool_id: 1 }), ClBlock::Event(Event::CAxis { spindle: "main".into(), engage: true })];
+    let mut blocks =
+        vec![ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }), ClBlock::Event(Event::CAxis { spindle: "main".into(), engage: true })];
     let mut moves = Vec::new();
     let feed = spec.feed;
     match spec.kind {
@@ -757,14 +758,14 @@ struct SubSpec {
 
 fn build_sub(spec: &SubSpec) -> Built {
     let main_blocks = vec![
-        ClBlock::Event(Event::ToolChange { tool_id: 1 }),
+        ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }),
         spindle_on(),
         ClBlock::Motion(ClMotion::Rapid { to: xz(spec.main_r, 1.0), feed: None }),
         ClBlock::Motion(ClMotion::Linear { to: xz(spec.main_r, -6.0), feed: spec.feed, role: MoveRole::Cut, power: None }),
         spindle_off(),
     ];
     let sub_blocks = vec![
-        ClBlock::Event(Event::ToolChange { tool_id: 2 }),
+        ClBlock::Event(Event::ToolChange { tool_id: 2, head: None }),
         spindle_on(),
         ClBlock::Motion(ClMotion::Rapid { to: xz(spec.sub_r, 0.5), feed: None }),
         ClBlock::Motion(ClMotion::Linear { to: xz(spec.sub_r - 1.0, -4.0), feed: spec.feed, role: MoveRole::Cut, power: None }),
@@ -965,7 +966,7 @@ fn check_haas_accessories() -> Result<(), String> {
         ClBlock::Event(Event::SpindleMove { spindle: "sub".into(), z: -80.0, machine: true, feed: None }),
         ClBlock::Event(Event::BarFeed { part_length: Some(30.0), min_clamp: Some(12.0) }),
     ];
-    blocks.insert(0, ClBlock::Event(Event::ToolChange { tool_id: 1 }));
+    blocks.insert(0, ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }));
     blocks.insert(1, spindle_on());
     blocks.insert(2, ClBlock::Motion(ClMotion::Rapid { to: xz(18.0, 1.0), feed: None }));
     // Spindle is on for the tailstock cut. Stop it before the transfer, which stops both spindles itself.
@@ -1035,7 +1036,7 @@ fn diameter_arcs_keep_the_short_sweep() {
                         (xz(start_x, start_z), xz(end_x, end_z), Vec3::new(cx, 0.0, 0.0).expect("centre"), sweep)
                     };
                     let blocks = vec![
-                        ClBlock::Event(Event::ToolChange { tool_id: 1 }),
+                        ClBlock::Event(Event::ToolChange { tool_id: 1, head: None }),
                         spindle_on(),
                         ClBlock::Motion(ClMotion::Rapid { to: start, feed: None }),
                         ClBlock::Motion(ClMotion::Arc {

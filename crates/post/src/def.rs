@@ -60,6 +60,13 @@
 //! defaulted except `{retract_z}`, which is machine Z0 (the top of travel) when unset. Lines
 //! containing `[` are controller expressions that read-back and audit accept only when they
 //! match a probe template. See `crates/post/README.md`.
+//!
+//! `head_change` is optional. Without it a program with a head change is refused. With it, a
+//! head change writes process off, `retract` (must use `{retract_z}`), one `waypoint` block per
+//! user corridor point (must use `{x}` and `{y}`), then the user's park, activate and offset
+//! lines from the machine profile, between a `HEAD CHANGE` and an `END HEAD CHANGE` comment.
+//! Read-back and audit skip the lines between those comments. The next move is a rapid in X and
+//! Y, then a separate rapid in Z. `comments.style` must not be `none`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -76,6 +83,7 @@ const PROCESS_KEYS: &[&str] = &["program_name", "date-free!", "speed", "power"];
 const AUX_PROCESS_KEYS: &[&str] = &["program_name", "date-free!", "speed", "power", "pin"];
 const TOOL_KEYS: &[&str] = &["program_name", "date-free!", "tool"];
 const RETRACT_KEYS: &[&str] = &["retract_z", "date-free!"];
+const WAYPOINT_KEYS: &[&str] = &["x", "y", "date-free!"];
 const PROBE_KEYS: &[&str] = &["tool", "probe_x", "probe_y", "probe_start_z", "probe_travel", "probe_feed", "setter_z", "retract_z", "date-free!"];
 const LATHE_BARE: &[&str] = &["date-free!"];
 const LATHE_CSS: &[&str] = &["surface", "max_rpm", "date-free!"];
@@ -165,6 +173,9 @@ pub struct PostDef {
     /// controller-specific tool-length probe. Absent keeps the plain `tool_change` lines.
     #[serde(default)]
     pub(crate) tool_change_sequence: Option<ToolChangeSequence>,
+    /// Head change on a multi-head machine. Absent refuses a program that changes heads.
+    #[serde(default)]
+    pub(crate) head_change: Option<HeadChangeWords>,
     pub(crate) coolant: CoolantWords,
     pub(crate) comments: Comments,
     pub(crate) program_end: Vec<String>,
@@ -260,6 +271,29 @@ pub(crate) struct ToolChangeSequence {
     #[serde(default)]
     pub(crate) references: Vec<String>,
 }
+
+/// Head change on a multi-head machine.
+///
+/// The writer turns running processes and coolant off, writes `retract` with the outgoing
+/// head's machine Z (`{retract_z}`, machine Z0 when the user left it unset), one `waypoint` per
+/// corridor point the user entered for the incoming head, then the user's own lines. No
+/// machine value is in the post.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HeadChangeWords {
+    /// Machine-coordinate retract, such as `G53 G0 Z{retract_z}`.
+    pub(crate) retract: Vec<String>,
+    /// Machine-coordinate corridor move at the retract height, such as `G53 G0 X{x} Y{y}`.
+    pub(crate) waypoint: Vec<String>,
+    /// Citations for these codes. Never written to the program.
+    #[serde(default)]
+    pub(crate) references: Vec<String>,
+}
+
+/// Comment text that opens a head-change block. Read-back and audit skip the block.
+pub(crate) const HEAD_CHANGE_BEGIN: &str = "HEAD CHANGE ";
+/// Comment text that closes a head-change block.
+pub(crate) const HEAD_CHANGE_END: &str = "END HEAD CHANGE";
 
 /// Straight probe. `code` is `G38.2` or `G38.3`.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -884,6 +918,12 @@ impl PostDef {
         if !matches!(self.comments.style.as_str(), "paren" | "semicolon" | "none") {
             return Err(field("comments.style", "must be paren, semicolon or none"));
         }
+        if let Some(words) = &self.head_change {
+            check_head_change(words)?;
+            if self.comments.style == "none" {
+                return Err(field("head_change", "needs comments; the head-change block is marked with comments"));
+            }
+        }
         check_templates("program_end", &self.program_end, HEADER_KEYS)?;
         if self.program_end.is_empty() {
             return Err(field("program_end", "needs at least one line"));
@@ -1019,6 +1059,30 @@ impl PostDef {
         self.tool_change_sequence.is_some()
     }
 
+    /// True when this post can write a head change for a multi-head program.
+    pub fn has_head_change(&self) -> bool {
+        self.head_change.is_some()
+    }
+
+    /// `Some(true)` for the comment that opens a head-change block, `Some(false)` for the one
+    /// that closes it, else `None`. Always `None` on a post without `head_change`.
+    pub(crate) fn head_change_marker(&self, raw: &str) -> Option<bool> {
+        self.head_change.as_ref()?;
+        let body = self.without_line_number(raw);
+        let text = match self.comments.style.as_str() {
+            "paren" => body.strip_prefix('(')?.strip_suffix(')')?,
+            "semicolon" => body.strip_prefix(';')?.trim_start(),
+            _ => return None,
+        };
+        if text == HEAD_CHANGE_END {
+            Some(false)
+        } else if text.starts_with(HEAD_CHANGE_BEGIN) {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
     /// True when this post can write a CAMpanion tool-length probe cycle.
     pub fn can_probe_tool_length(&self) -> bool {
         self.tool_change_sequence.as_ref().is_some_and(|sequence| sequence.probe.is_some())
@@ -1086,6 +1150,25 @@ fn check_tool_change_sequence(sequence: &ToolChangeSequence) -> Result<()> {
         }
         check_templates("tool_change_sequence.probe", probe, PROBE_KEYS)?;
     }
+    Ok(())
+}
+
+fn check_head_change(words: &HeadChangeWords) -> Result<()> {
+    if words.retract.is_empty() {
+        return Err(field("head_change.retract", "needs at least one line"));
+    }
+    if !words.retract.iter().any(|line| line.contains("{retract_z}")) {
+        return Err(field("head_change.retract", "must use {retract_z}"));
+    }
+    check_templates("head_change.retract", &words.retract, RETRACT_KEYS)?;
+    if words.waypoint.is_empty() {
+        return Err(field("head_change.waypoint", "needs at least one line"));
+    }
+    let all = words.waypoint.join("\n");
+    if !all.contains("{x}") || !all.contains("{y}") {
+        return Err(field("head_change.waypoint", "must use {x} and {y}"));
+    }
+    check_templates("head_change.waypoint", &words.waypoint, WAYPOINT_KEYS)?;
     Ok(())
 }
 

@@ -2,6 +2,9 @@
 O00001
 N10 (barfeed.lathe)
 N20 G21 G18 G40 G80
+(GENERIC OUTPUT: no machine profile.)
+(Not checked against any machine.)
+(Review before running. Use at operator's discretion.)
 N30 G18
 N40 G98
 N50 (toolpath face)

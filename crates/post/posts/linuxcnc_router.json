@@ -53,6 +53,11 @@
     ]
   },
   "cutter_comp": { "left": ["G41"], "right": ["G42"], "off": ["G40"] },
+  "head_change": {
+    "retract": ["G53 G0 Z{retract_z}"],
+    "waypoint": ["G53 G0 X{x} Y{y}"],
+    "references": ["https://linuxcnc.org/docs/stable/html/gcode/g-code.html#gcode:g53"]
+  },
   "coolant": { "flood": ["M8"], "mist": ["M7"], "off": ["M9"] },
   "comments": { "style": "paren" },
   "program_end": ["M2"],

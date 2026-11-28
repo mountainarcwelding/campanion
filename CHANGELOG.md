@@ -2,6 +2,49 @@
 
 ## [Unreleased]
 
+## 0.32.0 — 2026-11-27
+
+**NOT hardware-tested.** Multi-head Layer 2: head-change G-code for plasma and laser peers, and a
+generic-output notice on jobs without a machine profile. The head-change output has been checked
+by read-back, the modal audit and tests only; it has not been run on a machine. Prove the first
+program with the torch and laser off and a hand on feed hold. CAMpanion is still primarily
+command-line driven; the GUI is in development.
+
+### Added
+
+- Head change on a job whose heads are all plasma or laser heads: process off, a `G53` retract
+  to the outgoing head's `retract_z` (machine Z0, the top of travel, when unset), the incoming
+  head's corridor points, the outgoing head's park lines, the incoming head's activate and
+  offset lines, then a rapid in X and Y and a separate rapid in Z. The block sits between
+  `(HEAD CHANGE a TO b)` and `(END HEAD CHANGE)` comments. Every line and number comes from the
+  new per-head `head_change` block in the machine profile; CAMpanion writes no offset values.
+  See `docs/head-change.md`.
+- Posts `linuxcnc`, `linuxcnc_router`, `plasma` and `grbl` have a `head_change` block. Other posts
+  refuse a multi-head job with a clear message, and so does `run` without `--post`.
+- Job setup rules J12 (every head of a multi-head job needs `head_change.offset` lines, the
+  reference head included) and J13 (heads that do not share X and Y need a swap corridor). Heads
+  that share X and Y (one carriage) need no corridor.
+- IR `campanion-ir/2`: a `head_change` event and an optional `head` on `tool_change`. `/1` files
+  still read, and a program without a head change is still written as `/1`, so single-head IR
+  and G-code are byte-identical. `docs/schema/campanion-ir-2.schema.json`; the `/1` schema stays.
+- GUI timeline marks each head change with the head names. `campanion-gui FILE --screenshot DIR
+  --screenshot-set l2` captures the Export and Simulate views of FILE. The envelope-sweep collision check
+  of a head change is deferred.
+- A job with no machine profile (and a lathe job with no `machine` block, and `campanion post`
+  of an IR file) is posted with a comment block right after the post header:
+  `GENERIC OUTPUT: no machine profile.` / `Not checked against any machine.` /
+  `Review before running. Use at operator's discretion.` The lines carry no sequence number. The
+  CLI prints `campanion: warning: GENERIC OUTPUT: ...` on stderr, and the GUI shows the warning on
+  Export and with preview and export messages.
+
+### Changed
+
+- Golden files for jobs without a machine profile gained exactly the three notice lines (31
+  goldens under `crates/cli/tests/golden`, 3 lines added and none removed in each). Nothing
+  else in them changed. Jobs with a machine profile are unchanged.
+- A job on plasma and laser heads is no longer refused as "not supported yet" when its setup is
+  complete. Multi-head jobs with any other head kind still are.
+
 ## 0.31.0 — 2026-11-27
 
 **NOT hardware-tested.** Multi-head Layer 1: machine heads as peers, typed tool cribs, and setup
