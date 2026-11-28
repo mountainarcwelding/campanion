@@ -1,7 +1,7 @@
 {
   "id": "linuxcnc",
   "name": "LinuxCNC",
-  "description": "Millimetre RS274 dialect for LinuxCNC. Absolute moves, cutter compensation cancelled, IJK arcs and helices. A axis with inverse-time feed (G93, cancelled by G94) when the angle changes.",
+  "description": "Millimetre RS274 dialect for LinuxCNC. Absolute moves, cutter compensation cancelled, IJK arcs and helices. A axis with inverse-time feed (G93, cancelled by G94) when the angle changes. Tool change: G53 G0 Z0 (or the machine profile retract_z), T M6, then G43 H; spindle and coolant off around the change. With a machine profile tool_change length of probe, a G38.2 tool-setter cycle stores the measured length with G10 L1 before G43 (LinuxCNC G38.2, G10 L1 and parameter documentation).",
   "units": "mm",
   "line_numbers": { "enabled": true, "start": 10, "step": 10, "prefix": "N" },
   "decimals": { "linear": 4, "feed": 4, "dwell": 3 },
@@ -29,6 +29,25 @@
     "other": { "on": ["M3 S{speed}"], "off": ["M5"] }
   },
   "tool_change": ["T{tool} M6"],
+  "tool_change_sequence": {
+    "retract": ["G53 G0 Z{retract_z}"],
+    "length": ["G43 H{tool}"],
+    "probe": [
+      "G49",
+      "G53 G0 X{probe_x} Y{probe_y}",
+      "G53 G0 Z{probe_start_z}",
+      "G38.2 Z[#5422-{probe_travel}] F{probe_feed}",
+      "G10 L1 P{tool} Z[#5063+#5023-#5422-[{setter_z}]]",
+      "G53 G0 Z{retract_z}"
+    ],
+    "references": [
+      "https://linuxcnc.org/docs/stable/html/gcode/g-code.html#gcode:g53",
+      "https://linuxcnc.org/docs/stable/html/gcode/g-code.html#gcode:g43",
+      "https://linuxcnc.org/docs/stable/html/gcode/g-code.html#gcode:g38",
+      "https://linuxcnc.org/docs/stable/html/gcode/g-code.html#gcode:g10-l1",
+      "https://linuxcnc.org/docs/stable/html/gcode/overview.html#sub:numbered-parameters"
+    ]
+  },
   "cutter_comp": { "left": ["G41"], "right": ["G42"], "off": ["G40"] },
   "coolant": { "flood": ["M8"], "mist": ["M7"], "off": ["M9"] },
   "comments": { "style": "paren" },

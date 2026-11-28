@@ -45,7 +45,7 @@ const MILLS: &[Mill] = &[
         rapid_z: true,
         numbered: true,
         decimal_point: false,
-        length: LengthKind::Cancelled,
+        length: LengthKind::Active,
     },
     Mill {
         id: "linuxcnc_router",
@@ -55,7 +55,7 @@ const MILLS: &[Mill] = &[
         rapid_z: true,
         numbered: true,
         decimal_point: false,
-        length: LengthKind::Cancelled,
+        length: LengthKind::Active,
     },
     Mill { id: "grbl", per_cut: false, laser: false, drop_z: false, rapid_z: true, numbered: false, decimal_point: false, length: LengthKind::Unset },
     Mill {
@@ -66,7 +66,7 @@ const MILLS: &[Mill] = &[
         rapid_z: true,
         numbered: false,
         decimal_point: false,
-        length: LengthKind::Cancelled,
+        length: LengthKind::Active,
     },
     Mill {
         id: "mach4",
@@ -76,7 +76,7 @@ const MILLS: &[Mill] = &[
         rapid_z: true,
         numbered: false,
         decimal_point: false,
-        length: LengthKind::Cancelled,
+        length: LengthKind::Active,
     },
     Mill { id: "fanuc", per_cut: false, laser: false, drop_z: false, rapid_z: true, numbered: true, decimal_point: true, length: LengthKind::Active },
     Mill { id: "haas", per_cut: false, laser: false, drop_z: false, rapid_z: true, numbered: true, decimal_point: true, length: LengthKind::Active },
@@ -428,6 +428,7 @@ fn check_states(program: &Program, report: &campanion_post::AuditReport, mill: &
     let mut posted = [0.0, 0.0, 0.0];
     let mut live = Live { tool: None, cutting: false, speed: 0.0, power: 0.0, coolant: CoolantState::Off };
     let mut seen_feed_word = false;
+    let mut after_change = false;
     for state in &report.motions {
         if matches!(state.mode, MotionMode::Linear | MotionMode::Cw | MotionMode::Ccw) && !seen_feed_word && !state.feed_on_block {
             return Err(format!("line {}: feed move before the first F", state.line));
@@ -445,7 +446,10 @@ fn check_states(program: &Program, report: &campanion_post::AuditReport, mill: &
     for path in program.toolpaths() {
         for block in path.blocks() {
             match block {
-                ClBlock::Event(Event::ToolChange { tool_id }) => live.tool = Some(*tool_id),
+                ClBlock::Event(Event::ToolChange { tool_id }) => {
+                    live.tool = Some(*tool_id);
+                    after_change = post.has_tool_change_sequence();
+                }
                 ClBlock::Event(Event::ProcessOn { params, .. }) => {
                     live.cutting = true;
                     if let Some(speed) = params.speed_value() {
@@ -472,6 +476,14 @@ fn check_states(program: &Program, report: &campanion_post::AuditReport, mill: &
                             if omitted_linear(prev, end, rapid, mill, decimals) {
                                 prev = end;
                                 continue;
+                            }
+                            if std::mem::take(&mut after_change) && rapid {
+                                // Safe tool change: rapid X Y at the retract height, then the move that lowers Z.
+                                let xy = report.motions.get(cursor).ok_or_else(|| format!("missing X Y rapid for {end:?}"))?;
+                                cursor += 1;
+                                if xy.mode != MotionMode::Rapid || ((xy.end[0] - end[0]).abs() > end_tol || (xy.end[1] - end[1]).abs() > end_tol) {
+                                    return Err(format!("line {}: expected the X Y rapid after the tool change", xy.line));
+                                }
                             }
                             let state = report.motions.get(cursor).ok_or_else(|| format!("missing posted block for {end:?}"))?;
                             cursor += 1;

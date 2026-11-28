@@ -42,8 +42,19 @@ pub(crate) fn load_spec(spec: &Path) -> Result<PostDef, CliError> {
 
 /// Write `program` and check that reading it back matches within `tolerance_mm` (the job chord tolerance).
 pub(crate) fn render(program: &Program, post: &PostDef, tolerance_mm: f64) -> Result<String, CliError> {
+    render_with(program, post, tolerance_mm, &campanion_post::ToolChangeSetup::default())
+}
+
+/// [`render`] with the machine's tool-change values (retract, length probe, spin-up dwell).
+pub(crate) fn render_with(
+    program: &Program,
+    post: &PostDef,
+    tolerance_mm: f64,
+    change: &campanion_post::ToolChangeSetup,
+) -> Result<String, CliError> {
     let options = campanion_post::PostOptions { arc_tolerance: tolerance_mm };
-    let text = campanion_post::post_program(program, post, &options).map_err(|err| CliError::run(format!("post `{}`: {err}", post.id())))?;
+    let text =
+        campanion_post::post_program_with(program, post, &options, change).map_err(|err| CliError::run(format!("post `{}`: {err}", post.id())))?;
     // Indexed 3+2 writes rotary words and work-offset codes that read-back does not parse.
     if post.has_five_axis() && program.five_axis().is_some() {
         print_channel_balance(program)?;

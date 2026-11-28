@@ -46,7 +46,8 @@ fn custom_tool_change_retract_posts_and_round_trips() {
     let moves = read_back(&text, &post).expect("read-back");
     compare(&program, &moves, 0.01, &post).expect("IR round-trip");
     let report = audit(&text, &post).expect("audit");
-    assert_eq!(report.motions.len(), 2);
+    // The built-in sequence adds its own retract, then rapids X Y before Z: three motions.
+    assert_eq!(report.motions.len(), 3);
     assert_eq!(report.tool, Some(1));
 }
 

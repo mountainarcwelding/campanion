@@ -63,6 +63,7 @@ pub fn compare(program: &Program, moves: &[ReadMove], tol: f64, post: &PostDef) 
         let mut prev_angle: Option<f64> = None;
         let mut prev_c = 0.0;
         let mut cart = InterpTrack::Off;
+        let mut after_change = false;
         for path_index in group {
             let Some(path) = program.toolpaths().get(path_index) else {
                 return Err(invalid("toolpath index is out of range"));
@@ -70,9 +71,15 @@ pub fn compare(program: &Program, moves: &[ReadMove], tol: f64, post: &PostDef) 
             for block in path.blocks() {
                 if let ClBlock::Event(event) = block {
                     note_interp(event, post, &mut cart, &mut prev_c, &mut prev_angle);
+                    if matches!(event, Event::ToolChange { .. }) && post.has_tool_change_sequence() {
+                        after_change = true;
+                    }
                     continue;
                 }
                 let ClBlock::Motion(motion) = block else { continue };
+                if std::mem::take(&mut after_change) && matches!(motion, ClMotion::Rapid { .. }) {
+                    take_change_xy(&motions, &mut cursor, tol, index)?;
+                }
                 let end_pose = pose_of(motion);
                 let end_angle = end_pose.rotary();
                 let part_end = tip(end_pose);
@@ -448,6 +455,23 @@ fn check_move_powers(moves: &[&ReadMove], ir_power: Option<f64>, post: &PostDef,
             return Err(invalid(format!("motion {index}: S word {got} does not match move power {power}")));
         }
     }
+    Ok(())
+}
+
+/// The `G0 X Y` a safe tool change writes before the rapid that lowers Z. Its X and Y (and
+/// rotary word) must equal the next rapid's, which is then checked as the programmed move.
+fn take_change_xy(moves: &[&ReadMove], cursor: &mut usize, tol: f64, index: usize) -> Result<()> {
+    let (Some(ReadMove::Rapid { end: xy, rotary: a0, .. }), Some(ReadMove::Rapid { end, rotary: a1, .. })) =
+        (moves.get(*cursor).copied(), moves.get(*cursor + 1).copied())
+    else {
+        return Err(invalid(format!("motion {index}: expected a rapid in X and Y, then a rapid in Z, after the tool change")));
+    };
+    let dx = xy[0] - end[0];
+    let dy = xy[1] - end[1];
+    if (dx * dx + dy * dy).sqrt() > tol || a0 != a1 {
+        return Err(invalid(format!("motion {index}: the X Y rapid after the tool change does not end over the next point")));
+    }
+    *cursor += 1;
     Ok(())
 }
 

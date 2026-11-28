@@ -1,7 +1,7 @@
 {
   "id": "linuxcnc_router",
   "name": "LinuxCNC router",
-  "description": "Millimetre RS274 dialect for a LinuxCNC gantry router. Absolute moves, cutter compensation cancelled, IJK arcs and helices, path blend G64 P0.01. No rotary axis: a gantry is XYZ, and a program with an A or B angle is rejected. A Probe event with a contact pose and a feed is G38.2 toward that pose (LinuxCNC straight probe; G38.2 alarms if the probe does not trip; https://linuxcnc.org/docs/stable/html/gcode/g-code.html#gcode:g38). A Probe with no contact pose or no feed is refused. Named Other processes vacuum and dust are immediate digital outputs M64 Pn and M65 Pn (https://linuxcnc.org/docs/stable/html/gcode/m-code.html#mcode:m62-m65). digital_out.vacuum_pin defaults to 0 and digital_out.dust_pin defaults to 1. Any other Other name is refused. Not proven on a machine.",
+  "description": "Millimetre RS274 dialect for a LinuxCNC gantry router. Absolute moves, cutter compensation cancelled, IJK arcs and helices, path blend G64 P0.01. No rotary axis: a gantry is XYZ, and a program with an A or B angle is rejected. A Probe event with a contact pose and a feed is G38.2 toward that pose (LinuxCNC straight probe; G38.2 alarms if the probe does not trip; https://linuxcnc.org/docs/stable/html/gcode/g-code.html#gcode:g38). A Probe with no contact pose or no feed is refused. Named Other processes vacuum and dust are immediate digital outputs M64 Pn and M65 Pn (https://linuxcnc.org/docs/stable/html/gcode/m-code.html#mcode:m62-m65). digital_out.vacuum_pin defaults to 0 and digital_out.dust_pin defaults to 1. Any other Other name is refused. Tool change: G53 G0 Z0 (or the machine profile retract_z), T M6, then G43 H; spindle and coolant off around the change. Optional G38.2 tool-setter cycle (machine profile tool_change length probe) stores the length with G10 L1 before G43. Not proven on a machine.",
   "units": "mm",
   "line_numbers": { "enabled": true, "start": 10, "step": 10, "prefix": "N" },
   "decimals": { "linear": 4, "feed": 4, "dwell": 3 },
@@ -33,6 +33,25 @@
   "digital_out": { "vacuum_pin": 0, "dust_pin": 1 },
   "probe": { "code": "G38.2" },
   "tool_change": ["T{tool} M6"],
+  "tool_change_sequence": {
+    "retract": ["G53 G0 Z{retract_z}"],
+    "length": ["G43 H{tool}"],
+    "probe": [
+      "G49",
+      "G53 G0 X{probe_x} Y{probe_y}",
+      "G53 G0 Z{probe_start_z}",
+      "G38.2 Z[#5422-{probe_travel}] F{probe_feed}",
+      "G10 L1 P{tool} Z[#5063+#5023-#5422-[{setter_z}]]",
+      "G53 G0 Z{retract_z}"
+    ],
+    "references": [
+      "https://linuxcnc.org/docs/stable/html/gcode/g-code.html#gcode:g53",
+      "https://linuxcnc.org/docs/stable/html/gcode/g-code.html#gcode:g43",
+      "https://linuxcnc.org/docs/stable/html/gcode/g-code.html#gcode:g38",
+      "https://linuxcnc.org/docs/stable/html/gcode/g-code.html#gcode:g10-l1",
+      "https://linuxcnc.org/docs/stable/html/gcode/overview.html#sub:numbered-parameters"
+    ]
+  },
   "cutter_comp": { "left": ["G41"], "right": ["G42"], "off": ["G40"] },
   "coolant": { "flood": ["M8"], "mist": ["M7"], "off": ["M9"] },
   "comments": { "style": "paren" },

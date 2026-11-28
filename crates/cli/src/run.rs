@@ -534,7 +534,7 @@ fn emit_program(
         return Ok(ExitCode::from(1));
     }
     let text = match post {
-        Some(post) => crate::post::render(doc.program(), post, job.tolerance().chord())?,
+        Some(post) => crate::post::render_with(doc.program(), post, job.tolerance().chord(), &crate::profiles::tool_change_setup(job)?)?,
         None => campanion_ir::write_ngc(doc.program())?,
     };
     write_output(&args.output, &text)?;

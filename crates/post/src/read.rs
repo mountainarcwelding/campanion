@@ -186,6 +186,12 @@ impl<'a> Parser<'a> {
         if stripped.trim() == "%" {
             return Ok(None);
         }
+        // A tool-length probe expression line from this post's template: not a part-frame move.
+        if self.post.is_probe_expression_line(self.post.without_line_number(&stripped)) {
+            // The probe block sets its own feed, so the modal feed is no longer the program's.
+            self.feed = None;
+            return Ok(None);
+        }
         let dwell_letter = self.post.dwell.word.chars().next().unwrap_or('P');
         let (mut words, dwell_decimal) = tokenize_with_decimal(&stripped, dwell_letter)?;
         if self.post.line_numbers.enabled {

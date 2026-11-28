@@ -2,6 +2,58 @@
 
 ## [Unreleased]
 
+## 0.30.0 — 2026-11-27
+
+**NOT hardware-tested.** This is a safety fix for mill and router tool changes. The new output has
+been checked by read-back, the modal audit and tests only; it has not been run on a machine.
+Dry-run the first program with the spindle off, Z well clear, and a hand on feed hold. CAMpanion
+is still primarily command-line driven; the GUI is in development.
+
+### Fixed
+
+- Tool changes on `linuxcnc`, `linuxcnc_router`, `mach3` and `mach4` could crash the new tool
+  into the part: they wrote `T M6` with no retract and no tool-length offset, then moved X, Y and
+  Z together to the next cut with no tool-length offset applied. Each change now:
+  - turns off cutter compensation, the spindle (or other running process) and coolant;
+  - retracts in machine coordinates with `G53 G0 Z0` (the top of Z on a machine homed at the
+    top), or the machine profile's `tool_change.retract_z`;
+  - writes `T{tool} M6`, then `G43 H{tool}`;
+  - turns the spindle and coolant back on at the same speed, with an optional user dwell;
+  - moves to the next cut in X and Y at the retract height, then lowers Z in a separate move.
+  A feed move straight after a change is refused.
+
+### Added
+
+- Machine profile head `tool_change` block: `length` (`controller` or `probe`), optional
+  `retract_z`, optional `spin_up_dwell`, and with `probe` a tool-setter `probe` block (`x`, `y`,
+  `setter_z`, `clearance`, `overtravel`, `feed`). Every probe value is required; none is
+  defaulted. See `docs/machine-profile.md`.
+- Job file `tools[].approx_length`: the operator's approximate tool length, used to start the
+  probe move. Required for every tool when the head uses `probe`.
+- LinuxCNC tool-setter cycle (`linuxcnc`, `linuxcnc_router`) with `length` `probe`: `G49`, move
+  to the setter with `G53`, `G38.2` probe, store the measured length with `G10 L1`, retract, then
+  `G43 H`. Mach3 and Mach4 use `controller` (the M6 macro or operator measures the tool).
+- Post definition `tool_change_sequence` block (`retract`, `length`, optional `probe`); read-back
+  and the modal audit accept the probe expression lines only when they match the post's template.
+
+### Changed
+
+- Golden G-code for the four posts above gains the retract and `G43` lines at each change and
+  the split first rapid; the LinuxCNC files are renumbered (`N` words) because of the added
+  lines. Haas, Fanuc and the other posts are unchanged.
+- A post without `tool_change_sequence` refuses a machine profile `tool_change` block instead of
+  ignoring it.
+
+### Known limits
+
+- Not hardware-tested.
+- `G53 G0 Z0` assumes Z homes at the top of travel. Set `retract_z` if yours does not.
+- No CAMpanion probe cycle on Mach3 or Mach4 yet; `probe` is refused there.
+- `haas` and `fanuc` keep their earlier tool change, which already writes `G43 H` but moves X, Y
+  and Z together on the first rapid. `linuxcnc_5ax` and `linuxcnc_5ax_tcp` are unchanged.
+- The spindle restart after a change reuses the speed that was running before it; the next
+  operation's speed follows when it differs.
+
 ## 0.29.0 — 2026-11-20
 
 **NOT printer-tested.** Image orientation is unverified until an asymmetric test part is printed.

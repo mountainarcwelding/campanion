@@ -70,13 +70,15 @@ Its header declares `G21 G90 G91.1 G94 G17 G40 G49 G80` on separate blocks: mill
 absolute endpoints, incremental IJK centres, feed per minute, XY plane, and cancelled cutter
 compensation, tool-length offsets and canned cycles. It writes full circles and helices in
 XY/ZX/YZ, standard `T… M6`, `M3`/`M5`, `M7`/`M8`/`M9`, and ends with `M30`.
-There are no line numbers, machine parking coordinates, rotary/five-axis or lathe support,
-probing macros, automatic tool measurement or accessory mappings.
+There are no line numbers, rotary/five-axis or lathe support, CAMpanion probing cycles or
+accessory mappings.
 
-The operator must establish the work offset and correct tool-tip Z for each tool with
-length compensation cancelled (`G49`). `T… M6` uses the machine's configured tool-change
-behavior; this post does not emit `G43 H…` or choose a tool-measurement macro. Review that
-setup before use. Software read-back and audit do not establish controller or machine acceptance.
+Each tool change is the safe sequence in [Tool-change sequence](#tool-change-sequence-tool_change_sequence):
+`G53 G0 Z0` (or the machine profile's `retract_z`), `T… M6`, then `G43 H…`. `T… M6` uses the
+machine's configured tool-change behavior, and the tool length must be in Mach4's tool table
+(measured by the M6 macro or by the operator) before `G43 H…` applies it. The machine profile
+`tool_change.length` must be `controller` on this post; `probe` is refused. Review that setup
+before use. Software read-back and audit do not establish controller or machine acceptance.
 
 Mach4 distinguishes literal dwell spelling (manual p. 17): `G4 P2` means 0.002 seconds,
 while `G4 P2.0` means 2 seconds. Its dwell must be the only G code in the block.
@@ -107,6 +109,38 @@ single-G-code rule. Precise dwell timing remains unverified: a single programmed
 on the cycle-time display, similar to ten programmed two-second dwells. The cause is
 unresolved; dwell values are not rescaled to compensate. These observations establish
 neither physical motion/I/O acceptance nor production tool-change macro behavior.
+
+## Tool-change sequence (`tool_change_sequence`)
+
+An optional block that makes a mill tool change safe. `linuxcnc`, `linuxcnc_router`, `mach3` and
+`mach4` set it; other posts keep their plain `tool_change` lines.
+
+```json
+"tool_change_sequence": {
+  "retract": ["G53 G0 Z{retract_z}"],
+  "length": ["G43 H{tool}"],
+  "probe": ["G49", "G53 G0 X{probe_x} Y{probe_y}", "G53 G0 Z{probe_start_z}",
+            "G38.2 Z[#5422-{probe_travel}] F{probe_feed}",
+            "G10 L1 P{tool} Z[#5063+#5023-#5422-[{setter_z}]]", "G53 G0 Z{retract_z}"],
+  "references": ["..."]
+}
+```
+
+At each tool change the writer ends cutter compensation, writes the off lines of every running
+process and coolant, writes `retract` (`retract` must use `{retract_z}`), the post's
+`tool_change` lines, `probe` when the machine profile asks for a probe, then `length`. Running
+processes and coolant are turned back on with the same speed and power, followed by the
+profile's `spin_up_dwell` when set. The first motion after the change must be a rapid; it is
+written as X and Y (and A) at the retract height, then the full rapid with Z. A feed straight
+after a change is an error. `{retract_z}` is the machine profile's `tool_change.retract_z`, or
+0 when unset (machine Z0 at the top of travel). The probe placeholders come only from the
+machine profile and the job tool's `approx_length`; a missing value is an error.
+
+A probe line that contains `[` is a controller expression. `read_back` and `audit` accept only
+lines that match a probe template of the post, with numbers in the placeholder positions, and
+treat them as non-motion lines; `audit` refuses one while cutter compensation is on or in
+inverse-time feed. A post without `tool_change_sequence` refuses a machine profile
+`tool_change` block.
 
 ## Modal audit
 

@@ -51,6 +51,15 @@
 //! `forward`, `reverse` and `stop` must not be empty. Live-tool `{rpm}` is a whole number.
 //! `c_feed` is `per_minute` or `inverse_time`. Cylinder `on` lines may use `{radius}` and
 //! `{diameter}`. `references` cites the codes and is never written to the program.
+//!
+//! `tool_change_sequence` is optional. `retract` (must use `{retract_z}`) is written before the
+//! `tool_change` lines and `length` after them. `probe`, when present, is written between them
+//! only when the machine profile asks for a CAMpanion probe cycle; it may use `{tool}`,
+//! `{probe_x}`, `{probe_y}`, `{probe_start_z}`, `{probe_travel}`, `{probe_feed}`, `{setter_z}`
+//! and `{retract_z}`. Every value comes from the user's machine profile and job tools; none is
+//! defaulted except `{retract_z}`, which is machine Z0 (the top of travel) when unset. Lines
+//! containing `[` are controller expressions that read-back and audit accept only when they
+//! match a probe template. See `crates/post/README.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -66,6 +75,8 @@ const HEADER_KEYS: &[&str] = &["program_name", "program_number", "date-free!"];
 const PROCESS_KEYS: &[&str] = &["program_name", "date-free!", "speed", "power"];
 const AUX_PROCESS_KEYS: &[&str] = &["program_name", "date-free!", "speed", "power", "pin"];
 const TOOL_KEYS: &[&str] = &["program_name", "date-free!", "tool"];
+const RETRACT_KEYS: &[&str] = &["retract_z", "date-free!"];
+const PROBE_KEYS: &[&str] = &["tool", "probe_x", "probe_y", "probe_start_z", "probe_travel", "probe_feed", "setter_z", "retract_z", "date-free!"];
 const LATHE_BARE: &[&str] = &["date-free!"];
 const LATHE_CSS: &[&str] = &["surface", "max_rpm", "date-free!"];
 const LATHE_RPM: &[&str] = &["rpm", "date-free!"];
@@ -150,6 +161,10 @@ pub struct PostDef {
     #[serde(default)]
     pub(crate) cutter_comp: Option<CutterCompWords>,
     pub(crate) tool_change: Vec<String>,
+    /// Safe mill tool change: machine-coordinate retract, length offset, and an optional
+    /// controller-specific tool-length probe. Absent keeps the plain `tool_change` lines.
+    #[serde(default)]
+    pub(crate) tool_change_sequence: Option<ToolChangeSequence>,
     pub(crate) coolant: CoolantWords,
     pub(crate) comments: Comments,
     pub(crate) program_end: Vec<String>,
@@ -220,6 +235,30 @@ impl Dwell {
 pub(crate) struct ProcessWords {
     pub(crate) on: Vec<String>,
     pub(crate) off: Vec<String>,
+}
+
+/// Safe mill tool change.
+///
+/// The writer turns running processes and coolant off, writes `retract` (`{retract_z}` is the
+/// machine Z the user entered, or `0` for machine home), the post's `tool_change` lines, `probe`
+/// when the machine measures length with a CAMpanion probe cycle, then `length`. Coolant that
+/// was on is turned back on. The first move after the change is a rapid in X and Y, then a
+/// separate rapid that lowers Z.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ToolChangeSequence {
+    /// Machine-coordinate retract before the change, such as `G53 G0 Z{retract_z}`.
+    pub(crate) retract: Vec<String>,
+    /// Tool-length offset after the change, such as `G43 H{tool}`.
+    pub(crate) length: Vec<String>,
+    /// Tool-length probe cycle. Absent: this post cannot write one, and a machine that asks for
+    /// it is refused. Lines with `[` are expressions that read-back and audit accept only as
+    /// written by this template.
+    #[serde(default)]
+    pub(crate) probe: Option<Vec<String>>,
+    /// Citations for these codes. Never written to the program.
+    #[serde(default)]
+    pub(crate) references: Vec<String>,
 }
 
 /// Straight probe. `code` is `G38.2` or `G38.3`.
@@ -838,6 +877,9 @@ impl PostDef {
             }
         }
         check_templates("tool_change", &self.tool_change, TOOL_KEYS)?;
+        if let Some(sequence) = &self.tool_change_sequence {
+            check_tool_change_sequence(sequence)?;
+        }
         check_coolant(&self.coolant)?;
         if !matches!(self.comments.style.as_str(), "paren" | "semicolon" | "none") {
             return Err(field("comments.style", "must be paren, semicolon or none"));
@@ -972,6 +1014,43 @@ impl PostDef {
         }
     }
 
+    /// True when this post writes the safe tool-change sequence.
+    pub fn has_tool_change_sequence(&self) -> bool {
+        self.tool_change_sequence.is_some()
+    }
+
+    /// True when this post can write a CAMpanion tool-length probe cycle.
+    pub fn can_probe_tool_length(&self) -> bool {
+        self.tool_change_sequence.as_ref().is_some_and(|sequence| sequence.probe.is_some())
+    }
+
+    /// True when `body` (no line number, no comments, trimmed) is an expression line of this
+    /// post's tool-length probe template, such as LinuxCNC `G38.2 Z[#5422-…] F…`. Those lines are
+    /// controller expressions that read-back and audit do not evaluate. Only lines with `[` are
+    /// matched, so plain lines in the template are still parsed normally.
+    pub(crate) fn is_probe_expression_line(&self, body: &str) -> bool {
+        let Some(lines) = self.tool_change_sequence.as_ref().and_then(|sequence| sequence.probe.as_ref()) else {
+            return false;
+        };
+        body.contains('[') && lines.iter().filter(|line| line.contains('[')).any(|line| matches_template(line.trim(), body))
+    }
+
+    /// `text` with a leading line number (`N123 `) removed when the post numbers lines.
+    pub(crate) fn without_line_number<'t>(&self, text: &'t str) -> &'t str {
+        let text = text.trim();
+        if !self.line_numbers.enabled {
+            return text;
+        }
+        let Some(rest) = text.strip_prefix(self.line_numbers.prefix.as_str()) else {
+            return text;
+        };
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return text;
+        }
+        rest[digits..].trim_start()
+    }
+
     /// True when `value` is a pin for an auxiliary this post lists.
     pub(crate) fn digital_pin(&self, value: f64) -> bool {
         if self.digital_out.is_none() {
@@ -987,6 +1066,78 @@ impl PostDef {
         let pin = rounded as u32;
         digital_pins(self).contains(&pin)
     }
+}
+
+fn check_tool_change_sequence(sequence: &ToolChangeSequence) -> Result<()> {
+    if sequence.retract.is_empty() {
+        return Err(field("tool_change_sequence.retract", "needs at least one line"));
+    }
+    if !sequence.retract.iter().any(|line| line.contains("{retract_z}")) {
+        return Err(field("tool_change_sequence.retract", "must use {retract_z}"));
+    }
+    check_templates("tool_change_sequence.retract", &sequence.retract, RETRACT_KEYS)?;
+    if sequence.length.is_empty() {
+        return Err(field("tool_change_sequence.length", "needs at least one line"));
+    }
+    check_templates("tool_change_sequence.length", &sequence.length, TOOL_KEYS)?;
+    if let Some(probe) = &sequence.probe {
+        if probe.is_empty() {
+            return Err(field("tool_change_sequence.probe", "needs at least one line"));
+        }
+        check_templates("tool_change_sequence.probe", probe, PROBE_KEYS)?;
+    }
+    Ok(())
+}
+
+/// True when `text` is `template` with each `{key}` replaced by one number (`{date-free!}` by nothing).
+pub(crate) fn matches_template(template: &str, text: &str) -> bool {
+    let mut rest_t = template;
+    let mut rest = text;
+    loop {
+        let Some(start) = rest_t.find('{') else {
+            return rest == rest_t;
+        };
+        let (literal, after) = rest_t.split_at(start);
+        let Some(stripped) = rest.strip_prefix(literal) else {
+            return false;
+        };
+        rest = stripped;
+        let Some(end) = after.find('}') else {
+            return false;
+        };
+        let key = &after[1..end];
+        rest_t = &after[end + 1..];
+        if key == "date-free!" {
+            continue;
+        }
+        let len = number_prefix_len(rest);
+        if len == 0 {
+            return false;
+        }
+        rest = &rest[len..];
+    }
+}
+
+/// Length of a leading `-?digits[.digits]` or `-?.digits` token.
+fn number_prefix_len(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    if bytes.first() == Some(&b'-') {
+        i = 1;
+    }
+    let mut digits = 0;
+    while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+        i += 1;
+        digits += 1;
+    }
+    if bytes.get(i) == Some(&b'.') {
+        i += 1;
+        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+            digits += 1;
+        }
+    }
+    if digits == 0 { 0 } else { i }
 }
 
 fn check_lathe(post: &PostDef) -> Result<()> {

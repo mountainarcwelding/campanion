@@ -36,6 +36,7 @@ mod geom;
 mod interp;
 mod read;
 mod rotary;
+mod toolchange;
 mod units;
 mod write;
 
@@ -47,7 +48,8 @@ pub use audit_lathe::{ChannelAudit, HousingMove, InterpFrame, LatheAudit, LatheF
 pub use balance::{ChannelSegment, channel_balance};
 pub use compare::compare;
 pub use read::{IndexedMove, ReadMove, read_back, read_back_indexed};
-pub use write::{PostOptions, post_program};
+pub use toolchange::{ProbeSetup, ToolChangeSetup, ToolLength};
+pub use write::{PostOptions, post_program, post_program_with};
 
 pub use def::{ChannelsOutput, PostDef, load_post};
 pub use error::{PostError, Result};

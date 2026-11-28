@@ -32,6 +32,7 @@ use crate::fmt::{format_dim, format_fixed, xy_text_eq};
 use crate::geom::{self, Xyz};
 use crate::interp::{self, PolarCurve, PolarFrame, PolarTarget};
 use crate::rotary::{self, angles_equal};
+use crate::toolchange::{ToolChangeSetup, ToolLength};
 
 /// Controls how a [`PostDef`] writes arcs.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,6 +46,17 @@ pub struct PostOptions {
 /// Only cutter-location toolpaths are written. A channel program returns
 /// [`crate::PostError::NotSupported`]. The string ends with a newline.
 pub fn post_program(program: &Program, post: &PostDef, options: &PostOptions) -> Result<String> {
+    post_program_with(program, post, options, &ToolChangeSetup::default())
+}
+
+/// Write `program` with `post` and the machine's tool-change values.
+///
+/// On a post with `tool_change_sequence`, each tool change retracts in machine coordinates to
+/// `change.retract_z` (machine Z0 when unset), changes the tool, probes its length when
+/// `change.length` is a probe, applies the length offset, and splits the next rapid into X Y,
+/// then Z. A post without that block refuses a non-default `change` at the first tool change.
+pub fn post_program_with(program: &Program, post: &PostDef, options: &PostOptions, change: &ToolChangeSetup) -> Result<String> {
+    change.check()?;
     if !options.arc_tolerance.is_finite() || options.arc_tolerance < 0.0 {
         return Err(invalid("arc_tolerance must be finite and >= 0"));
     }
@@ -58,6 +70,7 @@ pub fn post_program(program: &Program, post: &PostDef, options: &PostOptions) ->
     check_tilted_plane(program, post)?;
     let sections = crate::balance::channel_sections(program, post)?;
     let mut writer = Writer::new(post, options, program.rotary().copied(), program.turning(), program.five_axis());
+    writer.change = change;
     writer.per_move_power = program_has_move_power(program);
     let name = sanitize(program.name().unwrap_or(""));
     let number = post.program_number.clone().unwrap_or_default();
@@ -277,7 +290,17 @@ struct Writer<'a> {
     pending_cutter_comp: Option<CompensationMode>,
     /// True after `cutter_comp.left` or `right` has been written on this path.
     cutter_comp_on: bool,
+    /// Machine values for `tool_change_sequence`.
+    change: &'a ToolChangeSetup,
+    /// Flood or mist that is on, so a tool change can turn it off and back on.
+    coolant_on: Option<CoolantMode>,
+    /// The next motion is the first after a safe tool change: rapid X Y at the retract height, then Z.
+    after_change: bool,
+    /// Write the user's spin-up dwell after the next spindle start.
+    spin_up_pending: bool,
 }
+
+static DEFAULT_CHANGE: std::sync::LazyLock<ToolChangeSetup> = std::sync::LazyLock::new(ToolChangeSetup::default);
 
 impl<'a> Writer<'a> {
     fn new(
@@ -344,6 +367,10 @@ impl<'a> Writer<'a> {
             pending_bar_feed: None,
             pending_cutter_comp: None,
             cutter_comp_on: false,
+            change: &DEFAULT_CHANGE,
+            coolant_on: None,
+            after_change: false,
+            spin_up_pending: false,
         }
     }
 
@@ -986,6 +1013,13 @@ impl<'a> Writer<'a> {
             self.split_next = false;
             let posted = self.posted_end(motion_pose(motion))?;
             return self.rapid_xy_then_z(posted);
+        }
+        if self.after_change {
+            self.after_change = false;
+            let ClMotion::Rapid { to, feed } = motion else {
+                return Err(invalid("the first move after a tool change must be a rapid, so the tool can travel at the retract height"));
+            };
+            return self.rapid_after_change(*to, *feed);
         }
         if !matches!(self.cart, CartMode::Off) && matches!(motion, ClMotion::Thread { .. }) {
             return Err(invalid("thread move during interpolation"));
@@ -2087,7 +2121,14 @@ impl<'a> Writer<'a> {
                         eprintln!("warning: process power was not set; writing S{power} (beam off)");
                     }
                 }
-                self.emit_process("process.on", key, &lines, &speed, &power)
+                self.emit_process("process.on", key, &lines, &speed, &power)?;
+                if self.spin_up_pending && matches!(process, ProcessKind::Spindle) {
+                    self.spin_up_pending = false;
+                    if let Some(seconds) = self.change.spin_up_dwell {
+                        self.dwell(seconds)?;
+                    }
+                }
+                Ok(())
             }
             Event::ProcessOff { process } => {
                 let key = process_key(process);
@@ -2113,6 +2154,15 @@ impl<'a> Writer<'a> {
             }
             Event::ToolChange { tool_id } => {
                 self.tool_id = Some(*tool_id);
+                if self.post.tool_change_sequence.is_some() {
+                    return self.safe_tool_change(*tool_id);
+                }
+                if !self.change.is_default() {
+                    return Err(unsupported(format!(
+                        "post `{}` has no safe tool-change sequence, so the machine's tool_change settings cannot be written",
+                        self.post.id()
+                    )));
+                }
                 let lines = self.post.tool_change.clone();
                 let tool = tool_id.to_string();
                 self.templates("tool_change", &lines, &[("tool", tool.as_str()), ("program_name", ""), ("date-free!", "")])
@@ -3191,6 +3241,117 @@ impl<'a> Writer<'a> {
         turning.spindle(binding.spindle()).is_some_and(|spindle| spindle.reversed())
     }
 
+    /// Process and coolant off, machine retract, change, optional probe, length offset, coolant
+    /// back on. A process that was still running starts again with its speed after the offset,
+    /// followed by the spin-up dwell when the user set one. Otherwise the dwell follows the next
+    /// spindle start. The next motion is split by [`Self::rapid_after_change`].
+    fn safe_tool_change(&mut self, tool_id: u32) -> Result<()> {
+        let sequence = self.post.tool_change_sequence.clone().ok_or_else(|| invalid("tool change sequence is missing"))?;
+        if self.cutter_comp_on {
+            self.end_cutter_comp()?;
+        }
+        let restart: Vec<Active> = self.on.clone();
+        let coolant = self.coolant_on;
+        if !restart.is_empty() {
+            self.stop_processes()?;
+        }
+        if coolant.is_some() {
+            self.coolant(CoolantMode::Off)?;
+        }
+        let tool = tool_id.to_string();
+        let retract = self.format_length(self.change.retract_or_home(), self.post.decimals.linear)?;
+        self.templates("tool_change_sequence.retract", &sequence.retract, &[("retract_z", retract.as_str()), ("date-free!", "")])?;
+        let tool_vars = [("tool", tool.as_str()), ("program_name", ""), ("date-free!", "")];
+        let lines = self.post.tool_change.clone();
+        self.templates("tool_change", &lines, &tool_vars)?;
+        if let ToolLength::Probe(probe) = &self.change.length {
+            let Some(probe_lines) = sequence.probe.clone() else {
+                return Err(unsupported(format!(
+                    "post `{}` cannot write a CAMpanion tool-length probe; set the machine's tool_change length to `controller` so the controller's M6 handling measures the tool",
+                    self.post.id()
+                )));
+            };
+            let approx = self.change.approx_lengths.get(&tool_id).copied().ok_or_else(|| {
+                invalid(format!(
+                    "tool {tool_id} has no approx_length; probe length mode needs the operator's approximate tool length to start the probe safely"
+                ))
+            })?;
+            let retract_z = self.change.retract_or_home();
+            let start_z = probe.setter_z + approx + probe.clearance;
+            if !start_z.is_finite() || start_z > retract_z {
+                return Err(invalid(format!(
+                    "tool {tool_id}: probe start Z {start_z:.4} (setter_z + approx_length + clearance) is above the tool-change retract Z {retract_z:.4}; check the machine's probe values and the tool's approx_length"
+                )));
+            }
+            let decimals = self.post.decimals.linear;
+            let x = self.format_length(probe.x, decimals)?;
+            let y = self.format_length(probe.y, decimals)?;
+            let start = self.format_length(start_z, decimals)?;
+            let travel = self.format_length(probe.clearance + probe.overtravel, decimals)?;
+            let setter = self.format_length(probe.setter_z, decimals)?;
+            let feed = format_fixed(probe.feed / self.post.length_scale(), self.post.decimals.feed, self.post.trailing_zeros)?;
+            let vars = [
+                ("tool", tool.as_str()),
+                ("probe_x", x.as_str()),
+                ("probe_y", y.as_str()),
+                ("probe_start_z", start.as_str()),
+                ("probe_travel", travel.as_str()),
+                ("probe_feed", feed.as_str()),
+                ("setter_z", setter.as_str()),
+                ("retract_z", retract.as_str()),
+                ("date-free!", ""),
+            ];
+            self.templates("tool_change_sequence.probe", &probe_lines, &vars)?;
+            // A probe move leaves the control in its probe motion mode and the feed word changed.
+            self.feed = None;
+        }
+        self.templates("tool_change_sequence.length", &sequence.length, &tool_vars)?;
+        self.linear = None;
+        self.pos = None;
+        self.force_axes = true;
+        if let Some(mode) = coolant {
+            self.coolant(mode)?;
+        }
+        self.spin_up_pending = self.change.spin_up_dwell.is_some();
+        for active in restart {
+            let Some(words) = self.words_for_key(&active.key) else {
+                return Err(invalid(format!("process.{} has no template", active.key)));
+            };
+            let on = words.on.clone();
+            self.on.push(active.clone());
+            self.emit_process("process.on", &active.key, &on, &active.speed, &active.power)?;
+            if self.spin_up_pending && active.key == "spindle" {
+                self.spin_up_pending = false;
+                if let Some(seconds) = self.change.spin_up_dwell {
+                    self.dwell(seconds)?;
+                }
+            }
+        }
+        self.after_change = true;
+        Ok(())
+    }
+
+    /// First move after a safe tool change: `G0 X Y` (and the rotary word) at the retract height,
+    /// then the full rapid that lowers Z.
+    fn rapid_after_change(&mut self, to: Pose, feed: Option<f64>) -> Result<()> {
+        let posted = self.posted_end(to)?;
+        let letters: Vec<char> = self.post.axis_letters.chars().collect();
+        let (Some(&lx), Some(&ly)) = (letters.first(), letters.get(1)) else {
+            return Err(invalid("axis letters are missing"));
+        };
+        let rounded = self.round_xyz(posted.xyz)?;
+        let x = self.format_length(rounded[0], self.post.decimals.linear)?;
+        let y = self.format_length(rounded[1], self.post.decimals.linear)?;
+        let mut words = vec!["G0".to_string(), format!("{lx}{x}"), format!("{ly}{y}")];
+        self.push_rotary(&mut words, posted.angle)?;
+        self.emit_words(&words)?;
+        self.linear = Some("G0");
+        self.angle = posted.angle;
+        self.pos = None;
+        self.force_axes = true;
+        self.linear_move("G0", posted, feed)
+    }
+
     fn stop_processes(&mut self) -> Result<()> {
         // A per-cut rapid already stopped these. The program end must not start them again.
         self.suspended.clear();
@@ -3232,6 +3393,11 @@ impl<'a> Writer<'a> {
     }
 
     fn coolant(&mut self, mode: CoolantMode) -> Result<()> {
+        match mode {
+            CoolantMode::Flood | CoolantMode::Mist => self.coolant_on = Some(mode),
+            CoolantMode::Off => self.coolant_on = None,
+            CoolantMode::Air | CoolantMode::ThroughTool | CoolantMode::Assist => {}
+        }
         let lines = match mode {
             CoolantMode::Flood => self.post.coolant.flood.clone(),
             CoolantMode::Mist => self.post.coolant.mist.clone(),

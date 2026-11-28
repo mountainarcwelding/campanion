@@ -105,6 +105,12 @@ fn motions(ngc: &str) -> Result<Vec<Motion>, String> {
             continue;
         }
         let words = words(&code).map_err(|err| format!("line {}: {err}", index + 1))?;
+        // `G53 G0 Z..` before a tool change is a machine-coordinate retract above the part. The
+        // part Z stays unknown (above any clearance) until the next Z word.
+        if words.iter().any(|(letter, value)| *letter == 'G' && (value - 53.0).abs() < 1e-6) {
+            z = f64::INFINITY;
+            continue;
+        }
         let mut group = modal;
         for (letter, value) in &words {
             if *letter == 'G' && *value >= 0.0 && *value <= 3.0 && (value - value.round()).abs() < 1e-6 {

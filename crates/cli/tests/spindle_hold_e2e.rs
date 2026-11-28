@@ -147,6 +147,12 @@ fn read_program(nc: &str, lift_after_off: bool) -> Result<Program, String> {
             continue;
         }
         let words: Vec<&str> = code.split_whitespace().collect();
+        // A G53 retract before a tool change is a machine-coordinate move above the part. The
+        // part Z is then unknown but higher than any clearance, until the next Z word.
+        if words.contains(&"G53") {
+            z = Some(f64::INFINITY);
+            continue;
+        }
         if let Some(code) = words.iter().find_map(|word| word_number(word, 'G'))
             && code.fract() == 0.0
         {
@@ -169,7 +175,7 @@ fn read_program(nc: &str, lift_after_off: bool) -> Result<Program, String> {
                 (Some(x0), Some(y0), Some(x1), Some(y1)) => (x0 - x1).abs() > 1e-4 || (y0 - y1).abs() > 1e-4,
                 _ => false,
             };
-            if mode == 0 && xy && (z_now - 5.0).abs() > 1e-3 {
+            if mode == 0 && xy && z_now.is_finite() && (z_now - 5.0).abs() > 1e-3 {
                 return Err(format!("line {line_no}: XY rapid at Z{z_now:.4}, expected clearance 5\n{raw}"));
             }
             if waiting_lift && mode == 0 && z_now > off_at + 1e-4 {
@@ -355,6 +361,9 @@ fn assert_process_off_before_travel(nc: &str, post: &str) -> Result<(), String> 
             continue;
         }
         let words: Vec<&str> = code.split_whitespace().filter(|word| !is_sequence_word(word)).collect();
+        if words.contains(&"G53") {
+            continue;
+        }
         if let Some(code) = words.iter().find_map(|word| word_number(word, 'M'))
             && code.fract() == 0.0
         {
