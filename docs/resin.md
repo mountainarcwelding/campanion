@@ -35,6 +35,9 @@ campanion resin MODEL.stl -o OUT.pm7m [--params-from SAMPLE.pm7m]
     [--bottom-exposure S] [--bottom-lift-height MM] [--bottom-lift-speed V]
     [--exposure S] [--lift-height MM] [--lift-speed V]
     [--resin-name NAME] [--keep-xy]
+    [--hollow --hollow-wall MM --drains FILE [--drain-diameter MM]
+    [--hollow-fill-undrained] [--allow-cups]]
+    [--antialias --aa-min-grey N]
     [--supports ...support flags or --support-params FILE.json...]
     [--supports-out FILE.stl] [--preview FILE.png] [--points FILE] [--points-only]
     [--detect-cell MM] [--island-ignore-area MM2]
@@ -50,8 +53,10 @@ campanion resin-info FILE.pm7m
 - The model is moved so its lowest point is on the plate and its XY bounds are centred on the plate
   (`--keep-xy` leaves XY alone, read as millimetres from the plate centre). A model that does not fit
   the 297.5 x 164 x 300 mm volume is refused, never clipped.
-- Layer `i` is sampled at `(i + 0.5) * layer height`. Fill is non-zero winding, so a body overlapping
-  its own support shells merges. A pixel is fully on (15) or off (0).
+- Layer `i` is sampled at `(i + 0.5) * layer height`. The layer count is chosen so that sample is not
+  above the mesh: `floor(height / layer height - 0.5) + 1`, and at least one layer when the model
+  has height. Fill is non-zero winding, so a body overlapping its own support shells merges. A pixel
+  is fully on (15) or off (0) unless `--antialias` is set.
 - `resin-info` decodes every layer image and checks the layer counts and markers.
 - The finished file is read back before it is written.
 - `campanion supports` (and `campanion resin --supports`) adds a chamfered raft and vertical
@@ -85,7 +90,8 @@ campanion resin-info FILE.pm7m
   area jumps, overhangs, cups/suction, thin features) and the check
   `sum(tip capacity) >= safety factor × (peel + suction + weight)`. Every constant comes from
   `--calibration FILE.json`. There are no shipped defaults. A missing field is an error. Uniform
-  and manual modes work without a calibration profile. Fitting measurements to constants is not
+  and manual modes work without a calibration profile. `--optimize` still estimates weight from the
+  solid mesh, so a hollow part is estimated heavier. Fitting measurements to constants is not
   implemented; enter fitted constants in the file. Placeholder calibration models are in
   [`examples/cal/`](../examples/cal/README.md). None has been printed or measured. The sizes there
   are CAD nominals, checked on the STEP and STL. A physical print is still required before any of
@@ -130,7 +136,69 @@ value it uses.
 `campanion resin` reports regions of a layer that touch no lit pixel on the layer below (the first
 layer is skipped). These would print in mid-air. The GUI Slice tab colours and outlines them on the
 layer image and can step to the previous or next layer with one. The check is pixel overlap only;
-it does not judge whether a thin overlap is strong enough.
+it does not judge whether a thin overlap is strong enough. With hollowing, the check uses the
+final images, after the void and the drains.
+
+### Hollowing and drain holes
+
+Off unless `--hollow` is set. `--hollow` requires `--hollow-wall MM` and `--drains FILE`. There is
+no default wall, diameter, or hole. A missing value refuses the job and writes nothing. Hollow with
+`campanion resin --supports --hollow ...`, so only the part is carved. A pre-supported STL is one
+mesh: the raft and pillars are hollowed with it, and a sealed void in them refuses the file.
+
+The wall must be finite and at least one pixel pitch and one layer height, or the job is refused
+(this printer cannot resolve it). The void is the part pixels whose distance to empty space, on
+this printer's pixel and layer grid, is at least the wall plus half a voxel diagonal. That half
+diagonal is an internal sampling constant, not a setting, so the printed wall is not thinner than
+requested. It can be a little thicker. Regions thinner than about twice the wall stay solid. The
+raft, pillars and braces are not hollowed. A support tip that penetrates deeper than the wall is
+kept solid and reported. `--optimize` is unchanged and still estimates the solid mesh.
+
+`--drains` is one hole per line, `#` for comments:
+
+```
+x y z down [diameter]
+x y z normal [diameter]
+x y z dx dy dz [diameter]
+```
+
+`x y z` is on the outer surface, in the input STL's millimetres. `down` is a vertical hole: it
+drills along Z in the direction that enters the part, so a point on the underside of the floor is
+drilled up into the void and opens toward the plate. `normal` drills straight in, opposite the
+outward normal. A number triple is an explicit direction. The diameter is the line's value, or
+`--drain-diameter` when the line omits it. If a hole has neither, the job is refused. A diameter
+under two pixel pitches is refused. Depth is automatic, until the hole is one voxel into the void.
+A point more than one pixel or one layer off the surface is refused, and so is a hole that does not
+reach the hollow. The message names the drain. Drains clear part pixels only. A drain blocked by
+the raft or a pillar is named and the job is refused. Nothing is written.
+
+When hollowing is on, the finished mask is checked for pockets CAMpanion itself carved:
+
+- A trapped void (resin that cannot escape) is refused, with the layer range, a position in
+  millimetres and the volume. `--hollow-fill-undrained` fills that void solid, reports it, and
+  still writes the file.
+- A suction cup (a hollow pocket vented only far from the plate, or not at all while it is
+  printing) is refused. The message names the layers and says to add a drain nearer the plate.
+  `--allow-cups` writes the file and warns.
+- A cup or trapped void that comes from the model's own shape is a warning. The check does not run
+  when `--hollow` is off.
+
+The file's volume is the lit pixels after hollowing. The command line also reports the solid volume
+and how much the hollow saves. Whether a drain stays open after the resin cures is not checked.
+Not printer-tested.
+
+### Anti-aliasing
+
+Off unless `--antialias` is set. That flag requires `--aa-min-grey N`, an integer from 1 to 14.
+There is no default. A pixel that would be fully on stays 15. A pixel that is off, and whose area
+the outline partly covers, may be set to `round(15 × covered fraction)` when that value is at least
+N. Because the pixel centre is outside the solid, the fraction is at most about one half, so the
+grey is at most about 7 or 8. Coverage is estimated with 8 horizontal samples through the pixel,
+a geometry constant, not a setting. Void and drain pixels are not greyed. Exposure, lift and layer
+height are unchanged. Edges can grow by up to about half a pixel if the resin cures those greys.
+Whether this printer shows grey as dimmer light, as a shorter exposure, or not at all has not been
+printed. `resin-info` adds `grey pixels: N (levels a–b)` when a file contains greys from 1 to 14,
+and is otherwise unchanged.
 
 `--support-params` is a JSON object with these keys (unknown keys are refused):
 
@@ -178,6 +246,9 @@ The sample is not committed (it is a user file). Without the variable, those tes
   `Anycubic Photon Mono M7 Pro`), the resin's density, price, depth-penetration curve and
   `multi_state_paras` entries other than `bott_0` and `normal_0`, and the unknown `scene.slice` words
   above are the sample's values. Which of these the printer actually reads is not known.
+  `machine_type.raster_antialiasing`, the resin `anti_count`, `blur_level` and `gray_level`, and
+  `key_image_format` (the sample says `pwszImg` while the layer files are `.pw0Img`) are copied the
+  same way. They are not settings. Nothing here changes them.
 - **Resin metadata.** The pwsp resin entry carries the user's exposures, lift, bottom layers and layer
   height; its retract speed (`zdown_speed`) is set equal to the lift speed, as in the sample.
 - **`layer_minheight`** is `i * layer_height`. The sample's values differ from that in the last digit
@@ -195,7 +266,7 @@ The sample is not committed (it is a user file). Without the variable, those tes
   `thin_width_mm`, `area_jump_ratio`, `lowest_band_height_mm` with `lowest_band_spacing_mm`, and
   `measurements` (recorded observations; unused until fitting is implemented). No example numeric
   values are shipped.
-- Not done: anti-aliasing, painted no-support zones, branching tree supports, scaffolding,
+- Not done: automatic drain placement, branching tree supports, scaffolding,
   fitting measurements to calibration constants, STL units other than millimetres, other Anycubic
   models, other resin printers, wait-before-lift and wait-after-lift times, per-layer overrides.
   Placeholder models for a later physical check are in `examples/cal/`. They have not been

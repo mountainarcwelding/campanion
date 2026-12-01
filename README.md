@@ -241,7 +241,9 @@ part; it is not the same as resin's `--lift-height` (the printer's peel move).
 `campanion resin` slices an STL into one bitmap per layer and writes a `.pm7m` with the machine name
 `Anycubic Photon Mono M7 Max`. No exposure, lift or layer value has a default: pass each flag, or
 take them from an existing `.pm7m` with `--params-from` (flags override it). `--supports` generates
-the raft and pillars before slicing. There is no anti-aliasing yet. See [docs/resin.md](docs/resin.md)
+the raft and pillars before slicing. `--hollow` (with a required wall and a drains file) and
+`--antialias` (with a required minimum grey) are off unless you set them. Neither has been
+printer-tested. See [docs/resin.md](docs/resin.md)
 for the flags, format notes, assumptions and open gaps. Painted support and no-support zones,
 saved tip presets with a per-role mix, tip penetration, cross-bracing, and slice island warnings are
 described there too; all of them are off until you give their values.

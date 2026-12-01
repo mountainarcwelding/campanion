@@ -30,6 +30,57 @@ fn area_mm2(px: u64) -> f64 {
 }
 
 #[test]
+fn last_sample_stays_inside_the_mesh() {
+    // Test-only heights. 1.02 mm at 0.05 mm used to write a 21st layer sampled at 1.025 mm,
+    // above the mesh, and the build then warned about a gap.
+    let grid = M7_MAX.grid();
+    let count = |height: f64, h: f64| {
+        let mesh = Mesh::new(boxm([0.0, 0.0, 0.0], [4.0, 4.0, height], false)).unwrap();
+        PreparedMesh::new(&mesh, grid, 300.0, h, Placement::Center).unwrap()
+    };
+    let exact = count(1.0, 0.05);
+    assert_eq!(exact.layer_count(), 20);
+    assert!((19.5_f64 * 0.05 - 0.975).abs() < 1e-9);
+    assert!(!exact.layer_spans(19).is_empty());
+
+    let short = count(1.02, 0.05);
+    assert_eq!(short.layer_count(), 20, "no empty layer past the top");
+    let last_z = (short.layer_count() as f64 - 0.5) * 0.05;
+    assert!(last_z <= 1.02 + 1e-9, "last sample {last_z} is above the mesh");
+    assert!(!short.layer_spans(19).is_empty());
+    let (_, report) = build_pm7m(
+        &Mesh::new(boxm([0.0, 0.0, 0.0], [4.0, 4.0, 1.02], false)).unwrap(),
+        &M7_MAX,
+        &ResinSettings { layer_height_mm: 0.05, ..settings() },
+        Placement::Center,
+    )
+    .unwrap();
+    assert_eq!(report.layers, 20);
+    assert_eq!(report.empty_layers, 0, "the old trailing layer must not warn about a gap");
+
+    let on_plane = count(1.025, 0.05);
+    assert_eq!(on_plane.layer_count(), 21);
+    assert!(!on_plane.layer_spans(20).is_empty());
+
+    // A real gap in the middle still counts as an empty layer.
+    let mut gap = boxm([0.0, 0.0, 0.0], [4.0, 4.0, 0.4], false);
+    gap.extend(boxm([0.0, 0.0, 0.8], [4.0, 4.0, 1.2], false));
+    let g = PreparedMesh::new(&Mesh::new(gap.clone()).unwrap(), grid, 300.0, 0.05, Placement::Center).unwrap();
+    let mut empty = 0usize;
+    for layer in 0..g.layer_count() {
+        let z = (layer as f64 + 0.5) * 0.05;
+        if g.layer_spans(layer).is_empty() {
+            empty += 1;
+            assert!(z > 0.4 && z < 0.8, "empty layer at {z} is not the gap");
+        }
+    }
+    assert!(empty > 0);
+    let (_, report) =
+        build_pm7m(&Mesh::new(gap).unwrap(), &M7_MAX, &ResinSettings { layer_height_mm: 0.05, ..settings() }, Placement::Center).unwrap();
+    assert_eq!(report.empty_layers, empty);
+}
+
+#[test]
 fn cube_area_layers_and_centre() {
     let p = prep(boxm([0.0, 0.0, 0.0], [10.0, 10.0, 2.0], false), Placement::Center);
     assert_eq!(p.layer_count(), 20);

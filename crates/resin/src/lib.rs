@@ -16,7 +16,9 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod build;
+mod cavities;
 mod error;
+mod hollow;
 pub mod layer_islands;
 pub mod pm7m;
 pub mod preview;
@@ -25,14 +27,18 @@ pub mod slice;
 pub mod supports;
 pub mod zip;
 
-pub use build::{BuildReport, build_pm7m};
+pub use build::{BuildOptions, BuildReport, build_pm7m, build_pm7m_with};
 pub use error::ResinError;
+pub use hollow::{DrainDirection, DrainHole, HollowInput, HollowOutput, hollow_layers, parse_drains, prepare_in_frame, sampling_epsilon_mm};
 pub use layer_islands::{SliceIsland, SliceIslands};
 pub use pm7m::{
     LayerParams, LayerRecord, M7_MAX, MachineSpec, Pm7mFile, ResinSettings, WriteInput, load_print_settings, make_previews, read_pm7m,
     settings_from_pm7m_bytes, write_pm7m,
 };
-pub use slice::{Placement, PreparedMesh, SliceGrid, Span, encode_spans};
+pub use slice::{
+    AA_SUBROWS, PartialPixel, Placement, PreparedMesh, SliceGrid, Span, ValueSpan, antialias_spans, coverage_to_grey, encode_spans,
+    encode_value_spans, spans_to_dense,
+};
 pub use supports::{
     BracingParams, CALIBRATION_SCHEMA, CalibratedTip, CalibrationMeasurement, CalibrationProfile, CancelFlag, ClassifiedRegion, DetectedFeatures,
     FaceZones, FeatureClass, ForceBreakdown, GenerateOptions, GenerateProgress, InputPoint, Island, IslandDetectParams, MeshPose, MissingConstant,

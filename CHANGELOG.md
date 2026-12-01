@@ -2,6 +2,29 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Resin layer count no longer writes a trailing empty layer when the model's height leaves less
+  than half a layer above a sample plane. Layer `i` is still sampled at `(i + 0.5) × layer height`,
+  and the count is `floor(height / layer height − 0.5) + 1` (at least one when the model has
+  height), so the last sample is not above the mesh. A model whose height is an exact number of
+  layers is unchanged. A real gap in the middle of a model still warns. Not printer-tested.
+
+### Added
+
+- `campanion resin --antialias` with required `--aa-min-grey N` (1–14, no default). Grow-only:
+  pixels that are on stay fully on, and a pixel that is off can gain grey from the covered
+  fraction of its square when that grey is at least N. Void and drain pixels stay off. Exposure
+  and lift are unchanged. Whether this printer shows grey as dimmer light is not printer-tested.
+  `resin-info` reports `grey pixels` only when the file contains greys from 1 to 14.
+- `campanion resin --hollow` with required `--hollow-wall` and `--drains`. The void is a distance
+  on this printer's pixel and layer grid, so the wall is not thinner than requested. Only the part
+  is hollowed; use it with `--supports`, not a pre-supported STL. Drains are user-placed cylinders
+  that must reach the void. A hollow that traps resin is refused unless `--hollow-fill-undrained`.
+  A hollow suction cup is refused unless `--allow-cups`. Cups and trapped voids that belong to the
+  model's own shape are warnings. The check does not run when `--hollow` is off. Not printer-tested.
+  No wall, drain diameter, or exposure is invented.
+
 ## 0.38.1 — 2026-12-01
 
 ### Added
