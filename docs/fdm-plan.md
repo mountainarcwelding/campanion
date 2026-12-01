@@ -594,7 +594,7 @@ that wait is not a needless travel retract: the retract is held for the wait.
 **F4: more.** Each item ships only on request:
 
 - variable-width walls
-- adaptive and variable layer height
+- adaptive and variable layer height (requested for the roadmap on 2026-12-01; not started)
 - ironing
 - tree supports
 - lightning and cubic infill
