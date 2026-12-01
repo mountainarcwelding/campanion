@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## 0.38.0 — 2026-12-01
+
 **Not yet run on a machine.** Vector laser fill, raster dither, and true-shape nesting on one
 sheet. `grbl_laser` cut and score posting is unchanged. Remnants and extra sheets are not in
 this release.
