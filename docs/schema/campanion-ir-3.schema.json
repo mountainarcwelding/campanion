@@ -694,6 +694,10 @@
         "feeds": {
           "$ref": "#/$defs/Feeds"
         },
+        "laser_fill": {
+          "description": "Laser vector fill. Profile, engrave, raster and every other toolpath leave this false.\n\nOmitted on disk when false, so a file written before this flag still loads and is not\ntreated as a fill.",
+          "type": "boolean"
+        },
         "name": {
           "default": null,
           "type": [

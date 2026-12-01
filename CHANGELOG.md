@@ -2,6 +2,69 @@
 
 ## [Unreleased]
 
+## 0.38.0 — 2026-12-01
+
+**Not yet run on a machine.** Vector laser fill, raster dither, and true-shape nesting on one
+sheet. `grbl_laser` cut and score posting is unchanged. Remnants and extra sheets are not in
+this release.
+
+### Added
+
+- `laser_fill` fills closed contours with a kerf tool. `fill.style` is `hatch`, `offset` or
+  `both`. `fill.step` and `power` are required. `fill.angle_deg` defaults to 0 on a hatch and is
+  rejected on offset-only. The beam centre stays at least half the kerf inside the true curve.
+  When any contour has an arc, the whole shape, straight edges included, is inset by one extra
+  chord tolerance so a chord cannot enter that clearance. Holes stay clear. Each line turns the
+  laser on for the burn and off before the rapid. Only a post with
+  `power_scale` can write that power: `grbl_laser` writes the scaled `S` word. The default
+  output and any post without `power_scale` (`grbl`, `linuxcnc`, `mach3`, `haas`, `plasma`,
+  and a custom post file) refuse a fill and write nothing. No `S` value is invented. That
+  refusal is `campanion run`, `campanion post`, and a GUI export. A fill toolpath is marked
+  `laser_fill` in the IR. The flag is omitted when false, so a cut, score, engrave or raster
+  file from before the flag still posts, including a bare `M3` on a post that does not write
+  laser power. A fill IR written before the `laser_fill` flag, which only unreleased builds of
+  this change could write, is not recognised as a fill. `campanion post` of that file to a post
+  without `power_scale` is not a supported fill. Regenerate the IR with `campanion run --ir`
+  from this version. A profile or an engrave that omits power still posts `S0` and warns.
+  `campanion run`, `campanion post` and a GUI export refuse a laser vector program that still
+  rapids with the beam on, and write nothing. Hatch lines cover the inset region out to its
+  edges. When `step` is wider than the kerf, the run warns that uncut stripes will be left.
+  Depth and the raster image keys are rejected.
+- `laser_raster` accepts `.png`, `.jpg` and `.jpeg` as well as PGM. Width and height still place
+  the image. A file DPI is not read, and a missing width or height still refuses the job. PNG
+  and JPEG dimensions are read from the file header and an image over the pixel cap is refused
+  before the pixels are decoded. PNG with an alpha channel is refused. JPEG must be 8-bit
+  grayscale or RGB. Optional `dither`:
+  `bayer`, `floyd_steinberg`, `atkinson`, or `{ "type": "threshold", "threshold" }`. The three
+  named algorithms use their published binary quantizer (below 1/2 is black). Threshold refuses
+  the job when the level is missing. Omitted dither stays grayscale. A linear grey map then
+  posts beam on/off.
+- `nest.shape` `contour` packs closed outlines on the existing single sheet, for any 2D job that
+  already uses `sheet` and `nest` (laser, plasma, router, and the rest). Order is unchanged:
+  input order, then lowest Y, then lowest X, then rotation index. Overlap is a filled-area
+  intersection, so a shared edge with no area is allowed at gap 0 and a collinear overlap with
+  area is refused. A part that would sit inside another part's hole is refused as well: cutting
+  that hole frees the slug, and the nest does not reorder operations, so the contained part
+  cannot be guaranteed to be cut first. Nothing is written. The sheet margin, `gap`, and
+  keep-outs (`tool_radius + gap`) still apply.
+  Open geometry falls back to its rectangle. Arcs are chorded at the job chord tolerance. The
+  sheet test is the placed bounds, the true axis-aligned extent including the bulge of every arc,
+  so a circle or a round hole can sit on the margin, including when it is the first part, and a
+  later part cannot be placed past the margin or the sheet edge. Chord vertices alone are not
+  that test. Candidate poses are ordered with `total_cmp`. Near-duplicates are dropped after
+  that sort; they are not compared as equal inside it. The collision outline is grown by the
+  same tolerance and is used for the gap,
+  overlap and keep-out tests. `x`, `y`, `width` and `height` in
+  `campanion-nest/1` stay the placed bounds; a contour pack also writes `"shape": "contour"`.
+  The same input places the same way. This is not a yield optimiser. Omitted `shape` remains the
+  rectangle packer, and `examples/nest.placements.json` is unchanged.
+
+### Not in this change
+
+- Remnants and multiple sheets. The job has one sheet and the placement file has no remnant
+  consumer. Adding sheets would need an explicit list; this packer does not invent a count.
+- Common-line cutting.
+
 ## 0.37.2 — 2026-11-28
 
 **NOT yet printed.** Wave temperature parks retract by a required user amount and stay

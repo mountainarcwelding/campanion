@@ -107,7 +107,7 @@ pub fn boolean_regions(op: BooleanOp, a: &Region, b: &Region, tolerance: &Tolera
 ///
 /// Even depth is an outer, odd depth a hole of that outer. A negative contour that nothing
 /// contains is an orphan hole and is dropped.
-pub(crate) fn contours_to_regions(contours: &[Contour], tolerance: &Tolerance) -> Result<Vec<Region>> {
+pub fn contours_to_regions(contours: &[Contour], tolerance: &Tolerance) -> Result<Vec<Region>> {
     let mut closed = Vec::new();
     for contour in contours {
         if contour.is_closed() && !sliver(contour, tolerance) {

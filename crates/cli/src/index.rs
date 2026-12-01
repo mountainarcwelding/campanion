@@ -165,8 +165,9 @@ pub(crate) fn map_toolpath_to_part(path: &ClPath, setup: &RotarySetup, angle_deg
         blocks.extend(map_block(block, setup, angle_deg, chord_mm, &mut cursor)?);
     }
     let pierce = path.pierce().map(|point| rotate_point(setup, point, -angle_deg));
-    ClPath::try_new(path.name().map(str::to_string), path.tool_id(), path.compensation(), path.feeds(), pierce, path.tabs().to_vec(), blocks)
-        .map_err(CliError::from)
+    let built =
+        ClPath::try_new(path.name().map(str::to_string), path.tool_id(), path.compensation(), path.feeds(), pierce, path.tabs().to_vec(), blocks)?;
+    Ok(built.with_laser_fill(path.laser_fill()))
 }
 
 /// Part-frame arc back into the indexed view. The inverse of the rotation [`map_toolpath_to_part`] applies.
@@ -495,7 +496,7 @@ pub(crate) fn rebuild(path: &ClPath, blocks: Vec<ClBlock>) -> Result<ClPath, Cli
         path.tabs().to_vec(),
         blocks,
     )?;
-    rebuilt.with_continuous(continuous).with_singular_cone_deg(cone).map_err(CliError::from)
+    rebuilt.with_continuous(continuous).with_laser_fill(path.laser_fill()).with_singular_cone_deg(cone).map_err(CliError::from)
 }
 
 fn first_motion_tip(paths: &[ClPath]) -> Result<Vec3, CliError> {

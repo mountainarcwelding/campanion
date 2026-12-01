@@ -29,9 +29,11 @@ mod lathe;
 mod live_mill;
 mod machine;
 mod nest;
+mod nest_shape;
 mod plane;
 mod profiles;
 // `run` reads the file and does not rewrite the source hash. Tests cover the rest of the API.
+mod fill;
 #[allow(dead_code)]
 mod jobfile;
 mod post;

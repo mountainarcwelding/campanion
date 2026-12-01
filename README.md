@@ -32,7 +32,7 @@ cargo run -p campanion-cli -- run examples/sample.job.json -o out.ngc --ir out.j
 
 - `examples/sample.job.json` describes the source drawing (`examples/sample.dxf`), tools,
   heights and operations (inside/outside profiles by layer).
-- `examples/nest.job.json` packs two 20 mm squares from `examples/nest.dxf` onto a 50 by 30 mm sheet. See [Sheet nesting](docs/job-file.md#sheet-nesting).
+- `examples/nest.job.json` packs two 20 mm squares from `examples/nest.dxf` onto a 50 by 30 mm sheet. `nest.shape` `contour` packs closed outlines on that same sheet. See [Sheet nesting](docs/job-file.md#sheet-nesting).
 - `-o out.ngc` writes reference G-code; `--ir out.json` writes the machine-neutral toolpath.
   Pass `--post` to write a controller dialect instead of the test sink. See [Posts](#posts).
 - The toolpath is verified before anything is written; errors stop the run.

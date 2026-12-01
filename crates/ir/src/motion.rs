@@ -368,6 +368,12 @@ pub struct ClPath {
     /// Omitted on disk when false, so a file written before this flag still loads.
     #[serde(default, skip_serializing_if = "is_false")]
     continuous: bool,
+    /// Laser vector fill. Profile, engrave, raster and every other toolpath leave this false.
+    ///
+    /// Omitted on disk when false, so a file written before this flag still loads and is not
+    /// treated as a fill.
+    #[serde(default, skip_serializing_if = "is_false")]
+    laser_fill: bool,
     /// Half-angle of the singular cone, in degrees.
     ///
     /// The value is in `(0, 10]`. The default is 1. Omitted on disk when it is the default,
@@ -399,7 +405,18 @@ impl ClPath {
         tabs: Vec<ProfileTab>,
         blocks: Vec<ClBlock>,
     ) -> Result<Self> {
-        let path = Self { name, tool_id, compensation, feeds, pierce, tabs, blocks, continuous: false, singular_cone_deg: DEFAULT_SINGULAR_CONE_DEG };
+        let path = Self {
+            name,
+            tool_id,
+            compensation,
+            feeds,
+            pierce,
+            tabs,
+            blocks,
+            continuous: false,
+            laser_fill: false,
+            singular_cone_deg: DEFAULT_SINGULAR_CONE_DEG,
+        };
         path.check()?;
         Ok(path)
     }
@@ -414,6 +431,19 @@ impl ClPath {
     /// Set [`Self::continuous`]. The blocks are unchanged.
     pub fn with_continuous(mut self, continuous: bool) -> Self {
         self.continuous = continuous;
+        self
+    }
+
+    /// Whether this toolpath is a laser vector fill.
+    ///
+    /// False is the default. A cut, score, engrave or raster does not set it.
+    pub fn laser_fill(&self) -> bool {
+        self.laser_fill
+    }
+
+    /// Set [`Self::laser_fill`]. The blocks are unchanged.
+    pub fn with_laser_fill(mut self, laser_fill: bool) -> Self {
+        self.laser_fill = laser_fill;
         self
     }
 

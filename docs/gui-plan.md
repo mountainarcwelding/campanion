@@ -580,10 +580,10 @@ remain later work, except that GUI Slice and Export now write a real `.pm7m`. Th
 - Setup: a Nest or Pack action that fills the existing `sheet` and `nest` job blocks
   (gap, margin, tool radius, clamp keep-outs, rotation step). Show the sheet, keep-outs,
   and placements on the bed.
-- Rectangular, axis-aligned packing first — that planner already exists. True-shape
-  packing, remnants, and common-line cutting are a follow-up inside this milestone only
-  if they stay reviewable; otherwise they are a later PR, still under G8, not a new
-  layout.
+- Rectangular, axis-aligned packing first — that planner already exists. The engine also
+  packs closed outlines when `nest.shape` is `contour` (one sheet, deterministic, not a
+  yield optimiser). Remnants, multiple sheets, and common-line cutting are still later work
+  under G8. The GUI nest action is not wired to `contour` yet.
 
 **Backend**
 

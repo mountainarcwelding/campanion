@@ -681,6 +681,7 @@ fn op_draft_from(op: &campanion_cli::Operation, original: Option<&Value>) -> OpD
         campanion_cli::OperationKind::Wrap => ("wrap", ""),
         campanion_cli::OperationKind::RotaryFinish => ("rotary_finish", ""),
         campanion_cli::OperationKind::LaserRaster => ("laser_raster", ""),
+        campanion_cli::OperationKind::LaserFill => ("laser_fill", ""),
     };
     let feeds = op.feeds();
     let lead_in = lead_fields(op.lead_in());

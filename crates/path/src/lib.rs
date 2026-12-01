@@ -12,9 +12,11 @@ mod chamfer;
 mod check;
 mod curve;
 mod depth;
+mod dither;
 mod drill;
 mod engrave;
 mod face;
+mod fill;
 mod laser;
 mod order;
 mod pocket;
@@ -25,9 +27,11 @@ mod toolpath;
 
 pub use chamfer::{Chamfer, ChamferOp};
 pub use depth::{DepthEntry, DepthPlan, DepthTabs, check_onion_cuts, check_onion_levels, depth_toolpath, onion_cut_heights, pass_depths};
+pub use dither::{DitherMode, dither};
 pub use drill::{DrillCycle, DrillHit, DrillOp, Drilling};
 pub use engrave::{Engrave, EngraveOp};
 pub use face::{Face, FaceOp};
+pub use fill::{FillPath, FillSpec, FillStyle, plan_vector_fill};
 pub use laser::{
     GreyImage, GreyMap, MAX_RASTER_DIM, MAX_RASTER_PIXELS, MAX_RASTER_SEGMENTS, RasterLine, RasterSegment, RasterSpec, plan_raster, unoffset,
 };

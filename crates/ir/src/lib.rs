@@ -65,7 +65,9 @@
 //! # Continuous five-axis
 //!
 //! A [`ClPath`] may set [`ClPath::continuous`]. The default is false, and the flag is omitted
-//! from JSON when it is false, so older files load unchanged. On a continuous toolpath the
+//! from JSON when it is false, so older files load unchanged. [`ClPath::laser_fill`] is the
+//! same kind of flag: only a laser vector fill sets it, and a file that omits it is not a fill.
+//! On a continuous toolpath the
 //! verifier rejects a feed whose tool axis changes by more than [`Program::max_axis_step_deg`]
 //! (default 5°, allowed range `(0, 90]`). The default step is also omitted from JSON.
 //! [`solve_path`] turns a list of tool poses into joint positions: it keeps the rotary branch,
