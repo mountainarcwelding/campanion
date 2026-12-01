@@ -752,7 +752,7 @@ fn pose_fits(input: &PackInput, placed: &[Placement], x: f64, y: f64, width: f64
     true
 }
 
-fn inside_margin(input: &PackInput, x: f64, y: f64, width: f64, height: f64) -> bool {
+pub(crate) fn inside_margin(input: &PackInput, x: f64, y: f64, width: f64, height: f64) -> bool {
     x >= input.margin - FIT_EPS_MM
         && y >= input.margin - FIT_EPS_MM
         && x + width <= input.sheet_width - input.margin + FIT_EPS_MM
@@ -1250,7 +1250,7 @@ mod tests {
     #[test]
     fn contour_circle_is_the_first_part_and_stays_inside_the_margin() {
         let tol = Tolerance::with_chord(1.0e-6, 1.0e-6, 0.01).unwrap();
-        let outlines = circle_outlines(10.0, 10.0, 10.0, &tol);
+        let outlines = circle_outlines(10.0, 10.0, 10.0, 0.0, &tol);
         let mut circle = part("a", 20.0, 20.0, &[0.0]);
         circle.regions = outlines.collision;
         circle.sheet = outlines.sheet;
@@ -1263,7 +1263,7 @@ mod tests {
             assert!(sheet_outline_inside(&circle.sheet, poses[0].x, poses[0].y, margin, 100.0), "true outline left the margin");
         }
         let huge = {
-            let outlines = circle_outlines(60.0, 60.0, 60.0, &tol);
+            let outlines = circle_outlines(60.0, 60.0, 60.0, 0.0, &tol);
             let mut part = part("big", 120.0, 120.0, &[0.0]);
             part.regions = outlines.collision;
             part.sheet = outlines.sheet;
@@ -1273,11 +1273,65 @@ mod tests {
         assert!(err.to_string().contains("does not fit"), "{err}");
     }
 
-    fn circle_outlines(cx: f64, cy: f64, radius: f64, tol: &Tolerance) -> crate::nest_shape::Outlines {
+    #[test]
+    fn contour_exact_fit_circle_places_and_a_short_sheet_refuses() {
+        let tol = Tolerance::with_chord(1.0e-6, 1.0e-6, 0.01).unwrap();
+        let circle = circle_part("a", 10.0, 0.0, &tol);
+        let fitted = crate::nest_shape::pack(&sheet(22.0, 22.0, 0.0, 1.0, 0.0, Vec::new(), vec![circle.clone()])).expect("exact");
+        near(fitted[0].x, 1.0);
+        near(fitted[0].y, 1.0);
+        assert_box(&fitted[0], 1.0, 22.0, 22.0);
+        let err = crate::nest_shape::pack(&sheet(21.99, 22.0, 0.0, 1.0, 0.0, Vec::new(), vec![circle])).expect_err("short");
+        assert!(err.to_string().contains("does not fit"), "{err}");
+    }
+
+    #[test]
+    fn contour_two_circles_cannot_place_true_geometry_past_the_sheet() {
+        let tol = Tolerance::with_chord(1.0e-6, 1.0e-6, 0.01).unwrap();
+        // Neighbour-vertex candidates depend on where the arcs start. Each pair must keep the
+        // true extent inside the sheet, or refuse.
+        let starts = [0.0, 0.4, 0.9, 1.3, std::f64::consts::FRAC_PI_2];
+        for start in starts {
+            let cases = [(14.202, 7.5, 0.0), (16.204, 9.1, 1.0), (43.004, 22.5, 1.0)];
+            for (width, height, margin) in cases {
+                let radius = if width < 20.0 { 3.3 } else { 10.0 };
+                let a = circle_part("a", radius, start, &tol);
+                let b = circle_part("b", radius, start + 0.7, &tol);
+                let input = sheet(width, height, 1.0, margin, 0.0, Vec::new(), vec![a, b]);
+                match crate::nest_shape::pack(&input) {
+                    Ok(poses) => {
+                        assert_eq!(poses.len(), 2);
+                        for pose in &poses {
+                            assert_box(pose, margin, width, height);
+                        }
+                        assert_eq!(poses, crate::nest_shape::pack(&input).expect("again"));
+                    }
+                    Err(err) => assert!(err.to_string().contains("does not fit") || err.to_string().contains("outside"), "{err}"),
+                }
+            }
+        }
+    }
+
+    fn circle_part(name: &str, radius: f64, start: f64, tol: &Tolerance) -> PackPart {
+        let mut item = part(name, radius * 2.0, radius * 2.0, &[0.0, 90.0]);
+        let outlines = circle_outlines(radius, radius, radius, start, tol);
+        item.regions = outlines.collision;
+        item.sheet = outlines.sheet;
+        item
+    }
+
+    fn assert_box(place: &Placement, margin: f64, sheet_w: f64, sheet_h: f64) {
+        assert!(place.x + 1.0e-9 >= margin - 1.0e-6, "x {} past margin {margin}", place.x);
+        assert!(place.y + 1.0e-9 >= margin - 1.0e-6, "y {} past margin {margin}", place.y);
+        assert!(place.x + place.width <= sheet_w - margin + 1.0e-6, "right {} past {}", place.x + place.width, sheet_w - margin);
+        assert!(place.y + place.height <= sheet_h - margin + 1.0e-6, "top {} past {}", place.y + place.height, sheet_h - margin);
+    }
+
+    fn circle_outlines(cx: f64, cy: f64, radius: f64, start: f64, tol: &Tolerance) -> crate::nest_shape::Outlines {
         use campanion_geom::{Arc, Contour, Point, Segment};
         let center = Point::new(cx, cy).unwrap();
-        let right = Arc::new(center, radius, 0.0, std::f64::consts::PI).unwrap();
-        let left = Arc::new(center, radius, std::f64::consts::PI, std::f64::consts::PI).unwrap();
+        let right = Arc::new(center, radius, start, std::f64::consts::PI).unwrap();
+        let left = Arc::new(center, radius, start + std::f64::consts::PI, std::f64::consts::PI).unwrap();
         let contour = Contour::try_new(vec![Segment::Arc(right), Segment::Arc(left)], true, tol).unwrap();
         crate::nest_shape::regions_from_contours("a", &[contour], tol).unwrap_or_else(|err| panic!("{err}"))
     }

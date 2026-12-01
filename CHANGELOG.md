@@ -46,9 +46,11 @@ this release.
   cannot be guaranteed to be cut first. Nothing is written. The sheet margin, `gap`, and
   keep-outs (`tool_radius + gap`) still apply.
   Open geometry falls back to its rectangle. Arcs are chorded at the job chord tolerance. The
-  sheet test uses that true outline, so a circle or a round hole can sit on the margin, including
-  when it is the first part. The collision outline is grown by the same tolerance and is used for
-  the gap, overlap and keep-out tests. `x`, `y`, `width` and `height` in
+  sheet test is the placed bounds, the true axis-aligned extent including the bulge of every arc,
+  so a circle or a round hole can sit on the margin, including when it is the first part, and a
+  later part cannot be placed past the margin or the sheet edge. Chord vertices alone are not
+  that test. The collision outline is grown by the same tolerance and is used for the gap,
+  overlap and keep-out tests. `x`, `y`, `width` and `height` in
   `campanion-nest/1` stay the placed bounds; a contour pack also writes `"shape": "contour"`.
   The same input places the same way. This is not a yield optimiser. Omitted `shape` remains the
   rectangle packer, and `examples/nest.placements.json` is unchanged.

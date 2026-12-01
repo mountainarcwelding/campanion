@@ -324,6 +324,77 @@ fn a_circle_larger_than_the_sheet_writes_nothing() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn two_circles_stay_inside_a_tight_sheet() -> Result<(), String> {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="7mm" height="7mm" viewBox="0 0 7 7">
+      <g id="A"><circle cx="3.3" cy="3.3" r="3.3"/></g>
+      <g id="B"><circle cx="3.3" cy="3.3" r="3.3"/></g>
+    </svg>"#;
+    // The old chord-vertex sheet test placed B past 14.202. The true box must stay inside, or the job is refused.
+    tight_circles("nest-circles-14", svg, 14.202, 7.5, 0.0, 1.0)?;
+    tight_circles("nest-circles-16", svg, 16.204, 9.1, 1.0, 1.0)?;
+    Ok(())
+}
+
+fn tight_circles(dir_name: &str, svg: &str, width: f64, height: f64, margin: f64, gap: f64) -> Result<(), String> {
+    let dir = temp_dir(dir_name)?;
+    std::fs::write(dir.join("parts.svg"), svg).map_err(|err| err.to_string())?;
+    let hash = fnv1a64(svg.as_bytes());
+    let job = format!(
+        r#"{{
+          "format": "campanion-job/1",
+          "source": {{"path": "parts.svg", "hash": "{hash}"}},
+          "units": "mm",
+          "tools": [{{"id": 1, "diameter": 1, "speed": 1000}}],
+          "operations": [
+            {{"name": "a", "type": "engrave", "layers": ["A"], "tool_id": 1, "depth": 1, "step_down": 1, "feeds": {{"cut": 100, "plunge": 50}}}},
+            {{"name": "b", "type": "engrave", "layers": ["B"], "tool_id": 1, "depth": 1, "step_down": 1, "feeds": {{"cut": 100, "plunge": 50}}}}
+          ],
+          "sheet": {{"width": {width}, "height": {height}}},
+          "nest": {{
+            "shape": "contour",
+            "gap": {gap},
+            "margin": {margin},
+            "parts": [
+              {{"name": "a", "operations": ["a"]}},
+              {{"name": "b", "operations": ["b"]}}
+            ]
+          }}
+        }}"#
+    );
+    std::fs::write(dir.join("job.json"), job).map_err(|err| err.to_string())?;
+    let ngc = dir.join("out.ngc");
+    let placed = dir.join("placements.json");
+    let output = campanion(&[
+        "run",
+        dir.join("job.json").to_str().ok_or("job")?,
+        "-o",
+        ngc.to_str().ok_or("ngc")?,
+        "--nest-out",
+        placed.to_str().ok_or("placements")?,
+    ])?;
+    let stderr = text(&output.stderr)?;
+    if output.status.code() != Some(0) {
+        assert!(stderr.contains("does not fit") || stderr.contains("outside"), "{stderr}");
+        assert!(!ngc.exists(), "refused nest wrote {}", ngc.display());
+        assert!(!placed.exists(), "refused nest wrote placements");
+        return Ok(());
+    }
+    let body = std::fs::read_to_string(&placed).map_err(|err| err.to_string())?;
+    let value: serde_json::Value = serde_json::from_str(&body).map_err(|err| err.to_string())?;
+    let placements = value.get("placements").and_then(|item| item.as_array()).ok_or("placements")?;
+    for place in placements {
+        let x = place.get("x").and_then(|item| item.as_f64()).ok_or("x")?;
+        let y = place.get("y").and_then(|item| item.as_f64()).ok_or("y")?;
+        let w = place.get("width").and_then(|item| item.as_f64()).ok_or("width")?;
+        let h = place.get("height").and_then(|item| item.as_f64()).ok_or("height")?;
+        if x < margin - 1.0e-6 || y < margin - 1.0e-6 || x + w > width - margin + 1.0e-6 || y + h > height - margin + 1.0e-6 {
+            return Err(format!("true extent past the margin: {body}"));
+        }
+    }
+    Ok(())
+}
+
 fn nest_one(dir_name: &str, svg: &str, layer: &str, sheet: f64, gap: f64, margin: f64) -> Result<String, String> {
     nest_layers(dir_name, svg, &[layer], sheet, gap, margin)
 }

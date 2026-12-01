@@ -11,9 +11,10 @@
 //! packer does not reorder the job's operations.
 //!
 //! Arcs are chorded at the job chord tolerance (or the linear tolerance when the chord is 0).
-//! The toolpaths themselves stay exact. The sheet test uses that true outline, so it can sit on
-//! the margin. The collision outline is the same chords grown by that tolerance, and only the
-//! gap, overlap and keep-out tests use it, so a chord cannot cross a neighbour.
+//! The toolpaths themselves stay exact. The sheet test is the placed bounds, which are the true
+//! axis-aligned extent, including the bulge of every arc. Chord vertices alone are not that test:
+//! the arc between them can pass the margin. The collision outline is those chords grown by the
+//! same tolerance, and only the gap, overlap and keep-out tests use it.
 
 use campanion_geom::{Arc, BooleanOp, Contour, Line, Point, Region, Segment, Tolerance, boolean_regions, contours_to_regions, offset_region};
 
@@ -150,7 +151,7 @@ pub(crate) fn check(input: &PackInput, placements: &[Placement]) -> Result<(), n
             return Err(nest::NestError(format!("nest: part `{}` placement size does not match its rotation", part.name)));
         }
         let collision = translate(&shape.collision, place.x, place.y);
-        if !on_sheet(input, &translate(&shape.sheet, place.x, place.y)) {
+        if !nest::inside_margin(input, place.x, place.y, place.width, place.height) || !on_sheet(input, &translate(&shape.sheet, place.x, place.y)) {
             return Err(nest::NestError(format!("nest: part `{}` lies outside the sheet", part.name)));
         }
         placed.push(collision);
@@ -241,7 +242,7 @@ fn first_pose(input: &PackInput, placed: &[Placed], part: &PackPart) -> Result<O
         for shape in &prepared {
             let collision = translate(&shape.collision, x, y);
             let sheet = translate(&shape.sheet, x, y);
-            if pose_fits(input, placed, &collision, &sheet)? {
+            if pose_fits(input, placed, x, y, shape.width, shape.height, &collision, &sheet)? {
                 return Ok(Some(Placed {
                     pose: Placement { name: part.name.clone(), x, y, rotation_deg: shape.rotation_deg, width: shape.width, height: shape.height },
                     collision,
@@ -269,9 +270,19 @@ fn push_vertex_pairs(raw: &mut Vec<(f64, f64)>, fixed: &[(f64, f64)], prepared: 
     }
 }
 
-fn pose_fits(input: &PackInput, placed: &[Placed], collision: &[RegionPoly], sheet: &[RegionPoly]) -> Result<bool, nest::NestError> {
-    // The true outline has to stay inside the margin. The grown outline is only for neighbours.
-    if !on_sheet(input, sheet) {
+fn pose_fits(
+    input: &PackInput,
+    placed: &[Placed],
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    collision: &[RegionPoly],
+    sheet: &[RegionPoly],
+) -> Result<bool, nest::NestError> {
+    // The placed box is the true extent, arc bulge included. Chord vertices sit inside that
+    // box, so they are not enough on their own. The grown outline is only for neighbours.
+    if !nest::inside_margin(input, x, y, width, height) || !on_sheet(input, sheet) {
         return Ok(false);
     }
     for item in placed {
