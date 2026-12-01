@@ -179,3 +179,48 @@ fn nest_out_without_a_sheet_is_an_error() -> Result<(), String> {
     assert!(!placed.exists(), "placements were written");
     Ok(())
 }
+
+#[test]
+fn a_part_inside_another_parts_hole_is_refused() -> Result<(), String> {
+    // P is profiled inside and outside. The nest outline is taken from the outside profile
+    // only: listing both would draw the outer contour twice and fill the hole.
+    let dir = temp_dir("nest-hole")?;
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="40mm" viewBox="0 0 40 40">
+      <g id="P"><rect x="0" y="0" width="40" height="40"/><rect x="10" y="10" width="20" height="20"/></g>
+      <g id="S"><rect x="0" y="0" width="10" height="10"/></g>
+    </svg>"#;
+    std::fs::write(dir.join("parts.svg"), svg).map_err(|err| err.to_string())?;
+    let job = format!(
+        r#"{{
+          "format": "campanion-job/1",
+          "source": {{"path": "parts.svg", "hash": "{}"}},
+          "units": "mm",
+          "tools": [{{"id": 1, "diameter": 1, "speed": 1000}}],
+          "operations": [
+            {{"name": "p_in", "type": "profile", "layers": ["P"], "tool_id": 1, "side": "inside", "depth": 1, "step_down": 1, "feeds": {{"cut": 100, "plunge": 50}}}},
+            {{"name": "p_out", "type": "profile", "layers": ["P"], "tool_id": 1, "side": "outside", "depth": 1, "step_down": 1, "feeds": {{"cut": 100, "plunge": 50}}}},
+            {{"name": "s_out", "type": "profile", "layers": ["S"], "tool_id": 1, "side": "outside", "depth": 1, "step_down": 1, "feeds": {{"cut": 100, "plunge": 50}}}}
+          ],
+          "sheet": {{"width": 40, "height": 40}},
+          "nest": {{
+            "shape": "contour",
+            "gap": 1,
+            "margin": 0,
+            "parts": [
+              {{"name": "p", "operations": ["p_out"]}},
+              {{"name": "s", "operations": ["s_out"]}}
+            ]
+          }}
+        }}"#,
+        fnv1a64(svg.as_bytes())
+    );
+    let job_path = dir.join("job.json");
+    std::fs::write(&job_path, job).map_err(|err| err.to_string())?;
+    let ngc = dir.join("out.ngc");
+    let output = campanion(&["run", job_path.to_str().ok_or("job")?, "-o", ngc.to_str().ok_or("ngc")?])?;
+    let stderr = text(&output.stderr)?;
+    assert_ne!(output.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("hole"), "{stderr}");
+    assert!(!ngc.exists(), "a part inside a hole wrote {}", ngc.display());
+    Ok(())
+}

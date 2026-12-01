@@ -46,6 +46,12 @@ pub(crate) fn render_with(program: &Program, post: &PostDef, tolerance_mm: f64, 
     let options = campanion_post::PostOptions { arc_tolerance: tolerance_mm };
     let text =
         campanion_post::post_program_setup(program, post, &options, setup).map_err(|err| CliError::run(format!("post `{}`: {err}", post.id())))?;
+    // Fill and other laser vector programs turn the beam off before each rapid. A post whose
+    // off sequence is only a comment still writes the rapid, so refuse it here. `run`, `post`,
+    // and GUI export all come through this function. Raster keeps per-move power and is not scanned.
+    if crate::fill::guards_laser_rapids(program) {
+        crate::fill::rapids_are_dark(&text).map_err(|err| CliError::run(format!("post `{}`: {err}", post.id())))?;
+    }
     // Indexed 3+2 writes rotary words and work-offset codes that read-back does not parse.
     if post.has_five_axis() && program.five_axis().is_some() {
         print_channel_balance(program)?;

@@ -1089,7 +1089,7 @@ nest: `left` at (0, 0) mm, 20 x 20 mm, rotation 0 deg
 
 ### Contour packing
 
-`shape` `contour` places parts in the same order and with the same tie-break as the rectangle packer: lowest Y, then lowest X, then rotation index. The candidates are that packer's bottom-left corners plus translations that put a vertex of the moving part on a vertex of a part already placed or on a keep-out corner. The first pose whose outlines lie inside the margin, share no filled area, and stay at least `gap` apart is kept. Overlap is the area of the intersection, so two parts may touch along an edge at gap 0. A collinear overlap that has area is refused. Keep-outs still use `tool_radius + gap`. Touching within 1e-6 mm counts as clear. The same input produces the same placements. An outline that does not fit fails with the same `does not fit` error and nothing is written.
+`shape` `contour` places parts in the same order and with the same tie-break as the rectangle packer: lowest Y, then lowest X, then rotation index. The candidates are that packer's bottom-left corners plus translations that put a vertex of the moving part on a vertex of a part already placed or on a keep-out corner. The first pose whose outlines lie inside the margin, share no filled area, and stay at least `gap` apart is kept. Overlap is the area of the intersection, so two parts may touch along an edge at gap 0. A collinear overlap that has area is refused. A pose that puts one part inside a hole of another is also refused: cutting that hole would free the slug, and the nest does not reorder operations, so it cannot guarantee the contained part is cut first. Nothing is written. Keep-outs still use `tool_radius + gap`. Touching within 1e-6 mm counts as clear. The same input produces the same placements. An outline that does not fit fails with the same `does not fit` error and nothing is written.
 
 A part with any open contour, or with no closed area, is packed as its rectangle. Arcs on a closed contour are chorded at the job chord tolerance and the filled area is grown by that tolerance before the collision test, so the true arc cannot cross a neighbour. The toolpaths stay on the exact geometry. This is not a yield optimiser, and it does not cut common lines or split a job across sheets.
 
@@ -1373,8 +1373,12 @@ and a 2 mm cell.
 `type` `laser_fill` fills closed contours on the named layers. It needs a kerf tool. The beam
 centre stays half that kerf inside the boundary. Open contours are refused. A clockwise outline
 is still filled. Holes (a closed contour inside another) are left clear. An STL source is refused.
-Posted with `grbl_laser`, travels are rapids at the retract height and `process_cycle` `per_cut`
-turns the beam off before each `G0`. This output has not been proven on a machine.
+The required power is written only by a post that has `power_scale`. `grbl_laser` is the shipped
+post that does: travels are rapids at the retract height, `process_cycle` `per_cut` turns the
+beam off before each `G0`, and `M4 S{power}` carries the scaled power. The default output and a
+post with no `power_scale` (`grbl`, `linuxcnc`, `mach3`, `haas`, `plasma`) are refused. Nothing
+is written, and no `S` word is invented. A profile or an engrave on those posts is unchanged.
+This output has not been proven on a machine.
 
 `fill` is required:
 
@@ -1394,12 +1398,15 @@ and warn when power is omitted. Optional `timing` and `cut_height` match other o
 omitted, the burns sit at Z 0. Depth, step-down, and the raster image keys are rejected.
 
 Each hatch line or offset ring turns the laser on, burns, and turns it off before the rapid to
-the next line. A posted file that still rapids with the beam on is refused and not written.
+the next line. `campanion run`, `campanion post` and a GUI export all refuse a laser vector
+program that still rapids with the beam on. Nothing is written. A comment is not a beam-off.
 
 Hatch lines start on the inset boundary, repeat every `step`, and include the far boundary.
 The step is not changed. When `step` is wider than the kerf, the run warns that uncut stripes
-will be left. That warning does not change the path. An arc is inset by an extra chord
-tolerance so a chord cannot cross back inside the half-kerf clearance.
+will be left. That warning does not change the path. When any contour has an arc, the whole
+shape, including its straight edges, is inset by one extra chord tolerance (the job chord, or
+the linear tolerance when the chord is 0). That keeps a chord off the half-kerf clearance. A
+hole is still never entered. A shape with no arc is inset by half the kerf only.
 
 The power, feed and kerf in tests of this operation are test numbers, not a machine.
 

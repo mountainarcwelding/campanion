@@ -79,8 +79,10 @@ pub fn plan_vector_fill(contours: &[Contour], spec: &FillSpec, tolerance: &Toler
         }
     }
     // A chord of an arc lies on the hole side of the curve by up to the chord tolerance.
-    // Inset that much further so the beam centre stays at least `inset` (half the kerf)
-    // off the true boundary.
+    // Inset the whole shape by that much more, straight edges included. A local inset only
+    // next to the arc can still nick the curve at the junction, so the extra clearance is
+    // the same chord tolerance on every edge. The beam centre stays at least `inset`
+    // (half the kerf) off the true boundary, and a hole is never entered.
     let mut spec = *spec;
     if has_arc {
         let chord = if tolerance.chord() > 0.0 { tolerance.chord() } else { tolerance.linear() };
@@ -369,7 +371,7 @@ fn cmp_float(left: &f64, right: &f64) -> std::cmp::Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use campanion_geom::{Containment, Line};
+    use campanion_geom::{Arc, Containment, Line, Point, Segment};
 
     fn tol() -> Tolerance {
         Tolerance::new(1.0e-6, 1.0e-6).unwrap()
@@ -515,6 +517,48 @@ mod tests {
         }
         assert!(closest.is_finite(), "no path");
         assert!(closest + 1.0e-4 >= 4.1, "chord came within {closest} of the hole centre; half-kerf clearance is 4.1");
+    }
+
+    #[test]
+    fn an_arc_insets_straight_edges_by_the_same_chord_tolerance() {
+        // Bottom edge at Y = 20. Half a kerf of 0.1 puts a straight hatch at 20.10.
+        // One arc elsewhere on the shape insets every edge by the 0.01 mm chord as well.
+        let tol = Tolerance::with_chord(1.0e-6, 1.0e-6, 0.01).unwrap();
+        let plain = rect(0.0, 20.0, 30.0, 20.0);
+        let straight = plan_vector_fill(std::slice::from_ref(&plain), &spec(FillStyle::Hatch, 1.0, 0.0, 0.1), &tol).unwrap();
+        let straight_y = lowest_y(&straight);
+        assert!((straight_y - 20.10).abs() < 1.0e-6, "straight edge {straight_y}");
+
+        let curved = plan_vector_fill(std::slice::from_ref(&square_with_side_arc(&tol)), &spec(FillStyle::Hatch, 1.0, 0.0, 0.1), &tol).unwrap();
+        let curved_y = lowest_y(&curved);
+        assert!((curved_y - 20.11).abs() < 1.0e-4, "arc inset the straight edge to {curved_y}");
+        for path in &curved {
+            for point in &path.points {
+                assert!(point.y() + 1.0e-6 >= 20.11, "hatch entered the extra clearance at {point:?}");
+            }
+        }
+    }
+
+    fn lowest_y(paths: &[FillPath]) -> f64 {
+        let mut min_y = f64::INFINITY;
+        for path in paths {
+            for point in &path.points {
+                min_y = min_y.min(point.y());
+            }
+        }
+        min_y
+    }
+
+    fn square_with_side_arc(tolerance: &Tolerance) -> Contour {
+        let p = |x: f64, y: f64| Point::new(x, y).unwrap();
+        let line = |a: Point, b: Point| Segment::Line(Line::new(a, b).unwrap());
+        let a = p(0.0, 20.0);
+        let b = p(30.0, 20.0);
+        let c = p(30.0, 40.0);
+        let d = p(0.0, 40.0);
+        let center = Point::new(30.0, 30.0).unwrap();
+        let bulge = Arc::new(center, 10.0, -std::f64::consts::FRAC_PI_2, std::f64::consts::PI).unwrap();
+        Contour::try_new(vec![line(a, b), Segment::Arc(bulge), line(c, d), line(d, a)], true, tolerance).unwrap()
     }
 
     #[test]

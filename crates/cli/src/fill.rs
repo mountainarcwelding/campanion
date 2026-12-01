@@ -1,10 +1,13 @@
 //! Laser vector fill. Each burn is bracketed by process on and process off, the same way a
-//! profile is, so a rapid is never posted while the beam is on. Posts that ignore that and
-//! still emit a rapid with the beam on are refused before anything is written.
+//! profile is, so a rapid is never posted while the beam is on. A post that still emits a
+//! rapid with the beam on is refused before anything is written. That check runs in the shared
+//! poster, so `run`, `post`, and a GUI export all see it. Fill also needs a post with
+//! `power_scale`: otherwise the required power is dropped and the beam stays at the last `S`.
 
 use campanion_geom::Contour;
-use campanion_ir::{ClBlock, ClMotion, ClPath, CompensationMode, Event, MoveRole, Pose, ProcessKind, Vec3};
+use campanion_ir::{ClBlock, ClMotion, ClPath, CompensationMode, Event, MoveRole, Pose, ProcessKind, Program, Vec3};
 use campanion_path::{FillSpec, FillStyle, Tool as PathTool, plan_vector_fill};
+use campanion_post::PostDef;
 
 use crate::error::CliError;
 use crate::jobfile::{FillStyle as JobFill, JobFile, JobTool, Operation};
@@ -87,6 +90,38 @@ pub(crate) fn cut(job: &JobFile, op: &Operation, tool: &JobTool, contours: &[Con
     blocks.push(rapid(end.0, end.1, clearance)?);
     ClPath::try_new(Some(op.name().to_string()), Some(op.tool_id()), CompensationMode::Off, op.feeds(), None, Vec::new(), blocks)
         .map_err(|err| op_err(op, err))
+}
+
+/// Refuse a fill when the post cannot write the required power.
+///
+/// `None` is the default output. A post without `power_scale` drops the IR power, and the
+/// controller keeps whatever `S` it last had. This does not invent an `S` word.
+pub(crate) fn require_fill_power_post(post: Option<&PostDef>) -> Result<(), CliError> {
+    let scale = post.and_then(|item| item.power_scale());
+    if scale.is_some_and(|value| value.is_finite() && value > 0.0) {
+        return Ok(());
+    }
+    let name = post.map(|item| item.id()).unwrap_or("default");
+    Err(CliError::run(format!(
+        "laser fill needs a post with power_scale so the required power is written as an S word; `{name}` has none, and the beam would stay at the controller's last S. Nothing is written"
+    )))
+}
+
+/// True for a laser vector program (fill, profile, engrave). Raster sets power on each feed,
+/// and that path is left to the post's own per-move `S` words.
+pub(crate) fn guards_laser_rapids(program: &Program) -> bool {
+    let mut laser = false;
+    let mut per_move = false;
+    for path in program.toolpaths() {
+        for block in path.blocks() {
+            match block {
+                ClBlock::Event(Event::ProcessOn { process: ProcessKind::Laser, .. }) => laser = true,
+                ClBlock::Motion(motion) if motion.power().is_some() => per_move = true,
+                _ => {}
+            }
+        }
+    }
+    laser && !per_move
 }
 
 /// `Err` when a rapid is posted while the laser process is on.

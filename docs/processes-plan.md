@@ -192,6 +192,7 @@ with `M4 S0`, writes `M4 S{power}` and `M5`, scales IR power 0..1 by `power_scal
 S0..S1000, drops Z, and uses `process_cycle` per cut. A missing vector power is posted as S0,
 not full scale. A raster has to set every segment, so a missing value cannot become S1000 inside
 the image. Vector fill (`laser_fill`) hatches or offsets closed contours on that same post.
+A fill on a post with no `power_scale` is refused, because the power would not be written.
 `laser_raster` can also dither a PGM, PNG or JPEG to beam on/off. See `docs/job-file.md`.
 
 1. **IR.** No new process kind and no new axis. A feed move may carry the optional power from

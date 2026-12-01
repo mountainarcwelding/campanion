@@ -10,14 +10,18 @@ this release.
 
 - `laser_fill` fills closed contours with a kerf tool. `fill.style` is `hatch`, `offset` or
   `both`. `fill.step` and `power` are required. `fill.angle_deg` defaults to 0 on a hatch and is
-  rejected on offset-only. The beam centre stays at least half the kerf inside the true curve,
-  including on an arc: the path is inset by an extra chord tolerance so a chord cannot enter the
-  half-kerf clearance. Holes stay clear. Each line turns the laser on for the burn and off before
-  the rapid, including on the default output and on posts that do not cycle the beam themselves.
-  A posted file that still rapids with the beam on is refused and not written. Hatch lines cover
-  the inset region out to its edges. When `step` is wider than the kerf, the run warns that
-  uncut stripes will be left. Depth and the raster image keys are rejected. A profile or an
-  engrave that omits power still posts `S0` and warns.
+  rejected on offset-only. The beam centre stays at least half the kerf inside the true curve.
+  When any contour has an arc, the whole shape, straight edges included, is inset by one extra
+  chord tolerance so a chord cannot enter that clearance. Holes stay clear. Each line turns the
+  laser on for the burn and off before the rapid. Only a post with
+  `power_scale` can write that power: `grbl_laser` writes the scaled `S` word. The default
+  output and `grbl`, `linuxcnc`, `mach3`, `haas` and `plasma` have no `power_scale`, so a fill
+  on them is refused and nothing is written. No `S` value is invented. A profile or an engrave
+  on those posts is unchanged, including an omitted power that still posts `S0` and warns.
+  `campanion run`, `campanion post` and a GUI export refuse a laser vector program that still
+  rapids with the beam on, and write nothing. Hatch lines cover the inset region out to its
+  edges. When `step` is wider than the kerf, the run warns that uncut stripes will be left.
+  Depth and the raster image keys are rejected.
 - `laser_raster` accepts `.png`, `.jpg` and `.jpeg` as well as PGM. Width and height still place
   the image. A file DPI is not read, and a missing width or height still refuses the job. PNG
   and JPEG dimensions are read from the file header and an image over the pixel cap is refused
@@ -31,7 +35,10 @@ this release.
   already uses `sheet` and `nest` (laser, plasma, router, and the rest). Order is unchanged:
   input order, then lowest Y, then lowest X, then rotation index. Overlap is a filled-area
   intersection, so a shared edge with no area is allowed at gap 0 and a collinear overlap with
-  area is refused. The sheet margin, `gap`, and keep-outs (`tool_radius + gap`) still apply.
+  area is refused. A part that would sit inside another part's hole is refused as well: cutting
+  that hole frees the slug, and the nest does not reorder operations, so the contained part
+  cannot be guaranteed to be cut first. Nothing is written. The sheet margin, `gap`, and
+  keep-outs (`tool_radius + gap`) still apply.
   Open geometry falls back to its rectangle. Arcs are chorded at the job chord tolerance and the
   outline used for collision is grown by that tolerance. `x`, `y`, `width` and `height` in
   `campanion-nest/1` stay the placed bounds; a contour pack also writes `"shape": "contour"`.

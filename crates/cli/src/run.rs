@@ -546,14 +546,14 @@ fn emit_program(
             "this job runs on more than one head; post it with --post and a post that has a head-change sequence (linuxcnc, linuxcnc_router, plasma or grbl)",
         ));
     }
+    if job.operations().iter().any(|op| matches!(op.kind(), OperationKind::LaserFill)) {
+        crate::fill::require_fill_power_post(post)?;
+    }
     let setup = crate::profiles::post_setup(job)?;
     let text = match post {
         Some(post) => crate::post::render_with(doc.program(), post, job.tolerance().chord(), &setup)?,
         None => with_ngc_notice(setup.generic, campanion_ir::write_ngc(doc.program())?),
     };
-    if job.operations().iter().any(|op| matches!(op.kind(), OperationKind::LaserFill)) {
-        crate::fill::rapids_are_dark(&text).map_err(CliError::run)?;
-    }
     write_output(&args.output, &text)?;
     if setup.generic {
         crate::run::warn(crate::profiles::GENERIC_OUTPUT_WARNING)?;

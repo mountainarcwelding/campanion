@@ -1154,6 +1154,46 @@ mod tests {
     }
 
     #[test]
+    fn contour_part_inside_a_hole_is_refused() {
+        // P is 40×40 with a 20×20 hole. S is 10×10. Gap 1 puts S at (11, 11) inside the hole.
+        // Cutting the hole frees that slug, and the packer does not reorder operations.
+        let frame = crate::nest_shape::RegionPoly {
+            outer: vec![(0.0, 0.0), (40.0, 0.0), (40.0, 40.0), (0.0, 40.0)],
+            holes: vec![vec![(10.0, 10.0), (30.0, 10.0), (30.0, 30.0), (10.0, 30.0)]],
+        };
+        let small = crate::nest_shape::RegionPoly { outer: vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)], holes: Vec::new() };
+        let mut host = part("p", 40.0, 40.0, &[0.0]);
+        host.regions = vec![frame];
+        let mut slug = part("s", 10.0, 10.0, &[0.0]);
+        slug.regions = vec![small];
+        let input = sheet(40.0, 40.0, 1.0, 0.0, 0.0, Vec::new(), vec![host, slug]);
+        let err = crate::nest_shape::pack(&input).expect_err("in the hole");
+        assert!(err.to_string().contains("hole"), "{err}");
+        assert!(err.to_string().contains("`s`"), "{err}");
+        // The rectangle packer never looks inside the hole. S does not fit beside P.
+        let err = pack(&input).expect_err("rectangle");
+        assert!(err.to_string().contains("does not fit"), "{err}");
+    }
+
+    #[test]
+    fn contour_part_beside_a_frame_stays_outside_the_hole() {
+        let frame = crate::nest_shape::RegionPoly {
+            outer: vec![(0.0, 0.0), (40.0, 0.0), (40.0, 40.0), (0.0, 40.0)],
+            holes: vec![vec![(10.0, 10.0), (30.0, 10.0), (30.0, 30.0), (10.0, 30.0)]],
+        };
+        let small = crate::nest_shape::RegionPoly { outer: vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)], holes: Vec::new() };
+        let mut host = part("p", 40.0, 40.0, &[0.0]);
+        host.regions = vec![frame];
+        let mut slug = part("s", 10.0, 10.0, &[0.0]);
+        slug.regions = vec![small];
+        let input = sheet(80.0, 40.0, 1.0, 0.0, 0.0, Vec::new(), vec![host, slug]);
+        let poses = crate::nest_shape::pack(&input).expect("beside");
+        near(poses[1].x, 41.0);
+        near(poses[1].y, 0.0);
+        assert_eq!(poses, crate::nest_shape::pack(&input).expect("again"));
+    }
+
+    #[test]
     fn contour_c_and_rotated_triangle_do_not_share_area() {
         // T9: C at (0, 0). The triangle's only allowed rotation is 90°, and at (0, 0) its
         // vertices lie on the C while the interiors still overlap.

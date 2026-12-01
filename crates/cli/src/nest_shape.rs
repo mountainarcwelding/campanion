@@ -6,7 +6,9 @@
 //! are at least `gap` apart (keep-outs use `tool_radius + gap`). The search is the rectangle
 //! packer's bottom-left candidates plus translations that put a vertex of the moving part on a
 //! vertex of a part already placed. It is not a yield optimiser. Open contours fall back to
-//! the axis-aligned rectangle so a stray line cannot overlap a neighbour.
+//! the axis-aligned rectangle so a stray line cannot overlap a neighbour. A part that lands
+//! inside another part's hole is refused: cutting the hole would free the slug, and this
+//! packer does not reorder the job's operations.
 //!
 //! Arcs are chorded at the job chord tolerance (or the linear tolerance when the chord is 0).
 //! The toolpaths themselves stay exact; only the packer's collision outline is chorded, and it
@@ -139,10 +141,19 @@ pub(crate) fn check(input: &PackInput, placements: &[Placement]) -> Result<(), n
             let Some(other) = placed.get(other_index) else {
                 continue;
             };
+            let a = placements.get(index).map(|item| item.name.as_str()).unwrap_or("");
+            let b = placements.get(other_index).map(|item| item.name.as_str()).unwrap_or("");
             if regions_conflict(polys, other, input.gap)? {
-                let a = placements.get(index).map(|item| item.name.as_str()).unwrap_or("");
-                let b = placements.get(other_index).map(|item| item.name.as_str()).unwrap_or("");
                 return Err(nest::NestError(format!("nest: parts `{a}` and `{b}` are closer than the gap ({} mm)", input.gap)));
+            }
+            // A part inside a hole does not overlap the host's filled area. Cutting that hole
+            // frees the slug, and this packer does not reorder operations, so the contained
+            // part cannot be guaranteed to be cut first.
+            if part_in_hole(polys, other)? {
+                return Err(hole_order_error(a, b));
+            }
+            if part_in_hole(other, polys)? {
+                return Err(hole_order_error(b, a));
             }
         }
         let need = input.tool_radius + input.gap;
@@ -271,6 +282,27 @@ fn keep_poly(rect: &PackRect) -> Vec<RegionPoly> {
         outer: vec![(rect.min_x, rect.min_y), (rect.max_x, rect.min_y), (rect.max_x, rect.max_y), (rect.min_x, rect.max_y)],
         holes: Vec::new(),
     }]
+}
+
+fn hole_order_error(inner: &str, host: &str) -> nest::NestError {
+    nest::NestError(format!(
+        "nest: part `{inner}` sits inside a hole of `{host}`. Cutting that hole would free the slug before `{inner}` is cut, and this nest cannot put `{inner}` first. Refusing the nest"
+    ))
+}
+
+/// True when `inner` has filled area inside a hole of `host`. Edge contact with no area is not a hit.
+fn part_in_hole(inner: &[RegionPoly], host: &[RegionPoly]) -> Result<bool, nest::NestError> {
+    for region in host {
+        for hole in &region.holes {
+            let void = RegionPoly { outer: hole.clone(), holes: Vec::new() };
+            for piece in inner {
+                if areas_overlap(piece, &void)? {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn regions_conflict(left: &[RegionPoly], right: &[RegionPoly], gap: f64) -> Result<bool, nest::NestError> {

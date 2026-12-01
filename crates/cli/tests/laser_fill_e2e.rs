@@ -57,14 +57,13 @@ fn job(svg_hash: &str, fill: &str, power: &str) -> String {
 }
 
 #[test]
-fn rapids_stay_dark_on_the_default_output_and_on_mill_posts() -> Result<(), String> {
+fn fill_is_refused_when_the_post_cannot_write_power() -> Result<(), String> {
     let dir = temp_dir("campanion-laser-fill-posts")?;
     let svg = square_svg();
     fs::write(dir.join("part.svg"), svg).map_err(|err| err.to_string())?;
-    // step equals the kerf so the stripe warning stays quiet and the check is only the beam.
     let text = job(&fnv(svg.as_bytes()), r#"{"style": "hatch", "step": 0.2}"#, r#""power": 0.4,"#);
     fs::write(dir.join("job.json"), &text).map_err(|err| err.to_string())?;
-    let posts: &[Option<&str>] = &[None, Some("grbl"), Some("linuxcnc"), Some("mach3"), Some("haas"), Some("grbl_laser")];
+    let posts: &[Option<&str>] = &[None, Some("grbl"), Some("linuxcnc"), Some("mach3"), Some("haas"), Some("plasma")];
     for post in posts {
         let name = post.unwrap_or("default");
         let out = dir.join(format!("{name}.nc"));
@@ -81,14 +80,95 @@ fn rapids_stay_dark_on_the_default_output_and_on_mill_posts() -> Result<(), Stri
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let result = campanion().args(&arg_refs).output().map_err(|err| err.to_string())?;
         let stderr = String::from_utf8_lossy(&result.stderr);
-        if result.status.code() != Some(0) {
-            return Err(format!("{name} failed: {stderr}"));
-        }
-        let posted = fs::read_to_string(&out).map_err(|err| err.to_string())?;
-        assert_beam_off_on_travels(&posted).map_err(|err| format!("{name}: {err}"))?;
-        assert!(posted.contains("G0"), "{name} posted no rapid\n{posted}");
-        assert!(posted.contains("M5"), "{name} never turned the beam off\n{posted}");
+        assert_ne!(result.status.code(), Some(0), "{name} wrote a fill with no S word: {stderr}");
+        assert!(stderr.contains("power_scale"), "{name}: {stderr}");
+        assert!(!out.exists(), "{name} wrote {}", out.display());
     }
+    Ok(())
+}
+
+#[test]
+fn grbl_laser_writes_the_scaled_fill_power() -> Result<(), String> {
+    let dir = temp_dir("campanion-laser-fill-scale")?;
+    let svg = square_svg();
+    fs::write(dir.join("part.svg"), svg).map_err(|err| err.to_string())?;
+    let text = job(&fnv(svg.as_bytes()), r#"{"style": "hatch", "step": 0.2}"#, r#""power": 0.4,"#);
+    fs::write(dir.join("job.json"), &text).map_err(|err| err.to_string())?;
+    let out = dir.join("out.nc");
+    let result = campanion()
+        .args(["run", dir.join("job.json").to_str().expect("utf8"), "-o", out.to_str().expect("utf8"), "--post", "grbl_laser"])
+        .output()
+        .map_err(|err| err.to_string())?;
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    if result.status.code() != Some(0) {
+        return Err(format!("grbl_laser failed: {stderr}"));
+    }
+    let posted = fs::read_to_string(&out).map_err(|err| err.to_string())?;
+    assert!(posted.contains("M4 S400"), "{posted}");
+    assert_beam_off_on_travels(&posted)?;
+    Ok(())
+}
+
+#[test]
+fn post_refuses_a_fill_when_the_beam_stays_on_for_a_rapid() -> Result<(), String> {
+    let dir = temp_dir("campanion-laser-fill-post")?;
+    let svg = square_svg();
+    fs::write(dir.join("part.svg"), svg).map_err(|err| err.to_string())?;
+    let text = job(&fnv(svg.as_bytes()), r#"{"style": "hatch", "step": 0.2}"#, r#""power": 0.4,"#);
+    fs::write(dir.join("job.json"), &text).map_err(|err| err.to_string())?;
+    let ir = dir.join("fill.json");
+    let good = dir.join("good.nc");
+    let ran = campanion()
+        .args([
+            "run",
+            dir.join("job.json").to_str().expect("utf8"),
+            "-o",
+            good.to_str().expect("utf8"),
+            "--ir",
+            ir.to_str().expect("utf8"),
+            "--post",
+            "grbl_laser",
+        ])
+        .output()
+        .map_err(|err| err.to_string())?;
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    if ran.status.code() != Some(0) {
+        return Err(format!("seed run failed: {stderr}"));
+    }
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../post/posts/grbl_laser.json");
+    let mut spec = fs::read_to_string(&source).map_err(|err| err.to_string())?;
+    let laser_off = "\"laser\": { \"on\": [\"M4 S{power}\"], \"off\": [\"M5\"] }";
+    let comment_off = "\"laser\": { \"on\": [\"M4 S{power}\"], \"off\": [\"(beam off)\"] }";
+    if !spec.contains(laser_off) {
+        return Err("grbl_laser laser off template changed".into());
+    }
+    spec = spec.replace(laser_off, comment_off);
+    let bad_post = dir.join("comment_off.json");
+    fs::write(&bad_post, spec).map_err(|err| err.to_string())?;
+    let refused = dir.join("bad.nc");
+    let posted = campanion()
+        .args(["post", ir.to_str().expect("utf8"), "--post", bad_post.to_str().expect("utf8"), "-o", refused.to_str().expect("utf8")])
+        .output()
+        .map_err(|err| err.to_string())?;
+    let stderr = String::from_utf8_lossy(&posted.stderr);
+    assert_ne!(posted.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("beam"), "{stderr}");
+    assert!(!refused.exists(), "campanion post wrote {}", refused.display());
+    let ran_bad = campanion()
+        .args([
+            "run",
+            dir.join("job.json").to_str().expect("utf8"),
+            "-o",
+            dir.join("run-bad.nc").to_str().expect("utf8"),
+            "--post",
+            bad_post.to_str().expect("utf8"),
+        ])
+        .output()
+        .map_err(|err| err.to_string())?;
+    let stderr = String::from_utf8_lossy(&ran_bad.stderr);
+    assert_ne!(ran_bad.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("beam"), "{stderr}");
+    assert!(!dir.join("run-bad.nc").exists(), "campanion run wrote the hot rapid");
     Ok(())
 }
 
@@ -207,4 +287,49 @@ fn omitted_power_and_a_missing_step_write_nothing() -> Result<(), String> {
     assert!(stderr.contains("step") || stderr.contains("fill"), "{stderr}");
     assert!(!refused.exists(), "refused job wrote {}", refused.display());
     Ok(())
+}
+
+#[test]
+fn an_arc_insets_the_straight_hatch_by_the_chord_tolerance() -> Result<(), String> {
+    let dir = temp_dir("campanion-laser-fill-chord")?;
+    let straight = r#"<svg xmlns="http://www.w3.org/2000/svg" width="30mm" height="20mm" viewBox="0 0 30 20"><g id="PART"><path d="M 0 0 H 30 V 20 H 0 Z"/></g></svg>"#;
+    // One rounded corner. The opposite edge stays straight, and the whole shape takes the extra 0.01 mm.
+    let curved = r#"<svg xmlns="http://www.w3.org/2000/svg" width="30mm" height="20mm" viewBox="0 0 30 20"><g id="PART"><path d="M 0 0 H 25 A 5 5 0 0 1 30 5 V 20 H 0 Z"/></g></svg>"#;
+    let straight_y = hatch_min_y(&dir, "straight.svg", straight)?;
+    let curved_y = hatch_min_y(&dir, "curved.svg", curved)?;
+    assert!((straight_y - 0.1).abs() < 1.0e-4, "straight hatch Y {straight_y}");
+    assert!((curved_y - straight_y - 0.01).abs() < 1.0e-3, "arc hatch Y {curved_y}, straight {straight_y}");
+    Ok(())
+}
+
+fn hatch_min_y(dir: &std::path::Path, file: &str, svg: &str) -> Result<f64, String> {
+    fs::write(dir.join(file), svg).map_err(|err| err.to_string())?;
+    let text = job(&fnv(svg.as_bytes()), r#"{"style": "hatch", "step": 1}"#, r#""power": 0.4,"#).replace("part.svg", file);
+    let job_path = dir.join(format!("{file}.json"));
+    fs::write(&job_path, text).map_err(|err| err.to_string())?;
+    let out = dir.join(format!("{file}.nc"));
+    let result = campanion()
+        .args(["run", job_path.to_str().expect("utf8"), "-o", out.to_str().expect("utf8"), "--post", "grbl_laser"])
+        .output()
+        .map_err(|err| err.to_string())?;
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    if result.status.code() != Some(0) {
+        return Err(format!("{file} failed: {stderr}"));
+    }
+    let posted = fs::read_to_string(&out).map_err(|err| err.to_string())?;
+    let mut min_y = f64::INFINITY;
+    for line in posted.lines() {
+        let body = line.split('(').next().unwrap_or(line);
+        if !body.split_whitespace().any(|word| word == "G1" || word.starts_with("G1")) {
+            continue;
+        }
+        if let Some(word) = body.split_whitespace().find(|word| word.starts_with('Y')) {
+            let y: f64 = word[1..].parse().map_err(|err| format!("{err}"))?;
+            min_y = min_y.min(y);
+        }
+    }
+    if !min_y.is_finite() {
+        return Err(format!("{file} posted no hatch Y\n{posted}"));
+    }
+    Ok(min_y)
 }
