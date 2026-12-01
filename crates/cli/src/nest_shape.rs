@@ -228,16 +228,7 @@ fn first_pose(input: &PackInput, placed: &[Placed], part: &PackPart) -> Result<O
     if raw.len() > MAX_CANDIDATES {
         return Err(nest::NestError(format!("nest: too many placement candidates: {} > {MAX_CANDIDATES}", raw.len())));
     }
-    raw.sort_by(|left, right| campanion_geom::cmp_float_key(left.1, right.1).then(campanion_geom::cmp_float_key(left.0, right.0)));
-    let mut unique = Vec::new();
-    for pose in raw {
-        if unique.last().is_some_and(|prev: &(f64, f64)| {
-            campanion_geom::cmp_float_key(prev.0, pose.0).then(campanion_geom::cmp_float_key(prev.1, pose.1)).is_eq()
-        }) {
-            continue;
-        }
-        unique.push(pose);
-    }
+    let unique = order_candidates(raw);
     for (x, y) in unique {
         for shape in &prepared {
             let collision = translate(&shape.collision, x, y);
@@ -251,6 +242,25 @@ fn first_pose(input: &PackInput, placed: &[Placed], part: &PackPart) -> Result<O
         }
     }
     Ok(None)
+}
+
+/// Lowest Y, then lowest X. The order is `total_cmp`, which is transitive.
+///
+/// Near-duplicate poses are dropped afterwards. Comparing them as equal inside `sort_by`
+/// is not a total order: a chain of values each inside the float-key band of its neighbour
+/// can have ends that are not equal, and the debug sort panics.
+pub(crate) fn order_candidates(mut raw: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    raw.sort_by(|left, right| left.1.total_cmp(&right.1).then(left.0.total_cmp(&right.0)));
+    let mut unique = Vec::new();
+    for pose in raw {
+        if unique.last().is_some_and(|prev: &(f64, f64)| {
+            campanion_geom::cmp_float_key(prev.0, pose.0).then(campanion_geom::cmp_float_key(prev.1, pose.1)).is_eq()
+        }) {
+            continue;
+        }
+        unique.push(pose);
+    }
+    unique
 }
 
 fn push_vertex_pairs(raw: &mut Vec<(f64, f64)>, fixed: &[(f64, f64)], prepared: &[Prepared], clearance: f64) {

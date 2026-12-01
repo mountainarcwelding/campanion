@@ -814,7 +814,9 @@ fn quarter_turns(rotation_deg: f64) -> Option<u8> {
 }
 
 pub(crate) fn unique_sorted(mut values: Vec<f64>) -> Vec<f64> {
-    values.sort_by(|left, right| cmp_float_key(*left, *right));
+    // `total_cmp` is a total order. `cmp_float_key` is not: values inside its band compare
+    // equal, and a chain of those bands is not transitive, so `sort_by` panics in debug.
+    values.sort_by(|left, right| left.total_cmp(right));
     let mut out = Vec::with_capacity(values.len());
     for value in values {
         if out.last().is_some_and(|prev| cmp_float_key(*prev, value) == Ordering::Equal) {
@@ -1325,6 +1327,31 @@ mod tests {
         assert!(place.y + 1.0e-9 >= margin - 1.0e-6, "y {} past margin {margin}", place.y);
         assert!(place.x + place.width <= sheet_w - margin + 1.0e-6, "right {} past {}", place.x + place.width, sheet_w - margin);
         assert!(place.y + place.height <= sheet_h - margin + 1.0e-6, "top {} past {}", place.y + place.height, sheet_h - margin);
+    }
+
+    #[test]
+    fn candidate_sort_accepts_an_epsilon_chain_that_is_not_all_equal() {
+        // Each step is inside the 1e-9 float-key band of its neighbour. The ends are not.
+        // A `sort_by` that treats the band as Equal panics on a chain this long.
+        let step = 6.0e-10;
+        let mut raw = Vec::new();
+        for index in 0..96 {
+            let y = 1.0 + step * f64::from(index);
+            let x = 2.0 + step * f64::from(index);
+            raw.push((x, y));
+            raw.push((y, x));
+        }
+        let ordered = crate::nest_shape::order_candidates(raw);
+        assert!(ordered.len() > 2, "the chain collapsed to {:?}", ordered.len());
+        for pair in ordered.windows(2) {
+            let order = pair[0].1.total_cmp(&pair[1].1).then(pair[0].0.total_cmp(&pair[1].0));
+            assert_ne!(order, std::cmp::Ordering::Greater, "{pair:?}");
+        }
+        let axis = unique_sorted((0..96).map(|index| 1.0 + step * f64::from(index)).collect());
+        assert!(axis.len() > 2, "{axis:?}");
+        for pair in axis.windows(2) {
+            assert_ne!(pair[0].total_cmp(&pair[1]), std::cmp::Ordering::Greater);
+        }
     }
 
     fn circle_outlines(cx: f64, cy: f64, radius: f64, start: f64, tol: &Tolerance) -> crate::nest_shape::Outlines {

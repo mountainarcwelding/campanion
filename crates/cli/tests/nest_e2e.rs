@@ -336,6 +336,16 @@ fn two_circles_stay_inside_a_tight_sheet() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn the_sixty_one_degree_circles_do_not_panic() -> Result<(), String> {
+    // Start near 61 degrees. Neighbour-vertex candidates form a chain that is not a total
+    // order under an epsilon-Equal sort, which panics in debug.
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><g id="A"><path d="M51.599872 52.886245 A3.3 3.3 0 1 0 48.400128 47.113755 A3.3 3.3 0 1 0 51.599872 52.886245 Z"/></g><g id="B"><path d="M151.599872 52.886245 A3.3 3.3 0 1 0 148.400128 47.113755 A3.3 3.3 0 1 0 151.599872 52.886245 Z"/></g></svg>"#;
+    tight_circles("nest-61-14", svg, 14.202, 7.5, 0.0, 1.0)?;
+    tight_circles("nest-61-16", svg, 16.204, 9.1, 1.0, 1.0)?;
+    Ok(())
+}
+
 fn tight_circles(dir_name: &str, svg: &str, width: f64, height: f64, margin: f64, gap: f64) -> Result<(), String> {
     let dir = temp_dir(dir_name)?;
     std::fs::write(dir.join("parts.svg"), svg).map_err(|err| err.to_string())?;

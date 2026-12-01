@@ -49,7 +49,9 @@ this release.
   sheet test is the placed bounds, the true axis-aligned extent including the bulge of every arc,
   so a circle or a round hole can sit on the margin, including when it is the first part, and a
   later part cannot be placed past the margin or the sheet edge. Chord vertices alone are not
-  that test. The collision outline is grown by the same tolerance and is used for the gap,
+  that test. Candidate poses are ordered with `total_cmp`. Near-duplicates are dropped after
+  that sort; they are not compared as equal inside it. The collision outline is grown by the
+  same tolerance and is used for the gap,
   overlap and keep-out tests. `x`, `y`, `width` and `height` in
   `campanion-nest/1` stay the placed bounds; a contour pack also writes `"shape": "contour"`.
   The same input places the same way. This is not a yield optimiser. Omitted `shape` remains the
