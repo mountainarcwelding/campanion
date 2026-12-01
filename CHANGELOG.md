@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## 0.38.1 — 2026-12-01
+
 ### Added
 
 - Placeholder calibration models in `examples/cal/`: `cal_dim`, `cal_fdm_bridge`, `cal_sla_fine`,
