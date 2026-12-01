@@ -348,7 +348,9 @@ fn old_ir_files_load_and_reserialize_byte_identically() {
         assert!(!json.contains("\"continuous\""), "{rel} gained a continuous field");
         assert!(!json.contains("\"max_axis_step_deg\""), "{rel} gained max_axis_step_deg");
         assert!(!json.contains("\"singular_cone_deg\""), "{rel} gained singular_cone_deg");
+        assert!(!json.contains("\"laser_fill\""), "{rel} gained laser_fill");
         assert!(doc.program().toolpaths().iter().all(|path| !path.continuous()), "{rel}");
+        assert!(doc.program().toolpaths().iter().all(|path| !path.laser_fill()), "{rel}");
         assert!(doc.program().toolpaths().iter().all(|path| path.singular_cone_deg() == 1.0), "{rel}");
         assert_eq!(doc.program().max_axis_step_deg(), 5.0, "{rel}");
         campanion_testsupport::ir_json_close(&json, &original).unwrap_or_else(|err| panic!("{rel}: {err}"));
@@ -363,7 +365,20 @@ fn continuous_flag_defaults_are_omitted_and_out_of_range_steps_are_rejected() {
     assert!(!json.contains("continuous"), "{json}");
     assert!(!json.contains("max_axis_step_deg"), "{json}");
     assert!(!json.contains("singular_cone_deg"), "{json}");
+    assert!(!json.contains("laser_fill"), "{json}");
     assert_eq!(Document::from_json(&json).expect("load").program().max_axis_step_deg(), 5.0);
+
+    let marked = rapid_path(Pose::new(Vec3::ZERO, Vec3::Z).expect("pose")).with_laser_fill(true);
+    let marked_doc =
+        Document::new(Program::try_new(None, Vec::new(), None, vec![marked], Vec::new(), Vec::new(), None).expect("program")).expect("doc");
+    let marked_json = marked_doc.to_json().expect("json");
+    assert!(marked_json.contains("\"laser_fill\":true"), "{marked_json}");
+    assert!(Document::from_json(&marked_json).expect("reload").program().toolpaths()[0].laser_fill());
+    let mut unmarked = serde_json::to_value(&marked_doc).expect("value");
+    unmarked["program"]["toolpaths"][0].as_object_mut().expect("path").remove("laser_fill");
+    let restored = Document::from_json(&serde_json::to_string(&unmarked).expect("text")).expect("old shape");
+    assert!(!restored.program().toolpaths()[0].laser_fill());
+    assert!(!restored.to_json().expect("again").contains("laser_fill"));
 
     let pose = Pose::new(Vec3::ZERO, Vec3::Z).expect("pose");
     let path = rapid_path(pose).with_continuous(true).with_singular_cone_deg(2.5).expect("cone");

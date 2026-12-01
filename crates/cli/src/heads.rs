@@ -535,6 +535,7 @@ fn op_kind_word(kind: &OperationKind) -> &'static str {
         OperationKind::Wrap => "wrap",
         OperationKind::RotaryFinish => "rotary_finish",
         OperationKind::LaserRaster => "laser_raster",
+        OperationKind::LaserFill => "laser_fill",
     }
 }
 

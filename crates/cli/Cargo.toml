@@ -31,6 +31,8 @@ campanion-turn.workspace = true
 campanion-link.workspace = true
 campanion-stream = { path = "../stream", features = ["serial"] }
 serde_json.workspace = true
+png = "0.18.1"
+jpeg-decoder = "0.3.2"
 
 [dev-dependencies]
 campanion-ir.workspace = true

@@ -601,12 +601,23 @@ impl NestKeepOut {
     }
 }
 
+/// How outlines are packed. `Rect` is the axis-aligned packer. `Contour` uses the closed
+/// outlines and does not claim an optimal yield.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NestShape {
+    /// Axis-aligned rectangles.
+    Rect,
+    /// Closed contours. Open geometry falls back to its rectangle.
+    Contour,
+}
+
 /// Part spacing and clamp rectangles for one sheet.
 ///
 /// Lengths are millimetres. `tool_radius` is `None` when the file omits it; the run then uses
 /// half the largest tool diameter or kerf.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Nest {
+    shape: NestShape,
     gap: f64,
     margin: f64,
     tool_radius: Option<f64>,
@@ -615,7 +626,12 @@ pub struct Nest {
 }
 
 impl Nest {
-    /// Minimum space between part rectangles, millimetres.
+    /// `rect` when the file omits `shape`.
+    pub fn shape(&self) -> NestShape {
+        self.shape
+    }
+
+    /// Minimum space between parts, millimetres.
     pub fn gap(&self) -> f64 {
         self.gap
     }
@@ -837,8 +853,10 @@ pub enum OperationKind {
     Wrap,
     /// Continuous rotary finish around the job rotary axis. No layers and no side.
     RotaryFinish,
-    /// Raster a PGM beside the job with per-move laser power. No layers and no side.
+    /// Raster a bitmap beside the job with per-move laser power. No layers and no side.
     LaserRaster,
+    /// Fill closed contours with hatch lines, inward offsets, or both. A laser or torch kerf.
+    LaserFill,
 }
 
 /// How consecutive rotary-finish passes are joined.
@@ -875,6 +893,27 @@ pub(crate) struct LaserRasterGeom {
     overscan: f64,
     scanning_offset: f64,
     map: campanion_path::GreyMap,
+    dither: Option<campanion_path::DitherMode>,
+}
+
+/// How a laser fill covers a closed shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FillStyle {
+    /// Parallel lines.
+    Hatch,
+    /// Inward offsets of the boundary.
+    Offset,
+    /// Offset rings and a hatch of the same region.
+    Both,
+}
+
+/// Hatch and offset parameters for a [`OperationKind::LaserFill`]. Lengths are millimetres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LaserFillGeom {
+    style: FillStyle,
+    step: f64,
+    /// Radians from +X. Used by hatch and by both.
+    angle: f64,
 }
 
 impl LaserRasterGeom {
@@ -912,6 +951,25 @@ impl LaserRasterGeom {
 
     pub(crate) fn map(&self) -> &campanion_path::GreyMap {
         &self.map
+    }
+
+    /// Binary dither. `None` keeps grayscale.
+    pub(crate) fn dither(&self) -> Option<&campanion_path::DitherMode> {
+        self.dither.as_ref()
+    }
+}
+
+impl LaserFillGeom {
+    pub(crate) fn style(self) -> FillStyle {
+        self.style
+    }
+
+    pub(crate) fn step(self) -> f64 {
+        self.step
+    }
+
+    pub(crate) fn angle(self) -> f64 {
+        self.angle
     }
 }
 
@@ -1094,6 +1152,8 @@ pub struct Operation {
     tool_axis: Option<ToolAxis>,
     /// Raster placement. `None` except on a laser raster.
     raster: Option<LaserRasterGeom>,
+    /// Vector fill. `None` except on a laser fill.
+    fill: Option<LaserFillGeom>,
     /// Named abrasive auxiliary on a kerf profile. False when the file omits `abrasive`.
     abrasive: bool,
     /// Named preheat and cutting-oxygen auxiliaries on a kerf profile. False when omitted.
@@ -1236,6 +1296,11 @@ impl Operation {
     /// Raster placement. `None` except on a laser raster.
     pub(crate) fn raster(&self) -> Option<&LaserRasterGeom> {
         self.raster.as_ref()
+    }
+
+    /// Vector fill parameters. `None` except on a laser fill.
+    pub(crate) fn fill(&self) -> Option<LaserFillGeom> {
+        self.fill
     }
 
     /// Layer names in the source part. Unique within this operation, case-sensitive.
@@ -2976,7 +3041,15 @@ fn parse_nest(value: Option<&Value>, scale: f64, operations: &[Operation]) -> Re
         return Ok(None);
     };
     let map = object(value, "nest").map_err(from_cli)?;
-    check_keys(map, &["gap", "margin", "tool_radius", "keep_out", "parts"], "nest").map_err(from_cli)?;
+    check_keys(map, &["shape", "gap", "margin", "tool_radius", "keep_out", "parts"], "nest").map_err(from_cli)?;
+    let shape = match optional(map, "shape") {
+        None => NestShape::Rect,
+        Some(value) => match as_str(value, "nest shape").map_err(from_cli)? {
+            "rect" => NestShape::Rect,
+            "contour" => NestShape::Contour,
+            other => return Err(JobFileError::invalid(format!("unknown nest shape `{other}`"))),
+        },
+    };
     let gap = match optional(map, "gap") {
         Some(value) => cap_under(non_negative_length(value, scale, "nest gap")?, MAX_MM, "nest gap")?,
         None => 0.0,
@@ -2991,7 +3064,7 @@ fn parse_nest(value: Option<&Value>, scale: f64, operations: &[Operation]) -> Re
     };
     let keep_out = parse_keep_outs(optional(map, "keep_out"), scale)?;
     let parts = parse_nest_parts(optional(map, "parts"), scale, operations)?;
-    Ok(Some(Nest { gap, margin, tool_radius, keep_out, parts }))
+    Ok(Some(Nest { shape, gap, margin, tool_radius, keep_out, parts }))
 }
 
 fn parse_keep_outs(value: Option<&Value>, scale: f64) -> Result<Vec<NestKeepOut>, JobFileError> {
@@ -3203,6 +3276,8 @@ fn parse_operation(value: &Value, scale: f64, tools: &[JobTool]) -> Result<Opera
             "overscan",
             "scanning_offset",
             "grey_map",
+            "dither",
+            "fill",
             "abrasive",
             "preheat",
             "min_preheat",
@@ -3264,10 +3339,16 @@ fn parse_operation(value: &Value, scale: f64, tools: &[JobTool]) -> Result<Opera
     if matches!(kind, OperationKind::LaserRaster) {
         return Ok(attach_plane(with_speed(with_index(finish_laser_raster(name, map, scale, tools)?, index_deg), speed), plane));
     }
-    for key in ["image", "origin", "height", "pixel_size", "step", "overscan", "scanning_offset", "grey_map"] {
+    if matches!(kind, OperationKind::LaserFill) {
+        return Ok(attach_plane(with_speed(with_index(finish_laser_fill(name, map, scale, tools)?, index_deg), speed), plane));
+    }
+    for key in ["image", "origin", "height", "pixel_size", "step", "overscan", "scanning_offset", "grey_map", "dither"] {
         if optional(map, key).is_some() {
             return Err(JobFileError::invalid(format!("{key} is only valid on a laser raster")));
         }
+    }
+    if optional(map, "fill").is_some() {
+        return Err(JobFileError::invalid("fill is only valid on a laser fill"));
     }
     if optional(map, "sample_step").is_some() {
         return Err(JobFileError::invalid("sample_step is only valid on a surface"));
@@ -3388,6 +3469,7 @@ fn parse_operation(value: &Value, scale: f64, tools: &[JobTool]) -> Result<Opera
         compensation,
         tool_axis: None,
         raster: None,
+        fill: None,
         abrasive,
         preheat,
         min_preheat,
@@ -3531,6 +3613,7 @@ fn finish_surface(name: String, map: &Map<String, Value>, scale: f64, tools: &[J
         compensation: Compensation::Computed,
         tool_axis,
         raster: None,
+        fill: None,
         abrasive: false,
         preheat: false,
         min_preheat: None,
@@ -3784,6 +3867,7 @@ fn finish_rough(name: String, map: &Map<String, Value>, scale: f64, tools: &[Job
         compensation: Compensation::Computed,
         tool_axis: None,
         raster: None,
+        fill: None,
         abrasive: false,
         preheat: false,
         min_preheat: None,
@@ -3924,6 +4008,7 @@ fn finish_waterline(name: String, map: &Map<String, Value>, scale: f64, tools: &
         compensation: Compensation::Computed,
         tool_axis: None,
         raster: None,
+        fill: None,
         abrasive: false,
         preheat: false,
         min_preheat: None,
@@ -4035,6 +4120,7 @@ fn finish_wrap(name: String, map: &Map<String, Value>, scale: f64, tools: &[JobT
         compensation: Compensation::Computed,
         tool_axis: None,
         raster: None,
+        fill: None,
         abrasive: false,
         preheat: false,
         min_preheat: None,
@@ -4172,6 +4258,7 @@ fn finish_rotary(name: String, map: &Map<String, Value>, scale: f64, tools: &[Jo
         compensation: Compensation::Computed,
         tool_axis: None,
         raster: None,
+        fill: None,
         abrasive: false,
         preheat: false,
         min_preheat: None,
@@ -4217,6 +4304,7 @@ fn reject_laser_raster_foreign_keys(map: &Map<String, Value>) -> Result<(), JobF
         "tabs",
         "tool_axis",
         "pixel_size",
+        "fill",
     ] {
         if optional(map, key).is_some() {
             return Err(JobFileError::invalid(format!("{key} is not valid on a laser raster")));
@@ -4233,8 +4321,8 @@ fn finish_laser_raster(name: String, map: &Map<String, Value>, scale: f64, tools
     };
     let image = as_str(require(map, "image").map_err(from_cli)?, "image").map_err(from_cli)?;
     check_source_path(image)?;
-    if !image.to_ascii_lowercase().ends_with(".pgm") {
-        return Err(JobFileError::invalid("laser raster image must be a .pgm file"));
+    if !raster_image_extension(image) {
+        return Err(JobFileError::invalid("laser raster image must be a .pgm, .png, .jpg or .jpeg file"));
     }
     let origin = parse_xy(require(map, "origin").map_err(from_cli)?, scale, "origin")?;
     let width = positive_length(require(map, "width").map_err(from_cli)?, scale, "width")?;
@@ -4268,6 +4356,7 @@ fn finish_laser_raster(name: String, map: &Map<String, Value>, scale: f64, tools
         None => 0.0,
     };
     let map_kind = parse_grey_map(optional(map, "grey_map"))?;
+    let dither = parse_dither(optional(map, "dither"))?;
     let feeds = parse_operation_feeds(require(map, "feeds").map_err(from_cli)?, scale)?;
     let params = parse_timing(map, scale, tool, OperationKind::LaserRaster)?;
     Ok(Operation {
@@ -4309,7 +4398,19 @@ fn finish_laser_raster(name: String, map: &Map<String, Value>, scale: f64, tools
         cut_direction: CutDirection::Climb,
         compensation: Compensation::Computed,
         tool_axis: None,
-        raster: Some(LaserRasterGeom { image: image.to_string(), origin, width, height, angle, step, overscan, scanning_offset, map: map_kind }),
+        raster: Some(LaserRasterGeom {
+            image: image.to_string(),
+            origin,
+            width,
+            height,
+            angle,
+            step,
+            overscan,
+            scanning_offset,
+            map: map_kind,
+            dither,
+        }),
+        fill: None,
         abrasive: false,
         preheat: false,
         min_preheat: None,
@@ -4364,6 +4465,187 @@ fn parse_grey_map(value: Option<&Value>) -> Result<campanion_path::GreyMap, JobF
         }
         other => Err(JobFileError::invalid(format!("unknown grey_map type `{other}`"))),
     }
+}
+
+fn raster_image_extension(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".pgm") || lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg")
+}
+
+fn parse_dither(value: Option<&Value>) -> Result<Option<campanion_path::DitherMode>, JobFileError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if let Some(text) = value.as_str() {
+        return match text {
+            "bayer" => Ok(Some(campanion_path::DitherMode::Bayer)),
+            "floyd_steinberg" => Ok(Some(campanion_path::DitherMode::FloydSteinberg)),
+            "atkinson" => Ok(Some(campanion_path::DitherMode::Atkinson)),
+            "threshold" => Err(JobFileError::invalid("dither threshold needs a threshold in 0..=1")),
+            _ => Err(JobFileError::invalid("dither must be bayer, floyd_steinberg, atkinson, or a threshold object")),
+        };
+    }
+    let map = object(value, "dither").map_err(from_cli)?;
+    let kind = as_str(require(map, "type").map_err(from_cli)?, "dither type").map_err(from_cli)?;
+    match kind {
+        "threshold" => {
+            check_keys(map, &["type", "threshold"], "dither").map_err(from_cli)?;
+            let level = as_f64(require(map, "threshold").map_err(from_cli)?, "dither threshold").map_err(from_cli)?;
+            if !level.is_finite() || !(0.0..=1.0).contains(&level) {
+                return Err(JobFileError::invalid("dither threshold must be in 0..=1"));
+            }
+            Ok(Some(campanion_path::DitherMode::Threshold { level }))
+        }
+        "bayer" | "floyd_steinberg" | "atkinson" => {
+            Err(JobFileError::invalid(format!("dither `{kind}` does not take extra fields; write it as a string")))
+        }
+        other => Err(JobFileError::invalid(format!("unknown dither type `{other}`"))),
+    }
+}
+
+fn reject_laser_fill_foreign_keys(map: &Map<String, Value>) -> Result<(), JobFileError> {
+    for key in [
+        "depth",
+        "start_depth",
+        "step_down",
+        "onion_skin",
+        "stepover",
+        "scallop_height",
+        "sample_step",
+        "margin",
+        "floor_z",
+        "top_z",
+        "grid",
+        "min_slope_deg",
+        "v_angle_deg",
+        "tip_diameter",
+        "tip_clearance",
+        "stock_to_leave",
+        "finish",
+        "entry",
+        "dwell",
+        "diameter",
+        "u_offset",
+        "v_offset",
+        "u_min",
+        "u_max",
+        "angle_step_deg",
+        "angle_deg",
+        "direction",
+        "tabs",
+        "tool_axis",
+        "pixel_size",
+        "image",
+        "origin",
+        "width",
+        "height",
+        "step",
+        "overscan",
+        "scanning_offset",
+        "grey_map",
+        "dither",
+    ] {
+        if optional(map, key).is_some() {
+            return Err(JobFileError::invalid(format!("{key} is not valid on a laser fill")));
+        }
+    }
+    Ok(())
+}
+
+fn finish_laser_fill(name: String, map: &Map<String, Value>, scale: f64, tools: &[JobTool]) -> Result<Operation, JobFileError> {
+    reject_laser_fill_foreign_keys(map)?;
+    let tool_id = as_u32(require(map, "tool_id").map_err(from_cli)?, "tool_id").map_err(from_cli)?;
+    let Some(tool) = tools.iter().find(|tool| tool.id() == tool_id) else {
+        return Err(JobFileError::invalid(format!("unknown tool {tool_id}")));
+    };
+    if tool.diameter().is_some() || tool.is_wire() {
+        return Err(JobFileError::invalid("laser fill needs a kerf tool"));
+    }
+    let layers = parse_layers(require(map, "layers").map_err(from_cli)?)?;
+    let fill = parse_fill(require(map, "fill").map_err(from_cli)?, scale)?;
+    let feeds = parse_operation_feeds(require(map, "feeds").map_err(from_cli)?, scale)?;
+    let params = parse_timing(map, scale, tool, OperationKind::LaserFill)?;
+    if params.power_value().is_none() {
+        return Err(JobFileError::invalid("laser fill needs power"));
+    }
+    Ok(Operation {
+        name,
+        kind: OperationKind::LaserFill,
+        layers,
+        tool_id,
+        depth: 0.0,
+        start_depth: 0.0,
+        step_down: 0.0,
+        onion_skin: None,
+        dwell: None,
+        stepover: None,
+        scallop_height: None,
+        sample_step: None,
+        floor_z: None,
+        top_z: None,
+        grid: None,
+        min_slope_deg: 0.0,
+        face_angle: fill.angle,
+        margin: 0.0,
+        width: 0.0,
+        v_angle: 0.0,
+        tip_diameter: 0.0,
+        tip_clearance: 0.0,
+        stock_to_leave: StockToLeave::default(),
+        finish: None,
+        entry: DepthEntry::Plunge,
+        feeds,
+        params,
+        index_deg: None,
+        wrap_geom: None,
+        rotary_geom: None,
+        plane: None,
+        speed: None,
+        tabs: None,
+        lead_in: None,
+        lead_out: None,
+        cut_direction: CutDirection::Climb,
+        compensation: Compensation::Computed,
+        tool_axis: None,
+        raster: None,
+        fill: Some(fill),
+        abrasive: false,
+        preheat: false,
+        min_preheat: None,
+        spark_gap: None,
+        start_hole: None,
+        skims: Vec::new(),
+        flush: false,
+        tilt: None,
+    })
+}
+
+fn parse_fill(value: &Value, scale: f64) -> Result<LaserFillGeom, JobFileError> {
+    let map = object(value, "fill").map_err(from_cli)?;
+    let style_text = as_str(require(map, "style").map_err(from_cli)?, "fill style").map_err(from_cli)?;
+    let style = match style_text {
+        "hatch" => FillStyle::Hatch,
+        "offset" => FillStyle::Offset,
+        "both" => FillStyle::Both,
+        other => return Err(JobFileError::invalid(format!("unknown fill style `{other}`"))),
+    };
+    if matches!(style, FillStyle::Offset) {
+        check_keys(map, &["style", "step"], "fill").map_err(from_cli)?;
+    } else {
+        check_keys(map, &["style", "step", "angle_deg"], "fill").map_err(from_cli)?;
+    }
+    let step = positive_length(require(map, "step").map_err(from_cli)?, scale, "fill step")?;
+    let angle = match optional(map, "angle_deg") {
+        Some(value) => {
+            let degrees = as_f64(value, "fill angle_deg").map_err(from_cli)?;
+            if !degrees.is_finite() {
+                return Err(JobFileError::invalid("fill angle_deg must be finite"));
+            }
+            degrees.to_radians()
+        }
+        None => 0.0,
+    };
+    Ok(LaserFillGeom { style, step, angle })
 }
 
 fn with_index(mut operation: Operation, index_deg: Option<f64>) -> Operation {
@@ -4893,6 +5175,10 @@ fn parse_kind(map: &Map<String, Value>) -> Result<OperationKind, JobFileError> {
         "laser_raster" => {
             reject_side(side)?;
             Ok(OperationKind::LaserRaster)
+        }
+        "laser_fill" => {
+            reject_side(side)?;
+            Ok(OperationKind::LaserFill)
         }
         "chamfer" => {
             let Some(side) = side else {
@@ -5919,7 +6205,9 @@ mod tests {
 
     #[test]
     fn start_depth_is_rejected_on_every_other_operation_even_when_zero() {
-        for kind in ["profile", "drill", "engrave", "face", "chamfer", "surface", "rough", "waterline", "wrap", "rotary_finish", "laser_raster"] {
+        for kind in
+            ["profile", "drill", "engrave", "face", "chamfer", "surface", "rough", "waterline", "wrap", "rotary_finish", "laser_raster", "laser_fill"]
+        {
             let mut text = start_depth_text(r#", "start_depth":0"#).replace(r#""type":"pocket""#, &format!("\"type\":\"{kind}\""));
             if matches!(kind, "profile" | "chamfer") {
                 text = text.replace(r#""layers""#, r#""side":"outside","layers""#);

@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "campanion-cli"
-version = "0.37.2"
+version = "0.38.0"
 dependencies = [
  "campanion-fff",
  "campanion-geom",
@@ -234,13 +234,15 @@ dependencies = [
  "campanion-stream",
  "campanion-testsupport",
  "campanion-turn",
+ "jpeg-decoder",
+ "png",
  "proptest",
  "serde_json",
 ]
 
 [[package]]
 name = "campanion-fff"
-version = "0.37.2"
+version = "0.38.0"
 dependencies = [
  "campanion-geom",
  "campanion-ir",
@@ -251,7 +253,7 @@ dependencies = [
 
 [[package]]
 name = "campanion-geom"
-version = "0.37.2"
+version = "0.38.0"
 dependencies = [
  "cavalier_contours",
  "proptest",
@@ -260,7 +262,7 @@ dependencies = [
 
 [[package]]
 name = "campanion-gui"
-version = "0.37.2"
+version = "0.38.0"
 dependencies = [
  "campanion-cli",
  "campanion-geom",
@@ -282,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "campanion-import"
-version = "0.37.2"
+version = "0.38.0"
 dependencies = [
  "campanion-geom",
  "kurbo",
@@ -294,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "campanion-ir"
-version = "0.37.2"
+version = "0.38.0"
 dependencies = [
  "campanion-geom",
  "campanion-path",
@@ -308,7 +310,7 @@ dependencies = [
 
 [[package]]
 name = "campanion-link"
-version = "0.37.2"
+version = "0.38.0"
 dependencies = [
  "md-5",
  "serde_json",
@@ -318,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "campanion-mesh"
-version = "0.37.2"
+version = "0.38.0"
 dependencies = [
  "campanion-geom",
  "proptest",
@@ -328,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "campanion-path"
-version = "0.37.2"
+version = "0.38.0"
 dependencies = [
  "campanion-geom",
  "proptest",
@@ -337,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "campanion-post"
-version = "0.37.2"
+version = "0.38.0"
 dependencies = [
  "campanion-geom",
  "campanion-import",
@@ -352,7 +354,7 @@ dependencies = [
 
 [[package]]
 name = "campanion-resin"
-version = "0.37.2"
+version = "0.38.0"
 dependencies = [
  "campanion-mesh",
  "miniz_oxide 0.8.9",
@@ -364,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "campanion-stream"
-version = "0.37.2"
+version = "0.38.0"
 dependencies = [
  "nix",
  "thiserror 2.0.21",
@@ -372,14 +374,14 @@ dependencies = [
 
 [[package]]
 name = "campanion-testsupport"
-version = "0.37.2"
+version = "0.38.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "campanion-turn"
-version = "0.37.2"
+version = "0.38.0"
 dependencies = [
  "campanion-geom",
  "campanion-import",
@@ -392,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "campanion-view"
-version = "0.37.2"
+version = "0.38.0"
 dependencies = [
  "campanion-ir",
  "campanion-mesh",
@@ -564,6 +566,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ba106e844045ddc02c20768ac4b0b7cb45f2cc2ecbd833ac9f5dacb183c2055"
 dependencies = [
  "cfg-if",
+]
+
+[[package]]
+name = "crossbeam-deque"
+version = "0.8.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
+dependencies = [
+ "crossbeam-epoch",
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-epoch"
+version = "0.9.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
+dependencies = [
+ "crossbeam-utils",
 ]
 
 [[package]]
@@ -1283,6 +1304,15 @@ checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
 dependencies = [
  "getrandom 0.4.3",
  "libc",
+]
+
+[[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
+dependencies = [
+ "rayon",
 ]
 
 [[package]]
@@ -2150,6 +2180,26 @@ name = "raw-window-handle"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
+
+[[package]]
+name = "rayon"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
+dependencies = [
+ "either",
+ "rayon-core",
+]
+
+[[package]]
+name = "rayon-core"
+version = "1.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
+dependencies = [
+ "crossbeam-deque",
+ "crossbeam-utils",
+]
 
 [[package]]
 name = "read-fonts"

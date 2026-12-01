@@ -215,6 +215,9 @@ fn post_job_inner(job: &JobFile, document: &Document, post_spec: &str, refuse_of
     }
     let post_def = post::load_spec(Path::new(post_spec))?;
     run::require_spindle_speeds(job, &post_def)?;
+    if job.operations().iter().any(|op| matches!(op.kind(), crate::jobfile::OperationKind::LaserFill)) {
+        crate::fill::require_fill_power_post(Some(&post_def))?;
+    }
     let setup = crate::profiles::post_setup(job)?;
     let text = post::render_with(document.program(), &post_def, job.tolerance().chord(), &setup)?;
     let mut warnings = Vec::new();

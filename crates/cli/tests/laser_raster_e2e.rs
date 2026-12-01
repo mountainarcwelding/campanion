@@ -118,3 +118,74 @@ fn raster_job_posts_per_move_s_including_s0_overscan() -> Result<(), String> {
     let _ = Path::new(".");
     Ok(())
 }
+
+#[test]
+fn threshold_dither_posts_only_beam_on_or_off() -> Result<(), String> {
+    let dir = temp_dir("campanion-laser-dither-e2e")?;
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10"><g id="PART"><rect x="0" y="0" width="1" height="1"/></g></svg>"#;
+    fs::write(dir.join("part.svg"), svg).map_err(|err| err.to_string())?;
+    // 64/255 is below 0.5 and 200/255 is above it. Threshold must be supplied; nothing is assumed.
+    let mut pgm = b"P5\n2 1\n255\n".to_vec();
+    pgm.extend_from_slice(&[64, 200]);
+    fs::write(dir.join("art.pgm"), &pgm).map_err(|err| err.to_string())?;
+    let hash = fnv(svg.as_bytes());
+    let job = format!(
+        r#"{{
+          "format": "campanion-job/1",
+          "source": {{"path": "part.svg", "hash": "{hash}"}},
+          "units": "mm",
+          "tools": [{{"id": 1, "kerf": 0.2}}],
+          "operations": [{{
+            "name": "engrave",
+            "type": "laser_raster",
+            "tool_id": 1,
+            "image": "art.pgm",
+            "origin": [0, 0],
+            "width": 2,
+            "height": 1,
+            "step": 1,
+            "dither": {{"type": "threshold", "threshold": 0.5}},
+            "feeds": {{"cut": 1000}}
+          }}]
+        }}"#
+    );
+    fs::write(dir.join("job.json"), job).map_err(|err| err.to_string())?;
+    let out = dir.join("out.nc");
+    let result = campanion()
+        .args(["run", dir.join("job.json").to_str().expect("utf8"), "-o", out.to_str().expect("utf8"), "--post", "grbl_laser"])
+        .output()
+        .map_err(|err| err.to_string())?;
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    if result.status.code() != Some(0) {
+        return Err(format!("run failed: {stderr}"));
+    }
+    let text = fs::read_to_string(&out).map_err(|err| err.to_string())?;
+    let words = motion_s_words(&text);
+    assert!(words.contains(&0), "{words:?}\n{text}");
+    assert!(words.contains(&1000), "{words:?}\n{text}");
+    assert!(words.iter().all(|value| *value == 0 || *value == 1000), "dither left a grey S word {words:?}\n{text}");
+    assert_beam_off_on_travels(&text)?;
+    Ok(())
+}
+
+fn assert_beam_off_on_travels(text: &str) -> Result<(), String> {
+    let mut beam_on = false;
+    for line in text.lines() {
+        let body = line.split('(').next().unwrap_or(line);
+        let tokens: Vec<&str> = body.split_whitespace().collect();
+        let rapid = tokens.contains(&"G0");
+        if rapid && beam_on {
+            return Err(format!("beam on during rapid: {line}\n{text}"));
+        }
+        if let Some(word) = tokens.iter().find(|word| word.starts_with('S') && word[1..].chars().all(|ch| ch.is_ascii_digit() || ch == '.')) {
+            let value: f64 = word[1..].parse().map_err(|err| format!("{err}"))?;
+            let sets_power = tokens.iter().any(|token| *token == "M4" || *token == "G1" || *token == "G2" || *token == "G3");
+            if sets_power {
+                beam_on = value > 0.0;
+            }
+        } else if tokens.contains(&"M5") {
+            beam_on = false;
+        }
+    }
+    Ok(())
+}
