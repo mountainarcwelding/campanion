@@ -1091,7 +1091,7 @@ nest: `left` at (0, 0) mm, 20 x 20 mm, rotation 0 deg
 
 `shape` `contour` places parts in the same order and with the same tie-break as the rectangle packer: lowest Y, then lowest X, then rotation index. The candidates are that packer's bottom-left corners plus translations that put a vertex of the moving part on a vertex of a part already placed or on a keep-out corner. The first pose whose outlines lie inside the margin, share no filled area, and stay at least `gap` apart is kept. Overlap is the area of the intersection, so two parts may touch along an edge at gap 0. A collinear overlap that has area is refused. A pose that puts one part inside a hole of another is also refused: cutting that hole would free the slug, and the nest does not reorder operations, so it cannot guarantee the contained part is cut first. Nothing is written. Keep-outs still use `tool_radius + gap`. Touching within 1e-6 mm counts as clear. The same input produces the same placements. An outline that does not fit fails with the same `does not fit` error and nothing is written.
 
-A part with any open contour, or with no closed area, is packed as its rectangle. Arcs on a closed contour are chorded at the job chord tolerance and the filled area is grown by that tolerance before the collision test, so the true arc cannot cross a neighbour. The toolpaths stay on the exact geometry. This is not a yield optimiser, and it does not cut common lines or split a job across sheets.
+A part with any open contour, or with no closed area, is packed as its rectangle. Arcs on a closed contour are chorded at the job chord tolerance. The margin test uses that true outline, so the real geometry stays inside the margin and a circle or a round hole can be the first part on the sheet. The filled area is grown by the same tolerance for the gap, overlap and keep-out tests, so a chord cannot cross a neighbour. The toolpaths stay on the exact geometry. This is not a yield optimiser, and it does not cut common lines or split a job across sheets.
 
 This output has not been proven on a machine.
 
@@ -1379,7 +1379,10 @@ beam off before each `G0`, and `M4 S{power}` carries the scaled power. The defau
 post with no `power_scale`, including a custom post file, are refused by `campanion run`,
 `campanion post` and a GUI export. Nothing is written, and no `S` word is invented. The fill
 toolpath carries `laser_fill` in the IR. The flag is omitted when it is false, so a cut, score,
-engrave or raster file that has no flag still posts. A profile or an engrave on a post without
+engrave or raster file that has no flag still posts. A fill IR written before the `laser_fill`
+flag, which only unreleased builds of this change could write, is not recognised as a fill.
+`campanion post` of that file to a post without `power_scale` is not a supported fill. Regenerate
+the IR with `campanion run --ir` from this version. A profile or an engrave on a post without
 `power_scale` is unchanged. This output has not been proven on a machine.
 
 `fill` is required:

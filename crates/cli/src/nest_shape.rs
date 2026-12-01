@@ -11,8 +11,9 @@
 //! packer does not reorder the job's operations.
 //!
 //! Arcs are chorded at the job chord tolerance (or the linear tolerance when the chord is 0).
-//! The toolpaths themselves stay exact; only the packer's collision outline is chorded, and it
-//! is grown by that tolerance so the true arc cannot cross a neighbour.
+//! The toolpaths themselves stay exact. The sheet test uses that true outline, so it can sit on
+//! the margin. The collision outline is the same chords grown by that tolerance, and only the
+//! gap, overlap and keep-out tests use it, so a chord cannot cross a neighbour.
 
 use campanion_geom::{Arc, BooleanOp, Contour, Line, Point, Region, Segment, Tolerance, boolean_regions, contours_to_regions, offset_region};
 
@@ -33,20 +34,33 @@ struct Prepared {
     rotation_deg: f64,
     width: f64,
     height: f64,
-    /// Polygons with the axis-aligned bounds minimum at the origin.
-    polys: Vec<RegionPoly>,
+    /// Collision polygons, axis-aligned bounds minimum at the origin. Grown when the part has an arc.
+    collision: Vec<RegionPoly>,
+    /// True outline in the same frame. The sheet test uses this, so the margin is the real geometry.
+    sheet: Vec<RegionPoly>,
 }
 
 struct Placed {
     pose: Placement,
-    polys: Vec<RegionPoly>,
+    /// Grown when the part has an arc. Neighbours are tested against this.
+    collision: Vec<RegionPoly>,
+}
+
+/// True outline for the sheet, and the outline used against neighbours.
+///
+/// With no arcs the two are the same. With an arc, `collision` is `sheet` grown by the chord
+/// tolerance. An open contour, or a shape with no area, is empty so the packer uses the rectangle.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Outlines {
+    pub(crate) sheet: Vec<RegionPoly>,
+    pub(crate) collision: Vec<RegionPoly>,
 }
 
 /// Closed contours become regions. An open contour, or a shape with no area, is `Ok(empty)`
 /// so the packer uses the rectangle instead.
-pub(crate) fn regions_from_contours(name: &str, contours: &[Contour], tolerance: &Tolerance) -> Result<Vec<RegionPoly>, CliError> {
+pub(crate) fn regions_from_contours(name: &str, contours: &[Contour], tolerance: &Tolerance) -> Result<Outlines, CliError> {
     if contours.is_empty() || contours.iter().any(|contour| !contour.is_closed()) {
-        return Ok(Vec::new());
+        return Ok(Outlines::default());
     }
     let mut oriented = Vec::with_capacity(contours.len());
     for contour in contours {
@@ -57,19 +71,27 @@ pub(crate) fn regions_from_contours(name: &str, contours: &[Contour], tolerance:
             oriented.push(contour.clone());
         }
     }
-    let mut regions = contours_to_regions(&oriented, tolerance).map_err(|err| CliError::run(format!("nest part `{name}`: {err}")))?;
-    if contours.iter().any(|contour| contour.segments().iter().any(|segment| matches!(segment, Segment::Arc(_)))) {
+    let sheet_regions = contours_to_regions(&oriented, tolerance).map_err(|err| CliError::run(format!("nest part `{name}`: {err}")))?;
+    let collision_regions = if contours.iter().any(|contour| contour.segments().iter().any(|segment| matches!(segment, Segment::Arc(_)))) {
         let grow = if tolerance.chord() > 0.0 { tolerance.chord() } else { tolerance.linear() };
         if !(grow.is_finite() && grow > 0.0) {
             return Err(CliError::run(format!("nest part `{name}` needs a positive chord tolerance to outline an arc")));
         }
         let mut grown = Vec::new();
-        for region in &regions {
+        for region in &sheet_regions {
             // Negative offset expands the filled area, so a chorded arc cannot cross a neighbour.
             grown.extend(offset_region(region, -grow, tolerance).map_err(|err| CliError::run(format!("nest part `{name}`: {err}")))?);
         }
-        regions = grown;
-    }
+        grown
+    } else {
+        sheet_regions.clone()
+    };
+    let sheet = rings_of(name, &sheet_regions, tolerance)?;
+    let collision = rings_of(name, &collision_regions, tolerance)?;
+    Ok(Outlines { sheet, collision })
+}
+
+fn rings_of(name: &str, regions: &[Region], tolerance: &Tolerance) -> Result<Vec<RegionPoly>, CliError> {
     let mut out = Vec::new();
     for region in regions {
         let outer = ring_points(region.outer(), tolerance).map_err(|err| CliError::run(format!("nest part `{name}`: {err}")))?;
@@ -127,11 +149,11 @@ pub(crate) fn check(input: &PackInput, placements: &[Placement]) -> Result<(), n
         if (shape.width - place.width).abs() > FIT_EPS_MM || (shape.height - place.height).abs() > FIT_EPS_MM {
             return Err(nest::NestError(format!("nest: part `{}` placement size does not match its rotation", part.name)));
         }
-        let polys = translate(&shape.polys, place.x, place.y);
-        if !on_sheet(input, &polys) {
+        let collision = translate(&shape.collision, place.x, place.y);
+        if !on_sheet(input, &translate(&shape.sheet, place.x, place.y)) {
             return Err(nest::NestError(format!("nest: part `{}` lies outside the sheet", part.name)));
         }
-        placed.push(polys);
+        placed.push(collision);
     }
     for index in 0..placed.len() {
         let Some(polys) = placed.get(index) else {
@@ -190,7 +212,7 @@ fn first_pose(input: &PackInput, placed: &[Placed], part: &PackPart) -> Result<O
         }
     }
     for item in placed {
-        for poly in &item.polys {
+        for poly in &item.collision {
             push_vertex_pairs(&mut raw, &poly.outer, &prepared, input.gap);
             for hole in &poly.holes {
                 push_vertex_pairs(&mut raw, hole, &prepared, input.gap);
@@ -217,11 +239,12 @@ fn first_pose(input: &PackInput, placed: &[Placed], part: &PackPart) -> Result<O
     }
     for (x, y) in unique {
         for shape in &prepared {
-            let polys = translate(&shape.polys, x, y);
-            if pose_fits(input, placed, &polys)? {
+            let collision = translate(&shape.collision, x, y);
+            let sheet = translate(&shape.sheet, x, y);
+            if pose_fits(input, placed, &collision, &sheet)? {
                 return Ok(Some(Placed {
                     pose: Placement { name: part.name.clone(), x, y, rotation_deg: shape.rotation_deg, width: shape.width, height: shape.height },
-                    polys,
+                    collision,
                 }));
             }
         }
@@ -232,7 +255,7 @@ fn first_pose(input: &PackInput, placed: &[Placed], part: &PackPart) -> Result<O
 fn push_vertex_pairs(raw: &mut Vec<(f64, f64)>, fixed: &[(f64, f64)], prepared: &[Prepared], clearance: f64) {
     for point in fixed {
         for shape in prepared {
-            for poly in &shape.polys {
+            for poly in &shape.collision {
                 for vertex in poly.outer.iter().chain(poly.holes.iter().flatten()) {
                     raw.push((point.0 - vertex.0, point.1 - vertex.1));
                     if clearance > 0.0 {
@@ -246,18 +269,19 @@ fn push_vertex_pairs(raw: &mut Vec<(f64, f64)>, fixed: &[(f64, f64)], prepared: 
     }
 }
 
-fn pose_fits(input: &PackInput, placed: &[Placed], polys: &[RegionPoly]) -> Result<bool, nest::NestError> {
-    if !on_sheet(input, polys) {
+fn pose_fits(input: &PackInput, placed: &[Placed], collision: &[RegionPoly], sheet: &[RegionPoly]) -> Result<bool, nest::NestError> {
+    // The true outline has to stay inside the margin. The grown outline is only for neighbours.
+    if !on_sheet(input, sheet) {
         return Ok(false);
     }
     for item in placed {
-        if regions_conflict(polys, &item.polys, input.gap)? {
+        if regions_conflict(collision, &item.collision, input.gap)? {
             return Ok(false);
         }
     }
     let need = input.tool_radius + input.gap;
     for rect in &input.keep_out {
-        if regions_conflict(polys, &keep_poly(rect), need)? {
+        if regions_conflict(collision, &keep_poly(rect), need)? {
             return Ok(false);
         }
     }
@@ -439,19 +463,18 @@ fn prepare(part: &PackPart) -> Result<Vec<Prepared>, nest::NestError> {
     let mut prepared = Vec::with_capacity(part.rotations_deg.len());
     for rotation in &part.rotations_deg {
         let (width, height) = nest::placed_size(part.width, part.height, *rotation);
-        let source = if part.regions.is_empty() {
-            vec![RegionPoly {
-                outer: vec![
-                    (part.origin_x, part.origin_y),
-                    (part.origin_x + part.width, part.origin_y),
-                    (part.origin_x + part.width, part.origin_y + part.height),
-                    (part.origin_x, part.origin_y + part.height),
-                ],
-                holes: Vec::new(),
-            }]
-        } else {
-            part.regions.clone()
-        };
+        let rectangle = vec![RegionPoly {
+            outer: vec![
+                (part.origin_x, part.origin_y),
+                (part.origin_x + part.width, part.origin_y),
+                (part.origin_x + part.width, part.origin_y + part.height),
+                (part.origin_x, part.origin_y + part.height),
+            ],
+            holes: Vec::new(),
+        }];
+        let collision_source = if part.regions.is_empty() { rectangle.clone() } else { part.regions.clone() };
+        // Empty sheet means the caller stored only the collision outline, which is also the true one.
+        let sheet_source = if part.sheet.is_empty() { collision_source.clone() } else { part.sheet.clone() };
         let min_x = part.origin_x;
         let min_y = part.origin_y;
         let max_x = part.origin_x + part.width;
@@ -463,14 +486,16 @@ fn prepare(part: &PackPart) -> Result<Vec<Prepared>, nest::NestError> {
             let (rx, ry) = nest::rotate_xy(x - center_x, y - center_y, *rotation);
             (center_x + rx - rot_min_x, center_y + ry - rot_min_y)
         };
-        let polys = source
-            .iter()
-            .map(|poly| RegionPoly {
-                outer: poly.outer.iter().map(|point| map_point(point.0, point.1)).collect(),
-                holes: poly.holes.iter().map(|hole| hole.iter().map(|point| map_point(point.0, point.1)).collect()).collect(),
-            })
-            .collect();
-        prepared.push(Prepared { rotation_deg: *rotation, width, height, polys });
+        let map_polys = |source: &[RegionPoly]| -> Vec<RegionPoly> {
+            source
+                .iter()
+                .map(|poly| RegionPoly {
+                    outer: poly.outer.iter().map(|point| map_point(point.0, point.1)).collect(),
+                    holes: poly.holes.iter().map(|hole| hole.iter().map(|point| map_point(point.0, point.1)).collect()).collect(),
+                })
+                .collect()
+        };
+        prepared.push(Prepared { rotation_deg: *rotation, width, height, collision: map_polys(&collision_source), sheet: map_polys(&sheet_source) });
     }
     if prepared.is_empty() {
         return Err(nest::NestError(format!("nest: part `{}` has no rotation", part.name)));

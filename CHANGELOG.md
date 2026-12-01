@@ -20,7 +20,10 @@ this release.
   refusal is `campanion run`, `campanion post`, and a GUI export. A fill toolpath is marked
   `laser_fill` in the IR. The flag is omitted when false, so a cut, score, engrave or raster
   file from before the flag still posts, including a bare `M3` on a post that does not write
-  laser power. A profile or an engrave that omits power still posts `S0` and warns.
+  laser power. A fill IR written before the `laser_fill` flag, which only unreleased builds of
+  this change could write, is not recognised as a fill. `campanion post` of that file to a post
+  without `power_scale` is not a supported fill. Regenerate the IR with `campanion run --ir`
+  from this version. A profile or an engrave that omits power still posts `S0` and warns.
   `campanion run`, `campanion post` and a GUI export refuse a laser vector program that still
   rapids with the beam on, and write nothing. Hatch lines cover the inset region out to its
   edges. When `step` is wider than the kerf, the run warns that uncut stripes will be left.
@@ -42,8 +45,10 @@ this release.
   that hole frees the slug, and the nest does not reorder operations, so the contained part
   cannot be guaranteed to be cut first. Nothing is written. The sheet margin, `gap`, and
   keep-outs (`tool_radius + gap`) still apply.
-  Open geometry falls back to its rectangle. Arcs are chorded at the job chord tolerance and the
-  outline used for collision is grown by that tolerance. `x`, `y`, `width` and `height` in
+  Open geometry falls back to its rectangle. Arcs are chorded at the job chord tolerance. The
+  sheet test uses that true outline, so a circle or a round hole can sit on the margin, including
+  when it is the first part. The collision outline is grown by the same tolerance and is used for
+  the gap, overlap and keep-out tests. `x`, `y`, `width` and `height` in
   `campanion-nest/1` stay the placed bounds; a contour pack also writes `"shape": "contour"`.
   The same input places the same way. This is not a yield optimiser. Omitted `shape` remains the
   rectangle packer, and `examples/nest.placements.json` is unchanged.

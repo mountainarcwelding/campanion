@@ -224,3 +224,156 @@ fn a_part_inside_another_parts_hole_is_refused() -> Result<(), String> {
     assert!(!ngc.exists(), "a part inside a hole wrote {}", ngc.display());
     Ok(())
 }
+
+#[test]
+fn a_circle_places_when_it_is_the_only_part() -> Result<(), String> {
+    let circle = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20"><g id="A"><path d="M0 10 A10 10 0 1 0 20 10 A10 10 0 1 0 0 10 Z"/></g></svg>"#;
+    let at_origin = nest_one("nest-circle-0", circle, "A", 100.0, 0.0, 0.0)?;
+    assert!(at_origin.contains("\"x\": 0.0") || at_origin.contains("\"x\": 0,"), "{at_origin}");
+    assert!(at_origin.contains("\"y\": 0.0") || at_origin.contains("\"y\": 0,"), "{at_origin}");
+    let inset = nest_one("nest-circle-1", circle, "A", 100.0, 1.0, 1.0)?;
+    assert!(inset.contains("\"x\": 1.0") || inset.contains("\"x\": 1,"), "{inset}");
+    assert!(inset.contains("\"y\": 1.0") || inset.contains("\"y\": 1,"), "{inset}");
+    Ok(())
+}
+
+#[test]
+fn a_round_hole_and_a_ring_place_as_the_only_part() -> Result<(), String> {
+    let holed = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="30mm" viewBox="0 0 40 30"><g id="P"><rect x="0" y="0" width="40" height="30"/><circle cx="20" cy="15" r="8"/></g></svg>"#;
+    let placed = nest_one("nest-round-hole", holed, "P", 100.0, 0.0, 0.0)?;
+    assert!(placed.contains("\"name\": \"p\""), "{placed}");
+    let ring = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="30mm" viewBox="0 0 40 30"><g id="PART"><rect x="0" y="0" width="40" height="30"/></g><g id="RING"><circle cx="20" cy="15" r="8"/></g></svg>"#;
+    let placed = nest_layers("nest-part-ring", ring, &["PART", "RING"], 100.0, 0.0, 0.0)?;
+    assert!(placed.contains("\"name\": \"p\""), "{placed}");
+    Ok(())
+}
+
+#[test]
+fn a_circle_after_a_square_does_not_overlap() -> Result<(), String> {
+    let dir = temp_dir("nest-circle-after-square")?;
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="30mm" height="20mm" viewBox="0 0 30 20">
+      <g id="S"><rect x="0" y="0" width="10" height="10"/></g>
+      <g id="A"><path d="M0 10 A10 10 0 1 0 20 10 A10 10 0 1 0 0 10 Z"/></g>
+    </svg>"#;
+    std::fs::write(dir.join("parts.svg"), svg).map_err(|err| err.to_string())?;
+    let hash = fnv1a64(svg.as_bytes());
+    let job = format!(
+        r#"{{
+          "format": "campanion-job/1",
+          "source": {{"path": "parts.svg", "hash": "{hash}"}},
+          "units": "mm",
+          "tools": [{{"id": 1, "diameter": 1, "speed": 1000}}],
+          "operations": [
+            {{"name": "s", "type": "engrave", "layers": ["S"], "tool_id": 1, "depth": 1, "step_down": 1, "feeds": {{"cut": 100, "plunge": 50}}}},
+            {{"name": "a", "type": "engrave", "layers": ["A"], "tool_id": 1, "depth": 1, "step_down": 1, "feeds": {{"cut": 100, "plunge": 50}}}}
+          ],
+          "sheet": {{"width": 100, "height": 100}},
+          "nest": {{
+            "shape": "contour",
+            "gap": 0,
+            "margin": 0,
+            "parts": [
+              {{"name": "s", "operations": ["s"]}},
+              {{"name": "a", "operations": ["a"]}}
+            ]
+          }}
+        }}"#
+    );
+    std::fs::write(dir.join("job.json"), job).map_err(|err| err.to_string())?;
+    let placed = dir.join("placements.json");
+    let ngc = dir.join("out.ngc");
+    let output = campanion(&[
+        "run",
+        dir.join("job.json").to_str().ok_or("job")?,
+        "-o",
+        ngc.to_str().ok_or("ngc")?,
+        "--nest-out",
+        placed.to_str().ok_or("placements")?,
+    ])?;
+    let stderr = text(&output.stderr)?;
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    let body = std::fs::read_to_string(&placed).map_err(|err| err.to_string())?;
+    let again = dir.join("placements-again.json");
+    let second = campanion(&[
+        "run",
+        dir.join("job.json").to_str().ok_or("job")?,
+        "-o",
+        dir.join("out-again.ngc").to_str().ok_or("ngc")?,
+        "--nest-out",
+        again.to_str().ok_or("placements")?,
+    ])?;
+    assert_eq!(second.status.code(), Some(0), "{}", text(&second.stderr)?);
+    assert_eq!(body, std::fs::read_to_string(&again).map_err(|err| err.to_string())?);
+    assert!(body.contains("\"name\": \"s\""), "{body}");
+    assert!(body.contains("\"name\": \"a\""), "{body}");
+    Ok(())
+}
+
+#[test]
+fn a_circle_larger_than_the_sheet_writes_nothing() -> Result<(), String> {
+    let circle = r#"<svg xmlns="http://www.w3.org/2000/svg" width="120mm" height="120mm" viewBox="0 0 120 120"><g id="A"><path d="M0 60 A60 60 0 1 0 120 60 A60 60 0 1 0 0 60 Z"/></g></svg>"#;
+    let dir = temp_dir("nest-circle-too-big")?;
+    std::fs::write(dir.join("parts.svg"), circle).map_err(|err| err.to_string())?;
+    std::fs::write(dir.join("job.json"), nest_job(&fnv1a64(circle.as_bytes()), 100.0, 0.0, 0.0, &["A"])).map_err(|err| err.to_string())?;
+    let ngc = dir.join("out.ngc");
+    let output = campanion(&["run", dir.join("job.json").to_str().ok_or("job")?, "-o", ngc.to_str().ok_or("ngc")?])?;
+    let stderr = text(&output.stderr)?;
+    assert_ne!(output.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("does not fit"), "{stderr}");
+    assert!(!ngc.exists(), "oversized circle wrote {}", ngc.display());
+    Ok(())
+}
+
+fn nest_one(dir_name: &str, svg: &str, layer: &str, sheet: f64, gap: f64, margin: f64) -> Result<String, String> {
+    nest_layers(dir_name, svg, &[layer], sheet, gap, margin)
+}
+
+fn nest_layers(dir_name: &str, svg: &str, layers: &[&str], sheet: f64, gap: f64, margin: f64) -> Result<String, String> {
+    let dir = temp_dir(dir_name)?;
+    std::fs::write(dir.join("parts.svg"), svg).map_err(|err| err.to_string())?;
+    std::fs::write(dir.join("job.json"), nest_job(&fnv1a64(svg.as_bytes()), sheet, gap, margin, layers)).map_err(|err| err.to_string())?;
+    let placed = dir.join("placements.json");
+    let ngc = dir.join("out.ngc");
+    let output = campanion(&[
+        "run",
+        dir.join("job.json").to_str().ok_or("job")?,
+        "-o",
+        ngc.to_str().ok_or("ngc")?,
+        "--nest-out",
+        placed.to_str().ok_or("placements")?,
+    ])?;
+    let stderr = text(&output.stderr)?;
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(ngc.exists(), "placed part wrote no program");
+    std::fs::read_to_string(&placed).map_err(|err| err.to_string())
+}
+
+fn nest_job(hash: &str, sheet: f64, gap: f64, margin: f64, layers: &[&str]) -> String {
+    let ops: String = layers
+        .iter()
+        .map(|layer| {
+            format!(
+                r#"{{"name": "{name}", "type": "engrave", "layers": ["{layer}"], "tool_id": 1, "depth": 1, "step_down": 1, "feeds": {{"cut": 100, "plunge": 50}}}}"#,
+                name = layer.to_ascii_lowercase()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let names: String = layers.iter().map(|layer| format!("\"{}\"", layer.to_ascii_lowercase())).collect::<Vec<_>>().join(",");
+    format!(
+        r#"{{
+          "format": "campanion-job/1",
+          "source": {{"path": "parts.svg", "hash": "{hash}"}},
+          "units": "mm",
+          "tools": [{{"id": 1, "diameter": 1, "speed": 1000}}],
+          "operations": [{ops}],
+          "sheet": {{"width": {sheet}, "height": {sheet}}},
+          "nest": {{
+            "shape": "contour",
+            "gap": {gap},
+            "margin": {margin},
+            "parts": [{{"name": "p", "operations": [{names}]}}]
+          }}
+        }}"#
+    )
+}

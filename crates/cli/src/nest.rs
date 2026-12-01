@@ -68,8 +68,11 @@ pub(crate) struct PackPart {
     pub(crate) width: f64,
     pub(crate) height: f64,
     pub(crate) rotations_deg: Vec<f64>,
-    /// Closed regions in the drawing frame. Empty means the part is its width/height rectangle.
+    /// Collision regions in the drawing frame. Empty means the part is its width/height rectangle.
+    /// When the part has an arc these are grown by the chord tolerance.
     pub(crate) regions: Vec<crate::nest_shape::RegionPoly>,
+    /// True outline for the sheet margin. Empty means `regions` is already the true outline.
+    pub(crate) sheet: Vec<crate::nest_shape::RegionPoly>,
     /// Axis-aligned bounds minimum in the drawing frame.
     pub(crate) origin_x: f64,
     pub(crate) origin_y: f64,
@@ -289,6 +292,7 @@ struct ResolvedPart {
     rotations_deg: Vec<f64>,
     operations: Vec<String>,
     regions: Vec<crate::nest_shape::RegionPoly>,
+    sheet: Vec<crate::nest_shape::RegionPoly>,
 }
 
 impl ResolvedPart {
@@ -299,6 +303,7 @@ impl ResolvedPart {
             height: self.height,
             rotations_deg: self.rotations_deg.clone(),
             regions: self.regions.clone(),
+            sheet: self.sheet.clone(),
             origin_x: self.min_x,
             origin_y: self.min_y,
         }
@@ -328,10 +333,10 @@ fn resolve_parts(job: &JobFile, drawing: &Drawing, ops: &[OpGeometry<'_>], nest:
                 (min_x, min_y, width, height, Vec::new())
             }
         };
-        let regions = if job.nest().is_some_and(|nest| nest.shape() == jobfile::NestShape::Contour) {
+        let outlines = if job.nest().is_some_and(|nest| nest.shape() == jobfile::NestShape::Contour) {
             regions_for_part(job, drawing, part, ops, &job.tolerance())?
         } else {
-            Vec::new()
+            crate::nest_shape::Outlines::default()
         };
         resolved.push(ResolvedPart {
             name: part.name().to_string(),
@@ -341,7 +346,8 @@ fn resolve_parts(job: &JobFile, drawing: &Drawing, ops: &[OpGeometry<'_>], nest:
             min_y,
             rotations_deg: rotation_angles(part.rotation_step_deg()),
             operations,
-            regions,
+            regions: outlines.collision,
+            sheet: outlines.sheet,
         });
     }
     Ok(resolved)
@@ -353,9 +359,9 @@ fn regions_for_part(
     part: &jobfile::NestPart,
     ops: &[OpGeometry<'_>],
     tolerance: &Tolerance,
-) -> Result<Vec<crate::nest_shape::RegionPoly>, CliError> {
+) -> Result<crate::nest_shape::Outlines, CliError> {
     let contours = match part.geom() {
-        NestPartGeom::Rectangle { .. } => return Ok(Vec::new()),
+        NestPartGeom::Rectangle { .. } => return Ok(crate::nest_shape::Outlines::default()),
         NestPartGeom::Operations { names } => {
             let mut contours = Vec::new();
             for name in names {
@@ -830,7 +836,16 @@ mod tests {
     }
 
     fn part(name: &str, width: f64, height: f64, rotations: &[f64]) -> PackPart {
-        PackPart { name: name.to_string(), width, height, rotations_deg: rotations.to_vec(), regions: Vec::new(), origin_x: 0.0, origin_y: 0.0 }
+        PackPart {
+            name: name.to_string(),
+            width,
+            height,
+            rotations_deg: rotations.to_vec(),
+            regions: Vec::new(),
+            sheet: Vec::new(),
+            origin_x: 0.0,
+            origin_y: 0.0,
+        }
     }
 
     fn sheet(width: f64, height: f64, gap: f64, margin: f64, tool_radius: f64, keep_out: Vec<PackRect>, parts: Vec<PackPart>) -> PackInput {
@@ -1230,5 +1245,50 @@ mod tests {
         let poses = crate::nest_shape::pack(&input).expect("pack");
         near(poses[0].x, 0.0);
         near(poses[0].y, 0.0);
+    }
+
+    #[test]
+    fn contour_circle_is_the_first_part_and_stays_inside_the_margin() {
+        let tol = Tolerance::with_chord(1.0e-6, 1.0e-6, 0.01).unwrap();
+        let outlines = circle_outlines(10.0, 10.0, 10.0, &tol);
+        let mut circle = part("a", 20.0, 20.0, &[0.0]);
+        circle.regions = outlines.collision;
+        circle.sheet = outlines.sheet;
+        for (gap, margin) in [(0.0, 0.0), (1.0, 1.0)] {
+            let input = sheet(100.0, 100.0, gap, margin, 0.0, Vec::new(), vec![circle.clone()]);
+            let poses = crate::nest_shape::pack(&input).expect("circle");
+            near(poses[0].x, margin);
+            near(poses[0].y, margin);
+            assert_eq!(poses, crate::nest_shape::pack(&input).expect("again"));
+            assert!(sheet_outline_inside(&circle.sheet, poses[0].x, poses[0].y, margin, 100.0), "true outline left the margin");
+        }
+        let huge = {
+            let outlines = circle_outlines(60.0, 60.0, 60.0, &tol);
+            let mut part = part("big", 120.0, 120.0, &[0.0]);
+            part.regions = outlines.collision;
+            part.sheet = outlines.sheet;
+            part
+        };
+        let err = crate::nest_shape::pack(&sheet(100.0, 100.0, 0.0, 0.0, 0.0, Vec::new(), vec![huge])).expect_err("too big");
+        assert!(err.to_string().contains("does not fit"), "{err}");
+    }
+
+    fn circle_outlines(cx: f64, cy: f64, radius: f64, tol: &Tolerance) -> crate::nest_shape::Outlines {
+        use campanion_geom::{Arc, Contour, Point, Segment};
+        let center = Point::new(cx, cy).unwrap();
+        let right = Arc::new(center, radius, 0.0, std::f64::consts::PI).unwrap();
+        let left = Arc::new(center, radius, std::f64::consts::PI, std::f64::consts::PI).unwrap();
+        let contour = Contour::try_new(vec![Segment::Arc(right), Segment::Arc(left)], true, tol).unwrap();
+        crate::nest_shape::regions_from_contours("a", &[contour], tol).unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    fn sheet_outline_inside(rings: &[crate::nest_shape::RegionPoly], x: f64, y: f64, margin: f64, sheet: f64) -> bool {
+        rings.iter().all(|poly| {
+            poly.outer.iter().chain(poly.holes.iter().flatten()).all(|(px, py)| {
+                let sx = px + x;
+                let sy = py + y;
+                sx >= margin - 1.0e-6 && sy >= margin - 1.0e-6 && sx <= sheet - margin + 1.0e-6 && sy <= sheet - margin + 1.0e-6
+            })
+        })
     }
 }
