@@ -15,9 +15,12 @@ this release.
   chord tolerance so a chord cannot enter that clearance. Holes stay clear. Each line turns the
   laser on for the burn and off before the rapid. Only a post with
   `power_scale` can write that power: `grbl_laser` writes the scaled `S` word. The default
-  output and `grbl`, `linuxcnc`, `mach3`, `haas` and `plasma` have no `power_scale`, so a fill
-  on them is refused and nothing is written. No `S` value is invented. A profile or an engrave
-  on those posts is unchanged, including an omitted power that still posts `S0` and warns.
+  output and any post without `power_scale` (`grbl`, `linuxcnc`, `mach3`, `haas`, `plasma`,
+  and a custom post file) refuse a fill and write nothing. No `S` value is invented. That
+  refusal is `campanion run`, `campanion post`, and a GUI export. A fill toolpath is marked
+  `laser_fill` in the IR. The flag is omitted when false, so a cut, score, engrave or raster
+  file from before the flag still posts, including a bare `M3` on a post that does not write
+  laser power. A profile or an engrave that omits power still posts `S0` and warns.
   `campanion run`, `campanion post` and a GUI export refuse a laser vector program that still
   rapids with the beam on, and write nothing. Hatch lines cover the inset region out to its
   edges. When `step` is wider than the kerf, the run warns that uncut stripes will be left.

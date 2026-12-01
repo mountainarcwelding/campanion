@@ -1376,9 +1376,11 @@ is still filled. Holes (a closed contour inside another) are left clear. An STL 
 The required power is written only by a post that has `power_scale`. `grbl_laser` is the shipped
 post that does: travels are rapids at the retract height, `process_cycle` `per_cut` turns the
 beam off before each `G0`, and `M4 S{power}` carries the scaled power. The default output and a
-post with no `power_scale` (`grbl`, `linuxcnc`, `mach3`, `haas`, `plasma`) are refused. Nothing
-is written, and no `S` word is invented. A profile or an engrave on those posts is unchanged.
-This output has not been proven on a machine.
+post with no `power_scale`, including a custom post file, are refused by `campanion run`,
+`campanion post` and a GUI export. Nothing is written, and no `S` word is invented. The fill
+toolpath carries `laser_fill` in the IR. The flag is omitted when it is false, so a cut, score,
+engrave or raster file that has no flag still posts. A profile or an engrave on a post without
+`power_scale` is unchanged. This output has not been proven on a machine.
 
 `fill` is required:
 

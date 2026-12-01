@@ -89,6 +89,7 @@ pub(crate) fn cut(job: &JobFile, op: &Operation, tool: &JobTool, contours: &[Con
     };
     blocks.push(rapid(end.0, end.1, clearance)?);
     ClPath::try_new(Some(op.name().to_string()), Some(op.tool_id()), CompensationMode::Off, op.feeds(), None, Vec::new(), blocks)
+        .map(|path| path.with_laser_fill(true))
         .map_err(|err| op_err(op, err))
 }
 

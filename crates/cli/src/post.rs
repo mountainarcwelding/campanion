@@ -43,6 +43,11 @@ pub(crate) fn load_spec(spec: &Path) -> Result<PostDef, CliError> {
 /// Write `program` with the machine's tool-change and head-change values and the header notice,
 /// and check that reading it back matches within `tolerance_mm` (the job chord tolerance).
 pub(crate) fn render_with(program: &Program, post: &PostDef, tolerance_mm: f64, setup: &campanion_post::PostSetup) -> Result<String, CliError> {
+    // A fill toolpath is marked in the IR. Cut, score, engrave and raster leave the flag unset,
+    // so an older file still posts. A post without power_scale would drop the required S word.
+    if program.toolpaths().iter().any(|path| path.laser_fill()) {
+        crate::fill::require_fill_power_post(Some(post))?;
+    }
     let options = campanion_post::PostOptions { arc_tolerance: tolerance_mm };
     let text =
         campanion_post::post_program_setup(program, post, &options, setup).map_err(|err| CliError::run(format!("post `{}`: {err}", post.id())))?;

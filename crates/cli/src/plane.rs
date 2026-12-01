@@ -112,8 +112,9 @@ fn map_path(path: &ClPath, frame: &ViewFrame, chord_mm: f64) -> Result<ClPath, C
         Some(point) => Some(frame.to_part_point(point)?),
         None => None,
     };
-    ClPath::try_new(path.name().map(str::to_string), path.tool_id(), path.compensation(), path.feeds(), pierce, path.tabs().to_vec(), blocks)
-        .map_err(CliError::from)
+    let built =
+        ClPath::try_new(path.name().map(str::to_string), path.tool_id(), path.compensation(), path.feeds(), pierce, path.tabs().to_vec(), blocks)?;
+    Ok(built.with_laser_fill(path.laser_fill()))
 }
 
 fn map_block(block: &ClBlock, frame: &ViewFrame, chord_mm: f64, cursor: &mut Option<Vec3>) -> Result<Vec<ClBlock>, CliError> {

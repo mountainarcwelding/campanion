@@ -172,6 +172,70 @@ fn post_refuses_a_fill_when_the_beam_stays_on_for_a_rapid() -> Result<(), String
     Ok(())
 }
 
+#[test]
+fn post_refuses_a_fill_ir_when_the_post_cannot_write_power() -> Result<(), String> {
+    let dir = temp_dir("campanion-laser-fill-post-power")?;
+    let svg = square_svg();
+    fs::write(dir.join("part.svg"), svg).map_err(|err| err.to_string())?;
+    let text = job(&fnv(svg.as_bytes()), r#"{"style": "hatch", "step": 0.2}"#, r#""power": 0.4,"#);
+    fs::write(dir.join("job.json"), &text).map_err(|err| err.to_string())?;
+    let ir = dir.join("fill.json");
+    let seeded = dir.join("seed.nc");
+    let ran = campanion()
+        .args([
+            "run",
+            dir.join("job.json").to_str().expect("utf8"),
+            "-o",
+            seeded.to_str().expect("utf8"),
+            "--ir",
+            ir.to_str().expect("utf8"),
+            "--post",
+            "grbl_laser",
+        ])
+        .output()
+        .map_err(|err| err.to_string())?;
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    if ran.status.code() != Some(0) {
+        return Err(format!("seed run failed: {stderr}"));
+    }
+    let ir_text = fs::read_to_string(&ir).map_err(|err| err.to_string())?;
+    assert!(ir_text.contains("\"laser_fill\":true") || ir_text.contains("\"laser_fill\": true"), "{ir_text}");
+    for id in ["grbl", "linuxcnc", "mach3", "haas", "plasma"] {
+        let out = dir.join(format!("{id}.nc"));
+        let posted = campanion()
+            .args(["post", ir.to_str().expect("utf8"), "--post", id, "-o", out.to_str().expect("utf8")])
+            .output()
+            .map_err(|err| err.to_string())?;
+        let stderr = String::from_utf8_lossy(&posted.stderr);
+        assert_ne!(posted.status.code(), Some(0), "{id} accepted a fill: {stderr}");
+        assert!(stderr.contains("power_scale"), "{id}: {stderr}");
+        assert!(!out.exists(), "{id} wrote {}", out.display());
+    }
+    let custom = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../post/posts/grbl.json");
+    let custom_out = dir.join("custom.nc");
+    let posted = campanion()
+        .args(["post", ir.to_str().expect("utf8"), "--post", custom.to_str().expect("utf8"), "-o", custom_out.to_str().expect("utf8")])
+        .output()
+        .map_err(|err| err.to_string())?;
+    let stderr = String::from_utf8_lossy(&posted.stderr);
+    assert_ne!(posted.status.code(), Some(0), "custom grbl post accepted a fill: {stderr}");
+    assert!(stderr.contains("power_scale"), "{stderr}");
+    assert!(!custom_out.exists(), "custom post wrote {}", custom_out.display());
+    let laser = dir.join("laser.nc");
+    let posted = campanion()
+        .args(["post", ir.to_str().expect("utf8"), "--post", "grbl_laser", "-o", laser.to_str().expect("utf8")])
+        .output()
+        .map_err(|err| err.to_string())?;
+    let stderr = String::from_utf8_lossy(&posted.stderr);
+    if posted.status.code() != Some(0) {
+        return Err(format!("grbl_laser post failed: {stderr}"));
+    }
+    let text = fs::read_to_string(&laser).map_err(|err| err.to_string())?;
+    assert!(text.contains("M4 S400"), "{text}");
+    assert_beam_off_on_travels(&text)?;
+    Ok(())
+}
+
 fn assert_beam_off_on_travels(text: &str) -> Result<(), String> {
     let mut beam_on = false;
     let mut rapid_mode = false;
