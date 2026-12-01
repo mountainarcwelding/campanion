@@ -9,27 +9,34 @@ this release.
 ### Added
 
 - `laser_fill` fills closed contours with a kerf tool. `fill.style` is `hatch`, `offset` or
-  `both`. `fill.step` is required. `fill.angle_deg` defaults to 0 on a hatch and is rejected on
-  offset-only. The beam centre stays half the kerf inside the shape. Holes stay clear. Travels
-  are rapids at the retract height, so `grbl_laser` `process_cycle` `per_cut` turns the beam off
-  on `G0`. Omitted power is posted as `S0` with a warning, never as full scale. Depth and the
-  raster image keys are rejected.
+  `both`. `fill.step` and `power` are required. `fill.angle_deg` defaults to 0 on a hatch and is
+  rejected on offset-only. The beam centre stays at least half the kerf inside the true curve,
+  including on an arc: the path is inset by an extra chord tolerance so a chord cannot enter the
+  half-kerf clearance. Holes stay clear. Each line turns the laser on for the burn and off before
+  the rapid, including on the default output and on posts that do not cycle the beam themselves.
+  A posted file that still rapids with the beam on is refused and not written. Hatch lines cover
+  the inset region out to its edges. When `step` is wider than the kerf, the run warns that
+  uncut stripes will be left. Depth and the raster image keys are rejected. A profile or an
+  engrave that omits power still posts `S0` and warns.
 - `laser_raster` accepts `.png`, `.jpg` and `.jpeg` as well as PGM. Width and height still place
   the image. A file DPI is not read, and a missing width or height still refuses the job. PNG
-  with an alpha channel is refused. JPEG must be 8-bit grayscale or RGB. Optional `dither`:
+  and JPEG dimensions are read from the file header and an image over the pixel cap is refused
+  before the pixels are decoded. PNG with an alpha channel is refused. JPEG must be 8-bit
+  grayscale or RGB. Optional `dither`:
   `bayer`, `floyd_steinberg`, `atkinson`, or `{ "type": "threshold", "threshold" }`. The three
   named algorithms use their published binary quantizer (below 1/2 is black). Threshold refuses
   the job when the level is missing. Omitted dither stays grayscale. A linear grey map then
   posts beam on/off.
 - `nest.shape` `contour` packs closed outlines on the existing single sheet, for any 2D job that
   already uses `sheet` and `nest` (laser, plasma, router, and the rest). Order is unchanged:
-  input order, then lowest Y, then lowest X, then rotation index. Parts do not overlap, and they
-  honour the sheet margin, `gap`, and keep-outs (`tool_radius + gap`). Open geometry falls back
-  to its rectangle. Arcs are chorded at the job chord tolerance and the outline used for
-  collision is grown by that tolerance. `x`, `y`, `width` and `height` in `campanion-nest/1`
-  stay the placed bounds; a contour pack also writes `"shape": "contour"`. The same input
-  places the same way. This is not a yield optimiser. Omitted `shape` remains the rectangle
-  packer, and `examples/nest.placements.json` is unchanged.
+  input order, then lowest Y, then lowest X, then rotation index. Overlap is a filled-area
+  intersection, so a shared edge with no area is allowed at gap 0 and a collinear overlap with
+  area is refused. The sheet margin, `gap`, and keep-outs (`tool_radius + gap`) still apply.
+  Open geometry falls back to its rectangle. Arcs are chorded at the job chord tolerance and the
+  outline used for collision is grown by that tolerance. `x`, `y`, `width` and `height` in
+  `campanion-nest/1` stay the placed bounds; a contour pack also writes `"shape": "contour"`.
+  The same input places the same way. This is not a yield optimiser. Omitted `shape` remains the
+  rectangle packer, and `examples/nest.placements.json` is unchanged.
 
 ### Not in this change
 

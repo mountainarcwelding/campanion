@@ -66,13 +66,28 @@ pub fn plan_vector_fill(contours: &[Contour], spec: &FillSpec, tolerance: &Toler
     // A clockwise outline is still material. `contours_to_regions` drops a negative
     // contour that nothing contains, which is how an SVG Y-flip draws a square.
     let mut oriented = Vec::with_capacity(contours.len());
+    let mut has_arc = false;
     for contour in contours {
+        if contour.segments().iter().any(|segment| matches!(segment, Segment::Arc(_))) {
+            has_arc = true;
+        }
         let area = contour.signed_area()?;
         if area < 0.0 {
             oriented.push(contour.reversed());
         } else {
             oriented.push(contour.clone());
         }
+    }
+    // A chord of an arc lies on the hole side of the curve by up to the chord tolerance.
+    // Inset that much further so the beam centre stays at least `inset` (half the kerf)
+    // off the true boundary.
+    let mut spec = *spec;
+    if has_arc {
+        let chord = if tolerance.chord() > 0.0 { tolerance.chord() } else { tolerance.linear() };
+        if !(chord.is_finite() && chord > 0.0) {
+            return Err(invalid("laser fill needs a positive chord tolerance to keep an arc off the boundary"));
+        }
+        spec.inset += chord;
     }
     let regions = contours_to_regions(&oriented, tolerance)?;
     if regions.is_empty() {
@@ -87,14 +102,14 @@ pub fn plan_vector_fill(contours: &[Contour], spec: &FillSpec, tolerance: &Toler
         match spec.style {
             FillStyle::Hatch => {
                 for piece in &inset {
-                    hatch_region(piece, spec, tolerance, &mut paths)?;
+                    hatch_region(piece, &spec, tolerance, &mut paths)?;
                 }
             }
             FillStyle::Offset => offset_regions(&inset, spec.step, tolerance, &mut paths)?,
             FillStyle::Both => {
                 offset_regions(&inset, spec.step, tolerance, &mut paths)?;
                 for piece in &inset {
-                    hatch_region(piece, spec, tolerance, &mut paths)?;
+                    hatch_region(piece, &spec, tolerance, &mut paths)?;
                 }
             }
         }
@@ -164,21 +179,30 @@ fn hatch_region(region: &Region, spec: &FillSpec, tolerance: &Tolerance, paths: 
     if !min_y.is_finite() || !max_y.is_finite() || max_y - min_y <= HIT_JOIN_MM {
         return Ok(());
     }
-    let mut scan_y = min_y + spec.step * 0.5;
+    // Lines sit on the near inset boundary, then every `step`, and on the far boundary.
+    // The far line is 1e-9 mm inside the edge so a scanline does not count that corner twice.
+    // The user's step is not changed. A last gap shorter than `step` is only the closing edge.
+    let top = max_y - 1.0e-9;
+    let mut scan_y = min_y;
     let mut count = 0usize;
     let mut reverse = false;
-    while scan_y < max_y - HIT_JOIN_MM {
+    if top <= min_y {
+        return emit_scan(min_y, &edges, spec.angle, false, 0.0, paths);
+    }
+    loop {
         count += 1;
         if count > MAX_FILL_PATHS {
             return Err(invalid(format!("too many fill lines: limit is {MAX_FILL_PATHS}")));
         }
-        emit_scan(scan_y, &edges, spec.angle, reverse, paths)?;
+        let at_top = (top - scan_y).abs() <= 1.0e-12;
+        let inward = if scan_y <= (min_y + max_y) * 0.5 { 1.0e-6 } else { -1.0e-6 };
+        emit_scan(scan_y, &edges, spec.angle, reverse, inward, paths)?;
+        if at_top {
+            break;
+        }
         reverse = !reverse;
-        scan_y += spec.step;
-    }
-    if count == 0 {
-        let mid = (min_y + max_y) * 0.5;
-        emit_scan(mid, &edges, spec.angle, false, paths)?;
+        let next = scan_y + spec.step;
+        scan_y = if next >= top { top } else { next };
     }
     Ok(())
 }
@@ -279,7 +303,35 @@ fn world_of(x: f64, y: f64, angle: f64) -> Result<Point> {
     Point::new(x * cos_a - y * sin_a, x * sin_a + y * cos_a).map_err(|err| invalid(err.to_string()))
 }
 
-fn emit_scan(scan_y: f64, edges: &[ScanEdge], angle: f64, reverse: bool, paths: &mut Vec<FillPath>) -> Result<()> {
+fn emit_scan(scan_y: f64, edges: &[ScanEdge], angle: f64, reverse: bool, inward: f64, paths: &mut Vec<FillPath>) -> Result<()> {
+    let mut used = scan_y;
+    let mut hits = scan_hits(scan_y, edges)?;
+    // A line exactly on a rounded corner can touch once. Step 1e-6 mm into the region and retry.
+    if hits.len() % 2 != 0 && inward != 0.0 {
+        used = scan_y + inward;
+        hits = scan_hits(used, edges)?;
+    }
+    if hits.len() % 2 != 0 {
+        return Err(invalid(format!("laser fill hatch crossed the boundary an odd number of times at scan {scan_y}")));
+    }
+    let mut index = 0usize;
+    while index + 1 < hits.len() {
+        let (Some(&x0), Some(&x1)) = (hits.get(index), hits.get(index + 1)) else {
+            break;
+        };
+        index += 2;
+        if (x1 - x0).abs() <= HIT_JOIN_MM {
+            continue;
+        }
+        let (from_x, to_x) = if reverse { (x1, x0) } else { (x0, x1) };
+        let from = world_of(from_x, used, angle)?;
+        let to = world_of(to_x, used, angle)?;
+        paths.push(FillPath { points: vec![from, to], closed: false });
+    }
+    Ok(())
+}
+
+fn scan_hits(scan_y: f64, edges: &[ScanEdge]) -> Result<Vec<f64>> {
     let mut hits = Vec::new();
     for edge in edges {
         let dy = edge.y1 - edge.y0;
@@ -307,24 +359,7 @@ fn emit_scan(scan_y: f64, edges: &[ScanEdge], angle: f64, reverse: bool, paths: 
         }
         merged.push(hit);
     }
-    if merged.len() % 2 != 0 {
-        return Err(invalid("laser fill hatch crossed the boundary an odd number of times"));
-    }
-    let mut index = 0usize;
-    while index + 1 < merged.len() {
-        let (Some(&x0), Some(&x1)) = (merged.get(index), merged.get(index + 1)) else {
-            break;
-        };
-        index += 2;
-        if (x1 - x0).abs() <= HIT_JOIN_MM {
-            continue;
-        }
-        let (from_x, to_x) = if reverse { (x1, x0) } else { (x0, x1) };
-        let from = world_of(from_x, scan_y, angle)?;
-        let to = world_of(to_x, scan_y, angle)?;
-        paths.push(FillPath { points: vec![from, to], closed: false });
-    }
-    Ok(())
+    Ok(merged)
 }
 
 fn cmp_float(left: &f64, right: &f64) -> std::cmp::Ordering {
@@ -338,6 +373,25 @@ mod tests {
 
     fn tol() -> Tolerance {
         Tolerance::new(1.0e-6, 1.0e-6).unwrap()
+    }
+
+    fn circle(cx: f64, cy: f64, radius: f64, tolerance: &Tolerance) -> Contour {
+        let center = Point::new(cx, cy).unwrap();
+        let right = Arc::new(center, radius, 0.0, std::f64::consts::PI).unwrap();
+        let left = Arc::new(center, radius, std::f64::consts::PI, std::f64::consts::PI).unwrap();
+        Contour::try_new(vec![Segment::Arc(right), Segment::Arc(left)], true, tolerance).unwrap()
+    }
+
+    fn segment_distance_to_point(a: Point, b: Point, x: f64, y: f64) -> f64 {
+        let abx = b.x() - a.x();
+        let aby = b.y() - a.y();
+        let len2 = abx * abx + aby * aby;
+        if len2 <= 1.0e-24 {
+            return (a.x() - x).hypot(a.y() - y);
+        }
+        let t = (((x - a.x()) * abx) + ((y - a.y()) * aby)) / len2;
+        let t = t.clamp(0.0, 1.0);
+        (a.x() + abx * t - x).hypot(a.y() + aby * t - y)
     }
 
     fn rect(x: f64, y: f64, width: f64, height: f64) -> Contour {
@@ -370,7 +424,13 @@ mod tests {
             }
             let mid_x = (path.points[0].x() + path.points[1].x()) * 0.5;
             let mid = Point::new(mid_x, path.points[0].y()).unwrap();
-            assert_eq!(shape.containment(mid, &tol()).unwrap(), Containment::Inside);
+            let where_ = shape.containment(mid, &tol()).unwrap();
+            let on_edge = path.points[0].y() <= 1.0e-6 || (10.0 - path.points[0].y()).abs() <= 1.0e-6;
+            if on_edge {
+                assert!(matches!(where_, Containment::Inside | Containment::Boundary), "{mid:?} {where_:?}");
+            } else {
+                assert_eq!(where_, Containment::Inside, "{mid:?}");
+            }
             ys.push(path.points[0].y());
         }
         ys.sort_by(|a, b| a.total_cmp(b));
@@ -401,13 +461,60 @@ mod tests {
     }
 
     #[test]
-    fn vertical_hatch_runs_along_y() {
+    fn vertical_hatch_covers_both_edges() {
         let shape = rect(0.0, 0.0, 10.0, 10.0);
-        let paths = plan_vector_fill(&[shape], &spec(FillStyle::Hatch, 10.0, std::f64::consts::FRAC_PI_2, 0.0), &tol()).unwrap();
-        assert_eq!(paths.len(), 1, "{paths:?}");
-        for point in &paths[0].points {
-            assert!((point.x() - 5.0).abs() < 1.0e-6, "{point:?}");
+        let paths = plan_vector_fill(std::slice::from_ref(&shape), &spec(FillStyle::Hatch, 10.0, std::f64::consts::FRAC_PI_2, 0.0), &tol()).unwrap();
+        assert_eq!(paths.len(), 2, "{paths:?}");
+        let mut xs = Vec::new();
+        for path in &paths {
+            for point in &path.points {
+                xs.push(point.x());
+            }
         }
+        let min_x = xs.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_x = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert!((min_x - 0.0).abs() < 1.0e-6, "{min_x}");
+        assert!((max_x - 10.0).abs() < 1.0e-6, "{max_x}");
+    }
+
+    #[test]
+    fn hatch_reaches_both_edges_of_an_inset_square() {
+        // step equals the kerf. The region is already inset, so the lines must meet its edges
+        // rather than stopping step/2 short.
+        let shape = rect(0.0, 0.0, 20.0, 20.0);
+        let paths = plan_vector_fill(std::slice::from_ref(&shape), &spec(FillStyle::Hatch, 0.2, 0.0, 0.0), &tol()).unwrap();
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for path in &paths {
+            for point in &path.points {
+                min_y = min_y.min(point.y());
+                max_y = max_y.max(point.y());
+            }
+        }
+        assert!((min_y - 0.0).abs() < 1.0e-6, "near edge {min_y}");
+        assert!((max_y - 20.0).abs() < 1.0e-6, "far edge {max_y}");
+    }
+
+    #[test]
+    fn arc_chords_stay_outside_the_half_kerf() {
+        let tol = Tolerance::with_chord(1.0e-6, 1.0e-6, 0.01).unwrap();
+        let outer = rect(0.0, 0.0, 20.0, 20.0);
+        let hole = circle(10.0, 10.0, 4.0, &tol);
+        // Half kerf 0.1. Without the extra chord inset, a 0.01 mm chord reaches about 0.01 mm
+        // inside that clearance.
+        let paths = plan_vector_fill(&[outer, hole], &spec(FillStyle::Offset, 1.0, 0.0, 0.1), &tol).unwrap();
+        let mut closest = f64::INFINITY;
+        for path in &paths {
+            let points = &path.points;
+            for index in 0..points.len() {
+                let Some(a) = points.get(index) else { continue };
+                let b = if index + 1 == points.len() { if path.closed { points.first() } else { None } } else { points.get(index + 1) };
+                let Some(b) = b else { continue };
+                closest = closest.min(segment_distance_to_point(*a, *b, 10.0, 10.0));
+            }
+        }
+        assert!(closest.is_finite(), "no path");
+        assert!(closest + 1.0e-4 >= 4.1, "chord came within {closest} of the hole centre; half-kerf clearance is 4.1");
     }
 
     #[test]
@@ -442,6 +549,14 @@ mod tests {
         assert!(both.len() > rings.len(), "both {} rings {}", both.len(), rings.len());
         assert!(both.iter().any(|path| !path.closed));
         assert!(both.iter().any(|path| path.closed));
+    }
+
+    #[test]
+    fn inset_square_with_job_chord_still_hatches() {
+        let tolerance = Tolerance::with_chord(1.0e-6, 1.0e-6, 0.01).unwrap();
+        let shape = rect(0.0, 0.0, 10.0, 10.0);
+        let paths = plan_vector_fill(std::slice::from_ref(&shape), &spec(FillStyle::Hatch, 0.2, 0.0, 0.1), &tolerance).unwrap();
+        assert!(paths.len() > 4, "{}", paths.len());
     }
 
     #[test]

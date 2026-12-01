@@ -12,7 +12,7 @@
 //! The toolpaths themselves stay exact; only the packer's collision outline is chorded, and it
 //! is grown by that tolerance so the true arc cannot cross a neighbour.
 
-use campanion_geom::{Arc, Contour, Point, Segment, Tolerance, contours_to_regions, offset_region};
+use campanion_geom::{Arc, BooleanOp, Contour, Line, Point, Region, Segment, Tolerance, boolean_regions, contours_to_regions, offset_region};
 
 use crate::error::CliError;
 use crate::nest::{self, FIT_EPS_MM, PackInput, PackPart, PackRect, Placement};
@@ -139,7 +139,7 @@ pub(crate) fn check(input: &PackInput, placements: &[Placement]) -> Result<(), n
             let Some(other) = placed.get(other_index) else {
                 continue;
             };
-            if regions_conflict(polys, other, input.gap) {
+            if regions_conflict(polys, other, input.gap)? {
                 let a = placements.get(index).map(|item| item.name.as_str()).unwrap_or("");
                 let b = placements.get(other_index).map(|item| item.name.as_str()).unwrap_or("");
                 return Err(nest::NestError(format!("nest: parts `{a}` and `{b}` are closer than the gap ({} mm)", input.gap)));
@@ -147,7 +147,7 @@ pub(crate) fn check(input: &PackInput, placements: &[Placement]) -> Result<(), n
         }
         let need = input.tool_radius + input.gap;
         for rect in &input.keep_out {
-            if regions_conflict(polys, &keep_poly(rect), need) {
+            if regions_conflict(polys, &keep_poly(rect), need)? {
                 let name = placements.get(index).map(|item| item.name.as_str()).unwrap_or("");
                 return Err(nest::NestError(format!("nest: part `{name}` is closer than {need} mm to a keep-out")));
             }
@@ -207,7 +207,7 @@ fn first_pose(input: &PackInput, placed: &[Placed], part: &PackPart) -> Result<O
     for (x, y) in unique {
         for shape in &prepared {
             let polys = translate(&shape.polys, x, y);
-            if pose_fits(input, placed, &polys) {
+            if pose_fits(input, placed, &polys)? {
                 return Ok(Some(Placed {
                     pose: Placement { name: part.name.clone(), x, y, rotation_deg: shape.rotation_deg, width: shape.width, height: shape.height },
                     polys,
@@ -235,22 +235,22 @@ fn push_vertex_pairs(raw: &mut Vec<(f64, f64)>, fixed: &[(f64, f64)], prepared: 
     }
 }
 
-fn pose_fits(input: &PackInput, placed: &[Placed], polys: &[RegionPoly]) -> bool {
+fn pose_fits(input: &PackInput, placed: &[Placed], polys: &[RegionPoly]) -> Result<bool, nest::NestError> {
     if !on_sheet(input, polys) {
-        return false;
+        return Ok(false);
     }
     for item in placed {
-        if regions_conflict(polys, &item.polys, input.gap) {
-            return false;
+        if regions_conflict(polys, &item.polys, input.gap)? {
+            return Ok(false);
         }
     }
     let need = input.tool_radius + input.gap;
     for rect in &input.keep_out {
-        if regions_conflict(polys, &keep_poly(rect), need) {
-            return false;
+        if regions_conflict(polys, &keep_poly(rect), need)? {
+            return Ok(false);
         }
     }
-    true
+    Ok(true)
 }
 
 fn on_sheet(input: &PackInput, polys: &[RegionPoly]) -> bool {
@@ -273,140 +273,74 @@ fn keep_poly(rect: &PackRect) -> Vec<RegionPoly> {
     }]
 }
 
-fn regions_conflict(left: &[RegionPoly], right: &[RegionPoly], gap: f64) -> bool {
+fn regions_conflict(left: &[RegionPoly], right: &[RegionPoly], gap: f64) -> Result<bool, nest::NestError> {
     for a in left {
         for b in right {
-            if polys_conflict(a, b, gap) {
-                return true;
+            if polys_conflict(a, b, gap)? {
+                return Ok(true);
             }
         }
     }
-    false
+    Ok(false)
 }
 
-fn polys_conflict(a: &RegionPoly, b: &RegionPoly, gap: f64) -> bool {
-    if filled_overlap(a, b) {
-        return true;
+fn polys_conflict(a: &RegionPoly, b: &RegionPoly, gap: f64) -> Result<bool, nest::NestError> {
+    if areas_overlap(a, b)? {
+        return Ok(true);
     }
     if gap <= FIT_EPS_MM {
-        return false;
+        return Ok(false);
     }
-    boundary_distance(a, b) + FIT_EPS_MM < gap
+    Ok(boundary_distance(a, b) + FIT_EPS_MM < gap)
 }
 
-fn filled_overlap(a: &RegionPoly, b: &RegionPoly) -> bool {
-    if a.outer.iter().any(|point| strictly_filled(b, *point)) || b.outer.iter().any(|point| strictly_filled(a, *point)) {
-        return true;
+/// True when the filled areas share a positive area. Edge contact with no area is false.
+pub(crate) fn areas_overlap(a: &RegionPoly, b: &RegionPoly) -> Result<bool, nest::NestError> {
+    let tolerance = Tolerance::new(1.0e-6, 1.0e-6).map_err(|err| nest::NestError(format!("nest: {err}")))?;
+    let left = poly_region(a, &tolerance)?;
+    let right = poly_region(b, &tolerance)?;
+    let parts = boolean_regions(BooleanOp::Intersection, &left, &right, &tolerance).map_err(|err| nest::NestError(format!("nest: {err}")))?;
+    let mut area = 0.0;
+    for part in &parts {
+        area += part.area().map_err(|err| nest::NestError(format!("nest: {err}")))?.abs();
     }
-    // A shape can sit entirely in the other's material with every vertex on the boundary.
-    if centroid(&a.outer).is_some_and(|point| strictly_filled(b, point)) || centroid(&b.outer).is_some_and(|point| strictly_filled(a, point)) {
-        return true;
-    }
-    let a_rings = std::iter::once(a.outer.as_slice()).chain(a.holes.iter().map(Vec::as_slice));
-    let b_rings: Vec<&[(f64, f64)]> = std::iter::once(b.outer.as_slice()).chain(b.holes.iter().map(Vec::as_slice)).collect();
-    for ring in a_rings {
-        for other in &b_rings {
-            if rings_cross(ring, other) {
-                return true;
-            }
-        }
-    }
-    false
+    Ok(area > 1.0e-6)
 }
 
-fn centroid(ring: &[(f64, f64)]) -> Option<(f64, f64)> {
-    let n = ring.len();
-    if n < 3 {
-        return None;
+fn poly_region(poly: &RegionPoly, tolerance: &Tolerance) -> Result<Region, nest::NestError> {
+    let outer = ring_contour(&poly.outer, tolerance)?;
+    let mut holes = Vec::new();
+    for hole in &poly.holes {
+        holes.push(ring_contour(hole, tolerance)?);
     }
-    let mut twice = 0.0;
-    let mut cx = 0.0;
-    let mut cy = 0.0;
-    for index in 0..n {
-        let (Some(a), Some(b)) = (ring.get(index), ring.get((index + 1) % n)) else {
+    Region::try_new(outer, holes, tolerance).map_err(|err| nest::NestError(format!("nest: {err}")))
+}
+
+fn ring_contour(points: &[(f64, f64)], tolerance: &Tolerance) -> Result<Contour, nest::NestError> {
+    if points.len() < 3 {
+        return Err(nest::NestError("nest outline needs at least three corners".to_string()));
+    }
+    let mut segments = Vec::new();
+    let count = points.len();
+    for index in 0..count {
+        let Some(start) = points.get(index) else {
             continue;
         };
-        let cross = a.0 * b.1 - b.0 * a.1;
-        twice += cross;
-        cx += (a.0 + b.0) * cross;
-        cy += (a.1 + b.1) * cross;
-    }
-    if twice.abs() <= 1.0e-12 {
-        return None;
-    }
-    Some((cx / (3.0 * twice), cy / (3.0 * twice)))
-}
-
-fn strictly_filled(poly: &RegionPoly, point: (f64, f64)) -> bool {
-    strictly_inside(&poly.outer, point) && poly.holes.iter().all(|hole| !strictly_inside(hole, point))
-}
-
-fn strictly_inside(ring: &[(f64, f64)], point: (f64, f64)) -> bool {
-    if near_ring(ring, point) {
-        return false;
-    }
-    let mut crossings = 0i32;
-    let n = ring.len();
-    for index in 0..n {
-        let (Some(a), Some(b)) = (ring.get(index), ring.get((index + 1) % n)) else {
+        let Some(end) = points.get((index + 1) % count) else {
             continue;
         };
-        if (a.1 > point.1) != (b.1 > point.1) {
-            let denom = b.1 - a.1;
-            if denom.abs() <= f64::EPSILON {
-                continue;
-            }
-            let x = a.0 + (point.1 - a.1) * (b.0 - a.0) / denom;
-            if point.0 < x {
-                crossings += 1;
-            }
-        }
-    }
-    crossings % 2 == 1
-}
-
-fn near_ring(ring: &[(f64, f64)], point: (f64, f64)) -> bool {
-    let n = ring.len();
-    for index in 0..n {
-        let (Some(a), Some(b)) = (ring.get(index), ring.get((index + 1) % n)) else {
+        if hypot(*start, *end) <= FIT_EPS_MM {
             continue;
-        };
-        if point_seg(*a, *b, point) <= FIT_EPS_MM {
-            return true;
         }
+        let a = Point::new(start.0, start.1).map_err(|err| nest::NestError(format!("nest: {err}")))?;
+        let b = Point::new(end.0, end.1).map_err(|err| nest::NestError(format!("nest: {err}")))?;
+        let line = Line::new(a, b).map_err(|err| nest::NestError(format!("nest: {err}")))?;
+        segments.push(Segment::Line(line));
     }
-    false
-}
-
-fn rings_cross(left: &[(f64, f64)], right: &[(f64, f64)]) -> bool {
-    let n = left.len();
-    let m = right.len();
-    for i in 0..n {
-        let (Some(a), Some(b)) = (left.get(i), left.get((i + 1) % n)) else {
-            continue;
-        };
-        for j in 0..m {
-            let (Some(c), Some(d)) = (right.get(j), right.get((j + 1) % m)) else {
-                continue;
-            };
-            if proper_cross(*a, *b, *c, *d) {
-                return true;
-            }
-        }
+    if segments.len() < 3 {
+        return Err(nest::NestError("nest outline needs at least three corners".to_string()));
     }
-    false
-}
-
-fn proper_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool {
-    let o1 = orient(a, b, c);
-    let o2 = orient(a, b, d);
-    let o3 = orient(c, d, a);
-    let o4 = orient(c, d, b);
-    o1 * o2 < 0.0 && o3 * o4 < 0.0
-}
-
-fn orient(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 {
-    (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
+    Contour::try_new(segments, true, tolerance).map_err(|err| nest::NestError(format!("nest: {err}")))
 }
 
 fn boundary_distance(a: &RegionPoly, b: &RegionPoly) -> f64 {

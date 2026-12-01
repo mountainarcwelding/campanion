@@ -4565,6 +4565,9 @@ fn finish_laser_fill(name: String, map: &Map<String, Value>, scale: f64, tools: 
     let fill = parse_fill(require(map, "fill").map_err(from_cli)?, scale)?;
     let feeds = parse_operation_feeds(require(map, "feeds").map_err(from_cli)?, scale)?;
     let params = parse_timing(map, scale, tool, OperationKind::LaserFill)?;
+    if params.power_value().is_none() {
+        return Err(JobFileError::invalid("laser fill needs power"));
+    }
     Ok(Operation {
         name,
         kind: OperationKind::LaserFill,

@@ -1,4 +1,6 @@
-//! Laser vector fill: hatch and offset toolpaths posted like a raster travel, with process power.
+//! Laser vector fill. Each burn is bracketed by process on and process off, the same way a
+//! profile is, so a rapid is never posted while the beam is on. Posts that ignore that and
+//! still emit a rapid with the beam on are refused before anything is written.
 
 use campanion_geom::Contour;
 use campanion_ir::{ClBlock, ClMotion, ClPath, CompensationMode, Event, MoveRole, Pose, ProcessKind, Vec3};
@@ -7,33 +9,44 @@ use campanion_path::{FillSpec, FillStyle, Tool as PathTool, plan_vector_fill};
 use crate::error::CliError;
 use crate::jobfile::{FillStyle as JobFill, JobFile, JobTool, Operation};
 
-/// Plan a fill and emit one toolpath. Rapids stay at the retract height. Cuts carry the
-/// operation power when it is set, and the plunge and lift carry power 0 so a per-move post
-/// does not burn while the head is only changing Z. An omitted power is left unset, and the
-/// post writes S0.
+/// Plan a fill and emit one toolpath.
+///
+/// Approach rapids happen with the process off. Each hatch line or ring turns the process on,
+/// plunges, burns, turns the process off, then rapids at the retract height. `power` is required
+/// on the operation; this function does not invent one.
 pub(crate) fn cut(job: &JobFile, op: &Operation, tool: &JobTool, contours: &[Contour]) -> Result<ClPath, CliError> {
     let Some(geom) = op.fill() else {
         return Err(op_err(op, "laser fill is missing fill data"));
     };
+    if op.params().power_value().is_none() {
+        return Err(op_err(op, "laser fill needs power"));
+    }
     let inset = match tool.path_tool() {
         PathTool::Kerf { width } => PathTool::kerf(width).compensation_distance().map_err(|err| op_err(op, err))?,
         PathTool::Diameter { .. } => return Err(op_err(op, "laser fill needs a kerf tool")),
     };
+    let kerf = inset * 2.0;
+    if geom.step() > kerf + 1.0e-9 {
+        crate::run::warn(&format!(
+            "operation {}: fill step {:.4} mm is wider than the kerf {:.4} mm; uncut stripes will be left between passes",
+            op.name(),
+            geom.step(),
+            kerf
+        ))?;
+    }
     let spec = FillSpec { style: style_of(geom.style()), step: geom.step(), angle: geom.angle(), inset };
     let paths = plan_vector_fill(contours, &spec, &job.tolerance()).map_err(|err| op_err(op, err))?;
     let z = op.params().cut_height_z().unwrap_or(0.0);
     let retract = job.retract();
     let clearance = job.clearance();
     let feed = op.feeds().cut();
-    let power = op.params().power_value();
     let mut blocks = Vec::new();
-    let Some(first) = paths.first().and_then(|path| path.points.first()) else {
+    let Some(first) = paths.iter().find(|path| path.points.len() >= 2).and_then(|path| path.points.first()) else {
         return Err(op_err(op, "laser fill produced no cuts"));
     };
     let (x0, y0) = (first.x(), first.y());
     blocks.push(rapid(x0, y0, clearance)?);
     blocks.push(rapid(x0, y0, retract)?);
-    blocks.push(ClBlock::Event(Event::ProcessOn { process: ProcessKind::Laser, params: op.params().clone() }));
     let mut begun = false;
     for path in &paths {
         let Some(start) = path.points.first() else {
@@ -45,23 +58,28 @@ pub(crate) fn cut(job: &JobFile, op: &Operation, tool: &JobTool, contours: &[Con
         if begun {
             blocks.push(rapid(start.x(), start.y(), retract)?);
         }
-        blocks.push(linear(start.x(), start.y(), z, feed, link_power(power))?);
+        blocks.push(ClBlock::Event(Event::ProcessOn { process: ProcessKind::Laser, params: op.params().clone() }));
+        if (retract - z).abs() > 1.0e-6 {
+            blocks.push(linear(start.x(), start.y(), z, feed)?);
+        }
         begun = true;
         let mut previous = *start;
         for point in path.points.iter().skip(1) {
             if previous.distance(*point) <= 1.0e-6 {
                 continue;
             }
-            blocks.push(linear(point.x(), point.y(), z, feed, power)?);
+            blocks.push(linear(point.x(), point.y(), z, feed)?);
             previous = *point;
         }
         if path.closed && previous.distance(*start) > 1.0e-6 {
-            blocks.push(linear(start.x(), start.y(), z, feed, power)?);
+            blocks.push(linear(start.x(), start.y(), z, feed)?);
             previous = *start;
         }
-        blocks.push(linear(previous.x(), previous.y(), retract, feed, link_power(power))?);
+        blocks.push(ClBlock::Event(Event::ProcessOff { process: ProcessKind::Laser }));
+        if (z - retract).abs() > 1.0e-6 {
+            blocks.push(rapid(previous.x(), previous.y(), retract)?);
+        }
     }
-    blocks.push(ClBlock::Event(Event::ProcessOff { process: ProcessKind::Laser }));
     let end = match blocks.iter().rev().find_map(end_xy) {
         Some(end) => end,
         None => (x0, y0),
@@ -69,6 +87,84 @@ pub(crate) fn cut(job: &JobFile, op: &Operation, tool: &JobTool, contours: &[Con
     blocks.push(rapid(end.0, end.1, clearance)?);
     ClPath::try_new(Some(op.name().to_string()), Some(op.tool_id()), CompensationMode::Off, op.feeds(), None, Vec::new(), blocks)
         .map_err(|err| op_err(op, err))
+}
+
+/// `Err` when a rapid is posted while the laser process is on.
+///
+/// Motion mode is modal: a line with axis words and no G word keeps the previous `G0` or `G1`.
+/// `M5` clears the beam before a rapid on the same line. `M3` or `M4` with no `S`, or with `S`
+/// above 0, arms it. `S0` on those words is off.
+pub(crate) fn rapids_are_dark(text: &str) -> Result<(), String> {
+    let mut beam = false;
+    let mut rapid_mode = false;
+    for line in text.lines() {
+        let body = line.split('(').next().unwrap_or(line);
+        let tokens: Vec<&str> = body.split_whitespace().collect();
+        if tokens.is_empty() {
+            continue;
+        }
+        if tokens.iter().any(|word| is_m(word, "5")) {
+            beam = false;
+        }
+        if tokens.iter().any(|word| is_m(word, "3") || is_m(word, "4")) {
+            beam = match s_value(&tokens) {
+                Some(value) => value > 0.0,
+                None => true,
+            };
+        }
+        if let Some(mode) = tokens.iter().find_map(|word| motion_mode(word)) {
+            rapid_mode = mode;
+        }
+        let moves = tokens.iter().any(|word| axis_word(word));
+        if moves && rapid_mode && beam {
+            return Err(format!("laser fill rapid with the beam on: {line}"));
+        }
+    }
+    Ok(())
+}
+
+fn is_m(token: &str, number: &str) -> bool {
+    let Some(rest) = token.strip_prefix('M') else {
+        return false;
+    };
+    g_or_m_number(rest) == number
+}
+
+fn motion_mode(token: &str) -> Option<bool> {
+    let rest = token.strip_prefix('G')?;
+    match g_or_m_number(rest) {
+        "0" => Some(true),
+        "1" | "2" | "3" => Some(false),
+        _ => None,
+    }
+}
+
+fn g_or_m_number(rest: &str) -> &str {
+    let trimmed = rest.trim_start_matches('0');
+    if trimmed.is_empty() { "0" } else { trimmed }
+}
+
+fn axis_word(token: &str) -> bool {
+    matches!(token.chars().next(), Some('X' | 'Y' | 'Z' | 'I' | 'J' | 'K' | 'A' | 'B' | 'C'))
+}
+
+fn s_value(tokens: &[&str]) -> Option<f64> {
+    for token in tokens {
+        let Some(rest) = token.strip_prefix('S') else {
+            continue;
+        };
+        if rest.is_empty() {
+            continue;
+        }
+        if let Ok(value) = rest.parse::<f64>() {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn linear(x: f64, y: f64, z: f64, feed: f64) -> Result<ClBlock, CliError> {
+    Ok(ClBlock::Motion(ClMotion::Linear { to: pose(x, y, z)?, feed, role: MoveRole::Cut, power: None, extrude_mm: None }))
 }
 
 fn style_of(style: JobFill) -> FillStyle {
@@ -81,10 +177,6 @@ fn style_of(style: JobFill) -> FillStyle {
 
 /// Power on a plunge or lift. `None` when the operation omitted power, so the program stays a
 /// vector program and the post does not require an S word on every feed.
-fn link_power(cut_power: Option<f64>) -> Option<f64> {
-    cut_power.map(|_| 0.0)
-}
-
 fn end_xy(block: &ClBlock) -> Option<(f64, f64)> {
     match block {
         ClBlock::Motion(ClMotion::Rapid { to, .. } | ClMotion::Linear { to, .. }) => Some((to.tip().x(), to.tip().y())),
@@ -94,10 +186,6 @@ fn end_xy(block: &ClBlock) -> Option<(f64, f64)> {
 
 fn rapid(x: f64, y: f64, z: f64) -> Result<ClBlock, CliError> {
     Ok(ClBlock::Motion(ClMotion::Rapid { to: pose(x, y, z)?, feed: None }))
-}
-
-fn linear(x: f64, y: f64, z: f64, feed: f64, power: Option<f64>) -> Result<ClBlock, CliError> {
-    Ok(ClBlock::Motion(ClMotion::Linear { to: pose(x, y, z)?, feed, role: MoveRole::Cut, power, extrude_mm: None }))
 }
 
 fn op_err(op: &Operation, err: impl std::fmt::Display) -> CliError {

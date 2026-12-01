@@ -56,25 +56,86 @@ fn job(svg_hash: &str, fill: &str, power: &str) -> String {
     )
 }
 
+#[test]
+fn rapids_stay_dark_on_the_default_output_and_on_mill_posts() -> Result<(), String> {
+    let dir = temp_dir("campanion-laser-fill-posts")?;
+    let svg = square_svg();
+    fs::write(dir.join("part.svg"), svg).map_err(|err| err.to_string())?;
+    // step equals the kerf so the stripe warning stays quiet and the check is only the beam.
+    let text = job(&fnv(svg.as_bytes()), r#"{"style": "hatch", "step": 0.2}"#, r#""power": 0.4,"#);
+    fs::write(dir.join("job.json"), &text).map_err(|err| err.to_string())?;
+    let posts: &[Option<&str>] = &[None, Some("grbl"), Some("linuxcnc"), Some("mach3"), Some("haas"), Some("grbl_laser")];
+    for post in posts {
+        let name = post.unwrap_or("default");
+        let out = dir.join(format!("{name}.nc"));
+        let mut args = vec![
+            "run".to_string(),
+            dir.join("job.json").to_str().expect("utf8").to_string(),
+            "-o".to_string(),
+            out.to_str().expect("utf8").to_string(),
+        ];
+        if let Some(id) = post {
+            args.push("--post".to_string());
+            args.push((*id).to_string());
+        }
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let result = campanion().args(&arg_refs).output().map_err(|err| err.to_string())?;
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        if result.status.code() != Some(0) {
+            return Err(format!("{name} failed: {stderr}"));
+        }
+        let posted = fs::read_to_string(&out).map_err(|err| err.to_string())?;
+        assert_beam_off_on_travels(&posted).map_err(|err| format!("{name}: {err}"))?;
+        assert!(posted.contains("G0"), "{name} posted no rapid\n{posted}");
+        assert!(posted.contains("M5"), "{name} never turned the beam off\n{posted}");
+    }
+    Ok(())
+}
+
 fn assert_beam_off_on_travels(text: &str) -> Result<(), String> {
     let mut beam_on = false;
+    let mut rapid_mode = false;
     for line in text.lines() {
         let body = line.split('(').next().unwrap_or(line);
         let tokens: Vec<&str> = body.split_whitespace().collect();
-        if tokens.contains(&"G0") && beam_on {
-            return Err(format!("beam on during rapid: {line}\n{text}"));
+        if tokens.is_empty() {
+            continue;
         }
-        if tokens.contains(&"M5") {
+        if tokens.iter().any(|word| m_number(word) == Some("5")) {
             beam_on = false;
         }
-        if let Some(word) = tokens.iter().find(|word| word.starts_with('S') && word.len() > 1) {
-            let value: f64 = word[1..].parse().unwrap_or(-1.0);
-            if tokens.iter().any(|token| *token == "M4" || *token == "G1") && value >= 0.0 {
-                beam_on = value > 0.0;
-            }
+        if tokens.iter().any(|word| matches!(m_number(word), Some("3" | "4"))) {
+            let power = tokens.iter().find_map(|word| word.strip_prefix('S').and_then(|rest| rest.parse::<f64>().ok()));
+            beam_on = power.map(|value| value > 0.0).unwrap_or(true);
+        }
+        if let Some(rapid) = tokens.iter().find_map(|word| g_rapid(word)) {
+            rapid_mode = rapid;
+        }
+        let moves = tokens.iter().any(|word| matches!(word.chars().next(), Some('X' | 'Y' | 'Z')));
+        if moves && rapid_mode && beam_on {
+            return Err(format!("beam on during rapid: {line}\n{text}"));
         }
     }
     Ok(())
+}
+
+fn m_number(token: &str) -> Option<&str> {
+    let rest = token.strip_prefix('M')?;
+    Some(code_number(rest))
+}
+
+fn g_rapid(token: &str) -> Option<bool> {
+    let rest = token.strip_prefix('G')?;
+    match code_number(rest) {
+        "0" => Some(true),
+        "1" | "2" | "3" => Some(false),
+        _ => None,
+    }
+}
+
+fn code_number(rest: &str) -> &str {
+    let trimmed = rest.trim_start_matches('0');
+    if trimmed.is_empty() { "0" } else { trimmed }
 }
 
 #[test]
@@ -93,6 +154,7 @@ fn hatch_covers_the_square_and_rapids_are_dark() -> Result<(), String> {
     if result.status.code() != Some(0) {
         return Err(format!("run failed: {stderr}"));
     }
+    assert!(stderr.contains("uncut stripes"), "{stderr}");
     let posted = fs::read_to_string(&out).map_err(|err| err.to_string())?;
     assert!(posted.contains("S400"), "{posted}");
     assert!(!posted.contains("S1000"), "{posted}");
@@ -116,7 +178,7 @@ fn hatch_covers_the_square_and_rapids_are_dark() -> Result<(), String> {
 }
 
 #[test]
-fn omitted_power_posts_s0_and_a_missing_step_writes_nothing() -> Result<(), String> {
+fn omitted_power_and_a_missing_step_write_nothing() -> Result<(), String> {
     let dir = temp_dir("campanion-laser-fill-refuse")?;
     let svg = square_svg();
     fs::write(dir.join("part.svg"), svg).map_err(|err| err.to_string())?;
@@ -129,14 +191,9 @@ fn omitted_power_posts_s0_and_a_missing_step_writes_nothing() -> Result<(), Stri
         .output()
         .map_err(|err| err.to_string())?;
     let stderr = String::from_utf8_lossy(&result.stderr);
-    if result.status.code() != Some(0) {
-        return Err(format!("run failed: {stderr}"));
-    }
-    let posted = fs::read_to_string(&out).map_err(|err| err.to_string())?;
-    assert!(posted.contains("S0"), "{posted}");
-    assert!(!posted.contains("S1000"), "{posted}");
-    assert!(stderr.contains("power was not set"), "{stderr}");
-    assert_beam_off_on_travels(&posted)?;
+    assert_ne!(result.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("power"), "{stderr}");
+    assert!(!out.exists(), "omitted power wrote {}", out.display());
 
     let missing = job(&hash, r#"{"style": "hatch"}"#, r#""power": 0.4,"#);
     fs::write(dir.join("missing.json"), missing).map_err(|err| err.to_string())?;

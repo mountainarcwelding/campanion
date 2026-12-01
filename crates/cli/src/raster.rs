@@ -159,6 +159,7 @@ fn parse_pgm(bytes: &[u8]) -> Result<GreyImage, String> {
     }
     let width = parse_u32(token(bytes, &mut i)?, "width")?;
     let height = parse_u32(token(bytes, &mut i)?, "height")?;
+    refuse_raster_dims(width, height)?;
     let max = parse_u32(token(bytes, &mut i)?, "max value")?;
     if max == 0 || max > 65_535 {
         return Err("PGM max value must be in 1..=65535".into());
@@ -255,13 +256,26 @@ fn parse_u32(token: &[u8], what: &str) -> Result<u32, String> {
 }
 
 fn load_png(path: &Path) -> Result<GreyImage, CliError> {
-    let bytes = std::fs::read(path).map_err(|err| CliError::run(format!("{}: {err}", path.display())))?;
-    decode_caught(path, || decode_png(&bytes))
+    let mut file = std::fs::File::open(path).map_err(|err| CliError::run(format!("{}: {err}", path.display())))?;
+    let mut header = [0u8; 24];
+    use std::io::Read;
+    file.read_exact(&mut header).map_err(|err| CliError::run(format!("{}: {err}", path.display())))?;
+    let (width, height) = png_size(&header).map_err(|err| CliError::run(format!("{}: {err}", path.display())))?;
+    refuse_raster_dims(width, height).map_err(|err| CliError::run(format!("{}: {err}", path.display())))?;
+    let mut bytes = header.to_vec();
+    file.read_to_end(&mut bytes).map_err(|err| CliError::run(format!("{}: {err}", path.display())))?;
+    decode_caught(path, || decode_png_pixels(&bytes))
 }
 
 fn load_jpeg(path: &Path) -> Result<GreyImage, CliError> {
-    let bytes = std::fs::read(path).map_err(|err| CliError::run(format!("{}: {err}", path.display())))?;
-    decode_caught(path, || decode_jpeg(&bytes))
+    let mut file = std::fs::File::open(path).map_err(|err| CliError::run(format!("{}: {err}", path.display())))?;
+    let (width, height) = jpeg_size(&mut file).map_err(|err| CliError::run(format!("{}: {err}", path.display())))?;
+    refuse_raster_dims(width, height).map_err(|err| CliError::run(format!("{}: {err}", path.display())))?;
+    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(0)).map_err(|err| CliError::run(format!("{}: {err}", path.display())))?;
+    let mut bytes = Vec::new();
+    use std::io::Read;
+    file.read_to_end(&mut bytes).map_err(|err| CliError::run(format!("{}: {err}", path.display())))?;
+    decode_caught(path, || decode_jpeg_pixels(&bytes))
 }
 
 /// A hostile image must become an error. The decoders are outside this crate and may panic.
@@ -273,7 +287,111 @@ fn decode_caught(path: &Path, decode: impl FnOnce() -> Result<GreyImage, String>
     }
 }
 
+fn refuse_raster_dims(width: u32, height: u32) -> Result<(), String> {
+    if width == 0 || height == 0 {
+        return Err("raster image must have a positive size".into());
+    }
+    if width > campanion_path::MAX_RASTER_DIM || height > campanion_path::MAX_RASTER_DIM {
+        return Err(format!("raster image is larger than {} pixels on a side", campanion_path::MAX_RASTER_DIM));
+    }
+    let pixels = u64::from(width).saturating_mul(u64::from(height));
+    if pixels > u64::from(campanion_path::MAX_RASTER_PIXELS) {
+        return Err(format!("raster image has more than {} pixels", campanion_path::MAX_RASTER_PIXELS));
+    }
+    Ok(())
+}
+
+/// PNG width and height from the IHDR, before the pixel data is decoded.
+fn png_size(header: &[u8]) -> Result<(u32, u32), String> {
+    const SIG: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
+    let sig = header.get(..8).ok_or_else(|| "PNG header is truncated".to_string())?;
+    if sig != SIG {
+        return Err("raster image is not a PNG".into());
+    }
+    let kind = header.get(12..16).ok_or_else(|| "PNG header is truncated".to_string())?;
+    if kind != b"IHDR" {
+        return Err("PNG IHDR is missing".into());
+    }
+    let width = be_u32(header.get(16..20).ok_or_else(|| "PNG header is truncated".to_string())?)?;
+    let height = be_u32(header.get(20..24).ok_or_else(|| "PNG header is truncated".to_string())?)?;
+    Ok((width, height))
+}
+
+fn be_u32(bytes: &[u8]) -> Result<u32, String> {
+    let array: [u8; 4] = bytes.try_into().map_err(|_| "PNG header is truncated".to_string())?;
+    Ok(u32::from_be_bytes(array))
+}
+
+/// JPEG frame size from the first SOF marker. Stops there and does not decode pixels.
+fn jpeg_size(file: &mut std::fs::File) -> Result<(u32, u32), String> {
+    use std::io::Read;
+    let mut marker = [0u8; 2];
+    file.read_exact(&mut marker).map_err(|_| "JPEG header is truncated".to_string())?;
+    if marker != [0xFF, 0xD8] {
+        return Err("raster image is not a JPEG".into());
+    }
+    loop {
+        let mut lead = [0u8; 1];
+        file.read_exact(&mut lead).map_err(|_| "JPEG header is truncated".to_string())?;
+        if lead[0] != 0xFF {
+            return Err("JPEG marker is missing".into());
+        }
+        let mut kind = [0u8; 1];
+        loop {
+            file.read_exact(&mut kind).map_err(|_| "JPEG header is truncated".to_string())?;
+            if kind[0] != 0xFF {
+                break;
+            }
+        }
+        let code = kind[0];
+        if code == 0xD9 {
+            return Err("JPEG has no frame size".into());
+        }
+        if code == 0xD8 || (0xD0..=0xD7).contains(&code) {
+            continue;
+        }
+        let mut len_bytes = [0u8; 2];
+        file.read_exact(&mut len_bytes).map_err(|_| "JPEG header is truncated".to_string())?;
+        let len = usize::from(u16::from_be_bytes(len_bytes));
+        if len < 2 {
+            return Err("JPEG marker length is invalid".into());
+        }
+        let payload = len - 2;
+        let sof = matches!(code, 0xC0 | 0xC1 | 0xC2 | 0xC3 | 0xC5 | 0xC6 | 0xC7 | 0xC9 | 0xCA | 0xCB | 0xCD | 0xCE | 0xCF);
+        if sof {
+            if payload < 5 {
+                return Err("JPEG frame header is truncated".into());
+            }
+            let mut frame = [0u8; 5];
+            file.read_exact(&mut frame).map_err(|_| "JPEG frame header is truncated".to_string())?;
+            let height = u32::from(u16::from_be_bytes([frame[1], frame[2]]));
+            let width = u32::from(u16::from_be_bytes([frame[3], frame[4]]));
+            return Ok((width, height));
+        }
+        let mut skipped = 0usize;
+        let mut sink = [0u8; 4096];
+        while skipped < payload {
+            let want = (payload - skipped).min(sink.len());
+            let Some(buf) = sink.get_mut(..want) else {
+                return Err("JPEG header is truncated".into());
+            };
+            let got = file.read(buf).map_err(|_| "JPEG header is truncated".to_string())?;
+            if got == 0 {
+                return Err("JPEG header is truncated".into());
+            }
+            skipped += got;
+        }
+    }
+}
+
+#[cfg(test)]
 fn decode_png(bytes: &[u8]) -> Result<GreyImage, String> {
+    let (width, height) = png_size(bytes.get(..24).ok_or_else(|| "PNG header is truncated".to_string())?)?;
+    refuse_raster_dims(width, height)?;
+    decode_png_pixels(bytes)
+}
+
+fn decode_png_pixels(bytes: &[u8]) -> Result<GreyImage, String> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     // Expand a palette and 1/2/4-bit grey to 8-bit samples. This does not read DPI.
     decoder.set_transformations(png::Transformations::normalize_to_color8());
@@ -315,7 +433,68 @@ fn decode_png(bytes: &[u8]) -> Result<GreyImage, String> {
     GreyImage::new(info.width, info.height, lightness).map_err(|err| err.to_string())
 }
 
+#[cfg(test)]
 fn decode_jpeg(bytes: &[u8]) -> Result<GreyImage, String> {
+    let mut cursor = std::io::Cursor::new(bytes);
+    let (width, height) = jpeg_size_cursor(&mut cursor)?;
+    refuse_raster_dims(width, height)?;
+    decode_jpeg_pixels(bytes)
+}
+
+#[cfg(test)]
+fn jpeg_size_cursor(cursor: &mut std::io::Cursor<&[u8]>) -> Result<(u32, u32), String> {
+    // `jpeg_size` reads a File. The in-memory path parses the same markers.
+    use std::io::Read;
+    let mut marker = [0u8; 2];
+    cursor.read_exact(&mut marker).map_err(|_| "JPEG header is truncated".to_string())?;
+    if marker != [0xFF, 0xD8] {
+        return Err("raster image is not a JPEG".into());
+    }
+    loop {
+        let mut lead = [0u8; 1];
+        cursor.read_exact(&mut lead).map_err(|_| "JPEG header is truncated".to_string())?;
+        if lead[0] != 0xFF {
+            return Err("JPEG marker is missing".into());
+        }
+        let mut kind = [0u8; 1];
+        loop {
+            cursor.read_exact(&mut kind).map_err(|_| "JPEG header is truncated".to_string())?;
+            if kind[0] != 0xFF {
+                break;
+            }
+        }
+        let code = kind[0];
+        if code == 0xD9 {
+            return Err("JPEG has no frame size".into());
+        }
+        if code == 0xD8 || (0xD0..=0xD7).contains(&code) {
+            continue;
+        }
+        let mut len_bytes = [0u8; 2];
+        cursor.read_exact(&mut len_bytes).map_err(|_| "JPEG header is truncated".to_string())?;
+        let len = usize::from(u16::from_be_bytes(len_bytes));
+        if len < 2 {
+            return Err("JPEG marker length is invalid".into());
+        }
+        let payload = len - 2;
+        let sof = matches!(code, 0xC0 | 0xC1 | 0xC2 | 0xC3 | 0xC5 | 0xC6 | 0xC7 | 0xC9 | 0xCA | 0xCB | 0xCD | 0xCE | 0xCF);
+        if sof {
+            if payload < 5 {
+                return Err("JPEG frame header is truncated".into());
+            }
+            let mut frame = [0u8; 5];
+            cursor.read_exact(&mut frame).map_err(|_| "JPEG frame header is truncated".to_string())?;
+            let height = u32::from(u16::from_be_bytes([frame[1], frame[2]]));
+            let width = u32::from(u16::from_be_bytes([frame[3], frame[4]]));
+            return Ok((width, height));
+        }
+        let skip = u64::try_from(payload).map_err(|_| "JPEG marker is too large".to_string())?;
+        std::io::Seek::seek(cursor, std::io::SeekFrom::Current(i64::try_from(skip).map_err(|_| "JPEG marker is too large".to_string())?))
+            .map_err(|_| "JPEG header is truncated".to_string())?;
+    }
+}
+
+fn decode_jpeg_pixels(bytes: &[u8]) -> Result<GreyImage, String> {
     let mut decoder = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
     let pixels = decoder.decode().map_err(|err| err.to_string())?;
     let info = decoder.info().ok_or_else(|| "JPEG has no frame".to_string())?;
@@ -391,6 +570,17 @@ mod tests {
         assert_eq!(image.width(), 2);
         assert!((image.lightness_at(0, 0).unwrap() - 0.0).abs() < 1e-12);
         assert!((image.lightness_at(1, 0).unwrap() - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn oversized_png_is_refused_from_the_header() {
+        let mut bytes = vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&20_000u32.to_be_bytes());
+        bytes.extend_from_slice(&20_000u32.to_be_bytes());
+        let err = decode_png(&bytes).unwrap_err();
+        assert!(err.contains("8192") || err.contains("pixels on a side"), "{err}");
     }
 
     #[test]

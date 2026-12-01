@@ -1130,6 +1130,56 @@ mod tests {
     }
 
     #[test]
+    fn contour_mid_edge_vertex_does_not_overlap_half_the_neighbour() {
+        // T1: B's extra mid-edge vertex makes (5, 0) a candidate. That pose overlaps A by 50 mm²
+        // with every vertex on a boundary, so a crossing-only test accepts it.
+        let plain = crate::nest_shape::RegionPoly { outer: vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)], holes: Vec::new() };
+        let mut with_mid = plain.clone();
+        with_mid.outer.insert(1, (5.0, 0.0));
+        let shifted = crate::nest_shape::RegionPoly { outer: with_mid.outer.iter().map(|(x, y)| (x + 5.0, *y)).collect(), holes: Vec::new() };
+        assert!(crate::nest_shape::areas_overlap(&plain, &shifted).expect("area"), "the half-overlap must be seen");
+        let touching = crate::nest_shape::RegionPoly { outer: plain.outer.iter().map(|(x, y)| (x + 10.0, *y)).collect(), holes: Vec::new() };
+        assert!(!crate::nest_shape::areas_overlap(&plain, &touching).expect("touch"), "a shared edge is not an area overlap");
+        let mut left = part("a", 10.0, 10.0, &[0.0]);
+        left.regions = vec![plain];
+        let mut right = part("b", 10.0, 10.0, &[0.0]);
+        right.regions = vec![with_mid];
+        let input = sheet(30.0, 10.0, 0.0, 0.0, 0.0, Vec::new(), vec![left, right]);
+        let poses = crate::nest_shape::pack(&input).expect("pack");
+        near(poses[0].x, 0.0);
+        near(poses[0].y, 0.0);
+        near(poses[1].x, 10.0);
+        near(poses[1].y, 0.0);
+        assert_eq!(poses, crate::nest_shape::pack(&input).expect("again"));
+    }
+
+    #[test]
+    fn contour_c_and_rotated_triangle_do_not_share_area() {
+        // T9: C at (0, 0). The triangle's only allowed rotation is 90°, and at (0, 0) its
+        // vertices lie on the C while the interiors still overlap.
+        let c_shape = crate::nest_shape::RegionPoly {
+            outer: vec![(0.0, 0.0), (20.0, 0.0), (20.0, 6.0), (8.0, 6.0), (8.0, 14.0), (20.0, 14.0), (20.0, 20.0), (0.0, 20.0)],
+            holes: Vec::new(),
+        };
+        let triangle = crate::nest_shape::RegionPoly { outer: vec![(0.0, 0.0), (12.0, 0.0), (0.0, 8.0)], holes: Vec::new() };
+        let mut c_part = part("c", 20.0, 20.0, &[0.0]);
+        c_part.regions = vec![c_shape];
+        let mut tri = part("t3", 12.0, 8.0, &[90.0]);
+        tri.regions = vec![triangle];
+        let input = sheet(40.0, 40.0, 0.0, 0.0, 0.0, Vec::new(), vec![c_part, tri]);
+        let poses = crate::nest_shape::pack(&input).expect("pack");
+        near(poses[0].x, 0.0);
+        near(poses[0].y, 0.0);
+        assert!((poses[1].x - 0.0).abs() > 1.0e-6 || (poses[1].y - 0.0).abs() > 1.0e-6, "triangle overlapped the C at the origin: {poses:?}");
+        near(poses[1].rotation_deg, 90.0);
+        assert_eq!(poses, crate::nest_shape::pack(&input).expect("again"));
+        // Lock the pose the search actually keeps. Update this if the candidate order changes
+        // on purpose; do not accept a pose that overlaps.
+        near(poses[1].x, 20.0);
+        near(poses[1].y, 0.0);
+    }
+
+    #[test]
     fn contour_part_drawn_away_from_the_origin_still_places_at_zero() {
         let block = crate::nest_shape::RegionPoly { outer: vec![(5.0, 5.0), (15.0, 5.0), (15.0, 15.0), (5.0, 15.0)], holes: Vec::new() };
         let mut block_part = part("block", 10.0, 10.0, &[0.0]);

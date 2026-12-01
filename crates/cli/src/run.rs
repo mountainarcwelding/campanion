@@ -551,6 +551,9 @@ fn emit_program(
         Some(post) => crate::post::render_with(doc.program(), post, job.tolerance().chord(), &setup)?,
         None => with_ngc_notice(setup.generic, campanion_ir::write_ngc(doc.program())?),
     };
+    if job.operations().iter().any(|op| matches!(op.kind(), OperationKind::LaserFill)) {
+        crate::fill::rapids_are_dark(&text).map_err(CliError::run)?;
+    }
     write_output(&args.output, &text)?;
     if setup.generic {
         crate::run::warn(crate::profiles::GENERIC_OUTPUT_WARNING)?;

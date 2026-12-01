@@ -394,7 +394,7 @@ its `id` when there is no label.
 | `side` | profile and chamfer | Profile: `inside`, `outside`, `on`, or `auto`. `auto` treats a closed contour as inside when an odd number of other selected closed contours contain it, and outside otherwise. Open contours are refused with `auto`. Chamfer: `inside` or `outside`; `on` and `auto` are rejected. Rejected on pocket, drill, engrave, face, surface, rough, waterline, wrap and rotary finish. |
 | `tool_id` | yes | `id` of a tool in this file. |
 | `speed` | no | Spindle speed in rpm: positive, finite, and at most 100000. Not scaled by `units`. When set, it overrides `tools[].speed` for this operation. Omitted, the tool's speed is used. See [Spindle speed](#spindle-speed) and [Tool changes](#tool-changes). |
-| `power` | no; kerf tool only, except laser raster | IR fraction in `0..=1`. `grbl_laser` scales it onto `S0`..`S1000`. When omitted, the post writes `S0` (beam off), comments the G-code, and warns on stderr; it is never posted at full power. A diameter tool and a `laser_raster` (whose image already sets per-move power) reject the field. A `laser_fill` follows this same omitted-power rule. |
+| `power` | kerf tool, except laser raster; required on laser fill | IR fraction in `0..=1`. `grbl_laser` scales it onto `S0`..`S1000`. When omitted on a profile or an engrave, the post writes `S0` (beam off), comments the G-code, and warns on stderr; it is never posted at full power. A `laser_fill` that omits `power` is refused. A diameter tool and a `laser_raster` (whose image already sets per-move power) reject the field. |
 | `depth` | yes, except chamfer, surface, rough, waterline and rotary finish | Positive distance downward, in `units`. Not an absolute Z. On a profile, pocket, drill, engrave or face this is below the stock surface. On a wrap it is below the cylinder surface. A chamfer rejects `depth`; the tip depth follows from the geometry. A surface, a rough, a waterline or a rotary finish rejects `depth`. |
 | `start_depth` | pocket only | Already-cleared distance below the stock surface, in `units`, default 0. Must be at least 0 and less than `depth`. Depth passes begin one `step_down` below it, ending at the original `depth`. Applies to pocket area and wall-finishing passes. Rejected on every other operation. See [Pocket start depth](#pocket-start-depth). |
 | `step_down` | yes, except chamfer, surface and rotary finish | Positive maximum thickness of one pass, in `units`. The last pass of a 2D operation, including a wrap, stops at `depth` and is not deeper. A chamfer rejects `step_down`. A surface or a rotary finish rejects `step_down`. A rough or a waterline requires it: the spacing between Z levels. On a drill it is the peck depth: when it is less than `depth` the drill pecks, and otherwise the drill feeds to depth in one move. A drill with `onion_skin` pecks even when `step_down` is at least `depth`, so the skin is its own last peck. |
@@ -1089,7 +1089,7 @@ nest: `left` at (0, 0) mm, 20 x 20 mm, rotation 0 deg
 
 ### Contour packing
 
-`shape` `contour` places parts in the same order and with the same tie-break as the rectangle packer: lowest Y, then lowest X, then rotation index. The candidates are that packer's bottom-left corners plus translations that put a vertex of the moving part on a vertex of a part already placed or on a keep-out corner. The first pose whose outlines lie inside the margin, do not overlap, and stay at least `gap` apart is kept. Keep-outs still use `tool_radius + gap`. Touching within 1e-6 mm counts as clear. The same input produces the same placements. An outline that does not fit fails with the same `does not fit` error and nothing is written.
+`shape` `contour` places parts in the same order and with the same tie-break as the rectangle packer: lowest Y, then lowest X, then rotation index. The candidates are that packer's bottom-left corners plus translations that put a vertex of the moving part on a vertex of a part already placed or on a keep-out corner. The first pose whose outlines lie inside the margin, share no filled area, and stay at least `gap` apart is kept. Overlap is the area of the intersection, so two parts may touch along an edge at gap 0. A collinear overlap that has area is refused. Keep-outs still use `tool_radius + gap`. Touching within 1e-6 mm counts as clear. The same input produces the same placements. An outline that does not fit fails with the same `does not fit` error and nothing is written.
 
 A part with any open contour, or with no closed area, is packed as its rectangle. Arcs on a closed contour are chorded at the job chord tolerance and the filled area is grown by that tolerance before the collision test, so the true arc cannot cross a neighbour. The toolpaths stay on the exact geometry. This is not a yield optimiser, and it does not cut common lines or split a job across sheets.
 
@@ -1388,9 +1388,18 @@ does the offset rings and then the hatch. `step` is required and positive, in `u
 distance between hatch lines or between offset rings. `angle_deg` is the hatch direction from
 +X and is not scaled. Omitted, it is 0. It is rejected on an `offset` fill.
 
-`feeds.cut` is required. `power` follows the kerf-tool rule above: omitted, the post writes `S0`
-and warns, and it is never posted at full power. Optional `timing` and `cut_height` match other
-operations; omitted, the burns sit at Z 0. Depth, step-down, and the raster image keys are rejected.
+`feeds.cut` is required. `power` is required, an IR fraction in `0..=1`. Omitting it refuses
+the job. Nothing is written. This is stricter than a profile or an engrave, which still post `S0`
+and warn when power is omitted. Optional `timing` and `cut_height` match other operations;
+omitted, the burns sit at Z 0. Depth, step-down, and the raster image keys are rejected.
+
+Each hatch line or offset ring turns the laser on, burns, and turns it off before the rapid to
+the next line. A posted file that still rapids with the beam on is refused and not written.
+
+Hatch lines start on the inset boundary, repeat every `step`, and include the far boundary.
+The step is not changed. When `step` is wider than the kerf, the run warns that uncut stripes
+will be left. That warning does not change the path. An arc is inset by an extra chord
+tolerance so a chord cannot cross back inside the half-kerf clearance.
 
 The power, feed and kerf in tests of this operation are test numbers, not a machine.
 
