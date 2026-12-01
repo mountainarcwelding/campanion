@@ -2,6 +2,41 @@
 
 ## [Unreleased]
 
+**Not yet run on a machine.** Vector laser fill, raster dither, and true-shape nesting on one
+sheet. `grbl_laser` cut and score posting is unchanged. Remnants and extra sheets are not in
+this release.
+
+### Added
+
+- `laser_fill` fills closed contours with a kerf tool. `fill.style` is `hatch`, `offset` or
+  `both`. `fill.step` is required. `fill.angle_deg` defaults to 0 on a hatch and is rejected on
+  offset-only. The beam centre stays half the kerf inside the shape. Holes stay clear. Travels
+  are rapids at the retract height, so `grbl_laser` `process_cycle` `per_cut` turns the beam off
+  on `G0`. Omitted power is posted as `S0` with a warning, never as full scale. Depth and the
+  raster image keys are rejected.
+- `laser_raster` accepts `.png`, `.jpg` and `.jpeg` as well as PGM. Width and height still place
+  the image. A file DPI is not read, and a missing width or height still refuses the job. PNG
+  with an alpha channel is refused. JPEG must be 8-bit grayscale or RGB. Optional `dither`:
+  `bayer`, `floyd_steinberg`, `atkinson`, or `{ "type": "threshold", "threshold" }`. The three
+  named algorithms use their published binary quantizer (below 1/2 is black). Threshold refuses
+  the job when the level is missing. Omitted dither stays grayscale. A linear grey map then
+  posts beam on/off.
+- `nest.shape` `contour` packs closed outlines on the existing single sheet, for any 2D job that
+  already uses `sheet` and `nest` (laser, plasma, router, and the rest). Order is unchanged:
+  input order, then lowest Y, then lowest X, then rotation index. Parts do not overlap, and they
+  honour the sheet margin, `gap`, and keep-outs (`tool_radius + gap`). Open geometry falls back
+  to its rectangle. Arcs are chorded at the job chord tolerance and the outline used for
+  collision is grown by that tolerance. `x`, `y`, `width` and `height` in `campanion-nest/1`
+  stay the placed bounds; a contour pack also writes `"shape": "contour"`. The same input
+  places the same way. This is not a yield optimiser. Omitted `shape` remains the rectangle
+  packer, and `examples/nest.placements.json` is unchanged.
+
+### Not in this change
+
+- Remnants and multiple sheets. The job has one sheet and the placement file has no remnant
+  consumer. Adding sheets would need an explicit list; this packer does not invent a count.
+- Common-line cutting.
+
 ## 0.37.2 — 2026-11-28
 
 **NOT yet printed.** Wave temperature parks retract by a required user amount and stay

@@ -1,8 +1,9 @@
 //! Deterministic sheet packer for a router job.
 //!
-//! Each part is an axis-aligned rectangle: the bounds of named operations, the bounds of a
-//! DXF or SVG, or an explicit width and height. The packer does not look at the contour, and
-//! it makes no claim of optimal yield. A later contour packer can replace the rectangle.
+//! Each part is an axis-aligned rectangle unless the job sets `nest.shape` to `contour`.
+//! Rectangle mode uses the bounds of named operations, a DXF or SVG, or an explicit width and
+//! height, and it does not look at the contour. Contour mode uses the closed outlines.
+//! Neither mode claims an optimal yield. Open contours in contour mode fall back to the rectangle.
 //!
 //! Parts are placed in input order. For each part the candidate translations are the sheet
 //! inset (`margin`) and the far side of every part already placed and of every keep-out.
@@ -36,14 +37,14 @@ use crate::error::CliError;
 use crate::jobfile::{self, JobFile, Nest, NestPartGeom, Sheet};
 
 /// A shortfall of this size, in millimetres, still counts as touching.
-const FIT_EPS_MM: f64 = 1e-6;
+pub(crate) const FIT_EPS_MM: f64 = 1e-6;
 const MAX_PACK_PARTS: usize = 256;
 const MAX_PACK_KEEPOUTS: usize = 64;
 const MAX_PACK_MM: f64 = 1.0e6;
 
 /// Packer or clearance failure. The text is the run error.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct NestError(String);
+pub(crate) struct NestError(pub(crate) String);
 
 impl std::fmt::Display for NestError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -67,6 +68,11 @@ pub(crate) struct PackPart {
     pub(crate) width: f64,
     pub(crate) height: f64,
     pub(crate) rotations_deg: Vec<f64>,
+    /// Closed regions in the drawing frame. Empty means the part is its width/height rectangle.
+    pub(crate) regions: Vec<crate::nest_shape::RegionPoly>,
+    /// Axis-aligned bounds minimum in the drawing frame.
+    pub(crate) origin_x: f64,
+    pub(crate) origin_y: f64,
 }
 
 /// Sheet, spacing and the parts in input order.
@@ -231,8 +237,17 @@ pub(crate) fn plan(job: &JobFile, drawing: &Drawing, ops: &[OpGeometry<'_>]) -> 
             .collect(),
         parts: resolved.iter().map(|part| part.pack_part()).collect(),
     };
-    let placements = pack(&input).map_err(|err| CliError::run(err.to_string()))?;
-    check_placements(&input, &placements).map_err(|err| CliError::run(err.to_string()))?;
+    let contour = nest.shape() == jobfile::NestShape::Contour;
+    let placements = if contour {
+        crate::nest_shape::pack(&input).map_err(|err| CliError::run(err.to_string()))?
+    } else {
+        pack(&input).map_err(|err| CliError::run(err.to_string()))?
+    };
+    if contour {
+        crate::nest_shape::check(&input, &placements).map_err(|err| CliError::run(err.to_string()))?;
+    } else {
+        check_placements(&input, &placements).map_err(|err| CliError::run(err.to_string()))?;
+    }
     let mut frames = Vec::new();
     if resolved.len() != placements.len() {
         return Err(CliError::run("nest: placement count does not match the parts"));
@@ -273,11 +288,20 @@ struct ResolvedPart {
     min_y: f64,
     rotations_deg: Vec<f64>,
     operations: Vec<String>,
+    regions: Vec<crate::nest_shape::RegionPoly>,
 }
 
 impl ResolvedPart {
     fn pack_part(&self) -> PackPart {
-        PackPart { name: self.name.clone(), width: self.width, height: self.height, rotations_deg: self.rotations_deg.clone() }
+        PackPart {
+            name: self.name.clone(),
+            width: self.width,
+            height: self.height,
+            rotations_deg: self.rotations_deg.clone(),
+            regions: self.regions.clone(),
+            origin_x: self.min_x,
+            origin_y: self.min_y,
+        }
     }
 }
 
@@ -304,6 +328,11 @@ fn resolve_parts(job: &JobFile, drawing: &Drawing, ops: &[OpGeometry<'_>], nest:
                 (min_x, min_y, width, height, Vec::new())
             }
         };
+        let regions = if job.nest().is_some_and(|nest| nest.shape() == jobfile::NestShape::Contour) {
+            regions_for_part(job, drawing, part, ops, &job.tolerance())?
+        } else {
+            Vec::new()
+        };
         resolved.push(ResolvedPart {
             name: part.name().to_string(),
             width,
@@ -312,9 +341,84 @@ fn resolve_parts(job: &JobFile, drawing: &Drawing, ops: &[OpGeometry<'_>], nest:
             min_y,
             rotations_deg: rotation_angles(part.rotation_step_deg()),
             operations,
+            regions,
         });
     }
     Ok(resolved)
+}
+
+fn regions_for_part(
+    job: &JobFile,
+    drawing: &Drawing,
+    part: &jobfile::NestPart,
+    ops: &[OpGeometry<'_>],
+    tolerance: &Tolerance,
+) -> Result<Vec<crate::nest_shape::RegionPoly>, CliError> {
+    let contours = match part.geom() {
+        NestPartGeom::Rectangle { .. } => return Ok(Vec::new()),
+        NestPartGeom::Operations { names } => {
+            let mut contours = Vec::new();
+            for name in names {
+                let Some(op) = ops.iter().find(|op| op.name == name) else {
+                    return Err(CliError::run(format!("nest part `{}`: operation `{name}` has no geometry", part.name())));
+                };
+                contours.extend(op.contours.iter().cloned());
+            }
+            contours
+        }
+        NestPartGeom::Source { path, hash, layers } => source_contours(job, drawing, part.name(), path, hash, layers.as_deref())?,
+    };
+    crate::nest_shape::regions_from_contours(part.name(), &contours, tolerance)
+}
+
+fn source_contours(
+    job: &JobFile,
+    job_drawing: &Drawing,
+    part_name: &str,
+    path: &str,
+    hash: &str,
+    layers: Option<&[String]>,
+) -> Result<Vec<Contour>, CliError> {
+    if path == job.source().path() {
+        return contours_on_layers(part_name, job_drawing, layers);
+    }
+    if is_step_or_stl(path) {
+        return Err(CliError::run(format!("nest part `{part_name}`: source must be DXF or SVG")));
+    }
+    let full = jobfile::join_job_path(job, path);
+    let text = crate::job::read_text(&full).map_err(|err| CliError::run(format!("nest part `{part_name}`: {err}")))?;
+    let actual = jobfile::hash_bytes(text.as_bytes());
+    if actual != hash {
+        crate::run::warn(&format!("nest part `{part_name}` source {path} changed: stored hash {hash}, file hash {actual}"))?;
+    }
+    let options = ImportOptions::new(job.tolerance());
+    let imported = if is_svg(path) { import_svg(&text, &options) } else { import_dxf(&text, &options) }
+        .map_err(|err| CliError::run(format!("nest part `{part_name}`: {err}")))?;
+    contours_on_layers(part_name, &imported, layers)
+}
+
+fn contours_on_layers(part_name: &str, drawing: &Drawing, layers: Option<&[String]>) -> Result<Vec<Contour>, CliError> {
+    if let Some(layers) = layers {
+        for layer in layers {
+            if !drawing.contours().iter().any(|item| item.layer() == layer) {
+                return Err(CliError::run(format!("nest part `{part_name}`: no geometry on layer `{layer}`")));
+            }
+        }
+    }
+    let mut contours = Vec::new();
+    for item in drawing.contours() {
+        let take = match layers {
+            None => true,
+            Some(layers) => layers.iter().any(|layer| layer == item.layer()),
+        };
+        if take {
+            contours.push(item.contour().clone());
+        }
+    }
+    if contours.is_empty() {
+        return Err(CliError::run(format!("nest part `{part_name}`: no geometry")));
+    }
+    Ok(contours)
 }
 
 fn bounds_of_ops(part_name: &str, names: &[String], ops: &[OpGeometry<'_>]) -> Result<(f64, f64, f64, f64), CliError> {
@@ -425,7 +529,7 @@ fn frame_for(min_x: f64, min_y: f64, max_x: f64, max_y: f64, placement: &Placeme
     PartFrame { center_x, center_y, rotation_deg: placement.rotation_deg, translate_x: placement.x - rot_min_x, translate_y: placement.y - rot_min_y }
 }
 
-fn rotated_aabb_min(min_x: f64, min_y: f64, max_x: f64, max_y: f64, rotation_deg: f64) -> (f64, f64) {
+pub(crate) fn rotated_aabb_min(min_x: f64, min_y: f64, max_x: f64, max_y: f64, rotation_deg: f64) -> (f64, f64) {
     let center_x = (min_x + max_x) * 0.5;
     let center_y = (min_y + max_y) * 0.5;
     let corners = [(min_x, min_y), (max_x, min_y), (max_x, max_y), (min_x, max_y)];
@@ -511,7 +615,7 @@ fn placements_json(sheet: Sheet, nest: &Nest, tool_radius: f64, placements: &[Pl
             "height": placement.height,
         }));
     }
-    let value = serde_json::json!({
+    let mut value = serde_json::json!({
         "format": "campanion-nest/1",
         "sheet": { "width": sheet.width(), "height": sheet.height() },
         "gap": nest.gap(),
@@ -520,6 +624,11 @@ fn placements_json(sheet: Sheet, nest: &Nest, tool_radius: f64, placements: &[Pl
         "keep_out": keep_out,
         "placements": placed,
     });
+    if nest.shape() == jobfile::NestShape::Contour
+        && let Some(object) = value.as_object_mut()
+    {
+        object.insert("shape".to_string(), serde_json::json!("contour"));
+    }
     let text = serde_json::to_string_pretty(&value).map_err(|err| CliError::run(format!("nest: {err}")))?;
     Ok(text)
 }
@@ -601,7 +710,13 @@ fn first_pose(input: &PackInput, placed: &[Placement], part: &PackPart) -> Optio
     None
 }
 
-fn candidate_axis(origin: f64, placed_far: impl Iterator<Item = f64>, keep_far: impl Iterator<Item = f64>, gap: f64, tool_radius: f64) -> Vec<f64> {
+pub(crate) fn candidate_axis(
+    origin: f64,
+    placed_far: impl Iterator<Item = f64>,
+    keep_far: impl Iterator<Item = f64>,
+    gap: f64,
+    tool_radius: f64,
+) -> Vec<f64> {
     let mut values = vec![origin];
     for far in placed_far {
         values.push(far + gap);
@@ -643,7 +758,7 @@ fn separated(ax0: f64, ay0: f64, ax1: f64, ay1: f64, bx0: f64, by0: f64, bx1: f6
     ax1 + need <= bx0 + FIT_EPS_MM || bx1 + need <= ax0 + FIT_EPS_MM || ay1 + need <= by0 + FIT_EPS_MM || by1 + need <= ay0 + FIT_EPS_MM
 }
 
-fn placed_size(width: f64, height: f64, rotation_deg: f64) -> (f64, f64) {
+pub(crate) fn placed_size(width: f64, height: f64, rotation_deg: f64) -> (f64, f64) {
     match quarter_turns(rotation_deg) {
         Some(0 | 2) => (width, height),
         Some(1 | 3) => (height, width),
@@ -655,7 +770,7 @@ fn placed_size(width: f64, height: f64, rotation_deg: f64) -> (f64, f64) {
     }
 }
 
-fn rotate_xy(dx: f64, dy: f64, rotation_deg: f64) -> (f64, f64) {
+pub(crate) fn rotate_xy(dx: f64, dy: f64, rotation_deg: f64) -> (f64, f64) {
     match quarter_turns(rotation_deg) {
         Some(0) => (dx, dy),
         Some(1) => (-dy, dx),
@@ -692,7 +807,7 @@ fn quarter_turns(rotation_deg: f64) -> Option<u8> {
     }
 }
 
-fn unique_sorted(mut values: Vec<f64>) -> Vec<f64> {
+pub(crate) fn unique_sorted(mut values: Vec<f64>) -> Vec<f64> {
     values.sort_by(|left, right| cmp_float_key(*left, *right));
     let mut out = Vec::with_capacity(values.len());
     for value in values {
@@ -715,7 +830,7 @@ mod tests {
     }
 
     fn part(name: &str, width: f64, height: f64, rotations: &[f64]) -> PackPart {
-        PackPart { name: name.to_string(), width, height, rotations_deg: rotations.to_vec() }
+        PackPart { name: name.to_string(), width, height, rotations_deg: rotations.to_vec(), regions: Vec::new(), origin_x: 0.0, origin_y: 0.0 }
     }
 
     fn sheet(width: f64, height: f64, gap: f64, margin: f64, tool_radius: f64, keep_out: Vec<PackRect>, parts: Vec<PackPart>) -> PackInput {
@@ -959,5 +1074,71 @@ mod tests {
                 _ => prop_assert!(false, "pack changed between calls"),
             }
         }
+    }
+
+    #[test]
+    fn contour_squares_match_the_rectangle_packer() {
+        let input = sheet(50.0, 30.0, 4.0, 0.0, 3.0, Vec::new(), vec![part("left", 20.0, 20.0, &[0.0]), part("right", 20.0, 20.0, &[0.0])]);
+        let rectangles = pack(&input).expect("rect");
+        let contours = crate::nest_shape::pack(&input).expect("contour");
+        assert_eq!(rectangles, contours);
+        near(contours[1].x, 24.0);
+        near(contours[1].y, 0.0);
+    }
+
+    #[test]
+    fn contour_l_locks_the_square_in_the_notch() {
+        let ell = crate::nest_shape::RegionPoly {
+            outer: vec![(0.0, 0.0), (20.0, 0.0), (20.0, 10.0), (10.0, 10.0), (10.0, 20.0), (0.0, 20.0)],
+            holes: Vec::new(),
+        };
+        let block = crate::nest_shape::RegionPoly { outer: vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)], holes: Vec::new() };
+        let mut ell_part = part("ell", 20.0, 20.0, &[0.0]);
+        ell_part.regions = vec![ell];
+        let mut block_part = part("block", 10.0, 10.0, &[0.0]);
+        block_part.regions = vec![block];
+        let input = sheet(20.0, 20.0, 0.0, 0.0, 0.0, Vec::new(), vec![ell_part, block_part]);
+        let poses = crate::nest_shape::pack(&input).expect("pack");
+        near(poses[0].x, 0.0);
+        near(poses[0].y, 0.0);
+        near(poses[0].rotation_deg, 0.0);
+        near(poses[1].x, 10.0);
+        near(poses[1].y, 10.0);
+        near(poses[1].width, 10.0);
+        near(poses[1].height, 10.0);
+        crate::nest_shape::check(&input, &poses).expect("clear");
+        assert_eq!(poses, crate::nest_shape::pack(&input).expect("again"));
+        // The rectangle packer cannot put the square on this sheet: the L's box already fills it.
+        assert!(pack(&input).is_err());
+    }
+
+    #[test]
+    fn contour_keep_out_refuses_the_notch() {
+        let ell = crate::nest_shape::RegionPoly {
+            outer: vec![(0.0, 0.0), (20.0, 0.0), (20.0, 10.0), (10.0, 10.0), (10.0, 20.0), (0.0, 20.0)],
+            holes: Vec::new(),
+        };
+        let block = crate::nest_shape::RegionPoly { outer: vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)], holes: Vec::new() };
+        let mut ell_part = part("ell", 20.0, 20.0, &[0.0]);
+        ell_part.regions = vec![ell];
+        let mut block_part = part("block", 10.0, 10.0, &[0.0]);
+        block_part.regions = vec![block];
+        let keep = PackRect { min_x: 10.0, min_y: 10.0, max_x: 20.0, max_y: 20.0 };
+        let input = sheet(20.0, 20.0, 0.0, 0.0, 0.0, vec![keep], vec![ell_part, block_part]);
+        let err = crate::nest_shape::pack(&input).expect_err("blocked");
+        assert!(err.to_string().contains("does not fit"), "{err}");
+    }
+
+    #[test]
+    fn contour_part_drawn_away_from_the_origin_still_places_at_zero() {
+        let block = crate::nest_shape::RegionPoly { outer: vec![(5.0, 5.0), (15.0, 5.0), (15.0, 15.0), (5.0, 15.0)], holes: Vec::new() };
+        let mut block_part = part("block", 10.0, 10.0, &[0.0]);
+        block_part.origin_x = 5.0;
+        block_part.origin_y = 5.0;
+        block_part.regions = vec![block];
+        let input = sheet(20.0, 20.0, 0.0, 0.0, 0.0, Vec::new(), vec![block_part]);
+        let poses = crate::nest_shape::pack(&input).expect("pack");
+        near(poses[0].x, 0.0);
+        near(poses[0].y, 0.0);
     }
 }

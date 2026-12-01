@@ -15,7 +15,11 @@ pub(crate) fn cut(job: &JobFile, op: &Operation, tool: &JobTool) -> Result<ClPat
         return Err(op_err(op, "laser raster is missing image data"));
     };
     let path = join_job_path(job, geom.image());
-    let image = load_pgm(&path).map_err(|err| op_err(op, err))?;
+    let image = load_image(&path).map_err(|err| op_err(op, err))?;
+    let image = match geom.dither() {
+        Some(mode) => campanion_path::dither(&image, mode).map_err(|err| op_err(op, err))?,
+        None => image,
+    };
     let width = geom.width();
     let height = geom.height();
     let sx = width / f64::from(image.width());
@@ -129,6 +133,18 @@ fn linear(x: f64, y: f64, z: f64, feed: f64, power: Option<f64>) -> Result<ClBlo
     Ok(ClBlock::Motion(ClMotion::Linear { to: pose(x, y, z)?, feed, role: MoveRole::Cut, power, extrude_mm: None }))
 }
 
+/// Load a PGM, PNG or JPEG. The file's DPI is not read: the job's `width` and `height` place
+/// the pixels. A missing width or height is refused by the job loader.
+pub(crate) fn load_image(path: &Path) -> Result<GreyImage, CliError> {
+    let extension = path.extension().and_then(|text| text.to_str()).unwrap_or("").to_ascii_lowercase();
+    match extension.as_str() {
+        "pgm" => load_pgm(path),
+        "png" => load_png(path),
+        "jpg" | "jpeg" => load_jpeg(path),
+        _ => Err(CliError::run(format!("{}: raster image must be a .pgm, .png, .jpg or .jpeg file", path.display()))),
+    }
+}
+
 /// Binary or ASCII PGM (`P5` / `P2`). Lightness is `value / max`, with 0 black and 1 white.
 pub(crate) fn load_pgm(path: &Path) -> Result<GreyImage, CliError> {
     let bytes = std::fs::read(path).map_err(|err| CliError::run(format!("{}: {err}", path.display())))?;
@@ -238,6 +254,103 @@ fn parse_u32(token: &[u8], what: &str) -> Result<u32, String> {
     text.parse::<u32>().map_err(|_| format!("PGM {what} is not a number"))
 }
 
+fn load_png(path: &Path) -> Result<GreyImage, CliError> {
+    let bytes = std::fs::read(path).map_err(|err| CliError::run(format!("{}: {err}", path.display())))?;
+    decode_caught(path, || decode_png(&bytes))
+}
+
+fn load_jpeg(path: &Path) -> Result<GreyImage, CliError> {
+    let bytes = std::fs::read(path).map_err(|err| CliError::run(format!("{}: {err}", path.display())))?;
+    decode_caught(path, || decode_jpeg(&bytes))
+}
+
+/// A hostile image must become an error. The decoders are outside this crate and may panic.
+fn decode_caught(path: &Path, decode: impl FnOnce() -> Result<GreyImage, String> + std::panic::UnwindSafe) -> Result<GreyImage, CliError> {
+    match std::panic::catch_unwind(decode) {
+        Ok(Ok(image)) => Ok(image),
+        Ok(Err(err)) => Err(CliError::run(format!("{}: {err}", path.display()))),
+        Err(_) => Err(CliError::run(format!("{}: image decoder failed", path.display()))),
+    }
+}
+
+fn decode_png(bytes: &[u8]) -> Result<GreyImage, String> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    // Expand a palette and 1/2/4-bit grey to 8-bit samples. This does not read DPI.
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().map_err(|err| err.to_string())?;
+    let size = reader.output_buffer_size().ok_or_else(|| "PNG has no frame".to_string())?;
+    let mut buf = vec![0u8; size];
+    let info = reader.next_frame(&mut buf).map_err(|err| err.to_string())?;
+    if info.bit_depth != png::BitDepth::Eight {
+        return Err("PNG bit depth is not 8 after normalisation".into());
+    }
+    let samples = match info.color_type {
+        png::ColorType::Grayscale => 1usize,
+        png::ColorType::Rgb => 3,
+        png::ColorType::GrayscaleAlpha | png::ColorType::Rgba => {
+            return Err("raster PNG must be opaque; an alpha channel is refused".into());
+        }
+        png::ColorType::Indexed => return Err("raster PNG palette was not expanded".into()),
+    };
+    let pixels = buf.get(..info.buffer_size()).ok_or_else(|| "PNG frame is short".to_string())?;
+    let mut lightness = Vec::new();
+    for y in 0..info.height {
+        let y_us = usize::try_from(y).map_err(|_| "PNG is too large".to_string())?;
+        let row = y_us.checked_mul(info.line_size).ok_or_else(|| "PNG is too large".to_string())?;
+        for x in 0..info.width {
+            let x_us = usize::try_from(x).map_err(|_| "PNG is too large".to_string())?;
+            let offset = row.checked_add(x_us.saturating_mul(samples)).ok_or_else(|| "PNG is too large".to_string())?;
+            let value = if samples == 1 {
+                let sample = *pixels.get(offset).ok_or_else(|| "PNG pixel is short".to_string())?;
+                f64::from(sample) / 255.0
+            } else {
+                let red = *pixels.get(offset).ok_or_else(|| "PNG pixel is short".to_string())?;
+                let green = *pixels.get(offset.saturating_add(1)).ok_or_else(|| "PNG pixel is short".to_string())?;
+                let blue = *pixels.get(offset.saturating_add(2)).ok_or_else(|| "PNG pixel is short".to_string())?;
+                (0.2126 * f64::from(red) + 0.7152 * f64::from(green) + 0.0722 * f64::from(blue)) / 255.0
+            };
+            lightness.push(value);
+        }
+    }
+    GreyImage::new(info.width, info.height, lightness).map_err(|err| err.to_string())
+}
+
+fn decode_jpeg(bytes: &[u8]) -> Result<GreyImage, String> {
+    let mut decoder = jpeg_decoder::Decoder::new(std::io::Cursor::new(bytes));
+    let pixels = decoder.decode().map_err(|err| err.to_string())?;
+    let info = decoder.info().ok_or_else(|| "JPEG has no frame".to_string())?;
+    let (samples, rgb) = match info.pixel_format {
+        jpeg_decoder::PixelFormat::L8 => (1usize, false),
+        jpeg_decoder::PixelFormat::RGB24 => (3, true),
+        jpeg_decoder::PixelFormat::L16 => return Err("raster JPEG must be 8-bit grayscale or RGB".into()),
+        jpeg_decoder::PixelFormat::CMYK32 => return Err("raster JPEG must be grayscale or RGB".into()),
+    };
+    let width = u32::from(info.width);
+    let height = u32::from(info.height);
+    let mut lightness = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            let offset = usize::try_from(y)
+                .ok()
+                .and_then(|y| y.checked_mul(usize::try_from(width).ok()?))
+                .and_then(|row| row.checked_add(usize::try_from(x).ok()?))
+                .and_then(|index| index.checked_mul(samples))
+                .ok_or_else(|| "JPEG is too large".to_string())?;
+            let value = if rgb {
+                let red = *pixels.get(offset).ok_or_else(|| "JPEG pixel is short".to_string())?;
+                let green = *pixels.get(offset.saturating_add(1)).ok_or_else(|| "JPEG pixel is short".to_string())?;
+                let blue = *pixels.get(offset.saturating_add(2)).ok_or_else(|| "JPEG pixel is short".to_string())?;
+                (0.2126 * f64::from(red) + 0.7152 * f64::from(green) + 0.0722 * f64::from(blue)) / 255.0
+            } else {
+                let sample = *pixels.get(offset).ok_or_else(|| "JPEG pixel is short".to_string())?;
+                f64::from(sample) / 255.0
+            };
+            lightness.push(value);
+        }
+    }
+    GreyImage::new(width, height, lightness).map_err(|err| err.to_string())
+}
+
 fn op_err(op: &Operation, err: impl std::fmt::Display) -> CliError {
     CliError::run(format!("operation {}: {err}", op.name()))
 }
@@ -262,5 +375,41 @@ mod tests {
         let p5 = [b"P5\n2 1\n255\n".as_slice(), &[0u8, 255][..]].concat();
         let binary = parse_pgm(&p5).unwrap();
         assert_eq!(binary, ascii);
+    }
+
+    #[test]
+    fn png_grey_round_trip_ignores_dpi() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+            encoder.set_color(png::ColorType::Grayscale);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[0, 255]).unwrap();
+        }
+        let image = decode_png(&bytes).unwrap();
+        assert_eq!(image.width(), 2);
+        assert!((image.lightness_at(0, 0).unwrap() - 0.0).abs() < 1e-12);
+        assert!((image.lightness_at(1, 0).unwrap() - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn garbage_jpeg_is_refused() {
+        let err = decode_jpeg(b"not a jpeg").unwrap_err();
+        assert!(!err.is_empty(), "{err}");
+    }
+
+    #[test]
+    fn png_with_alpha_is_refused() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+            encoder.set_color(png::ColorType::GrayscaleAlpha);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[0, 255]).unwrap();
+        }
+        let err = decode_png(&bytes).unwrap_err();
+        assert!(err.contains("opaque"), "{err}");
     }
 }

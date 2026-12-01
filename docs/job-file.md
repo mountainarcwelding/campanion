@@ -389,12 +389,12 @@ its `id` when there is no label.
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `name` | yes | Short unique name. |
-| `type` | yes | `profile`, `pocket`, `drill`, `engrave`, `face`, `chamfer`, `surface`, `rough`, `waterline`, `wrap`, `rotary_finish` or `laser_raster`. |
+| `type` | yes | `profile`, `pocket`, `drill`, `engrave`, `face`, `chamfer`, `surface`, `rough`, `waterline`, `wrap`, `rotary_finish`, `laser_raster` or `laser_fill`. |
 | `layers` | yes, except surface, rough, waterline, rotary finish and laser raster | One or more layer names. A surface, a rough, a waterline, a rotary finish or a laser raster rejects `layers`. |
 | `side` | profile and chamfer | Profile: `inside`, `outside`, `on`, or `auto`. `auto` treats a closed contour as inside when an odd number of other selected closed contours contain it, and outside otherwise. Open contours are refused with `auto`. Chamfer: `inside` or `outside`; `on` and `auto` are rejected. Rejected on pocket, drill, engrave, face, surface, rough, waterline, wrap and rotary finish. |
 | `tool_id` | yes | `id` of a tool in this file. |
 | `speed` | no | Spindle speed in rpm: positive, finite, and at most 100000. Not scaled by `units`. When set, it overrides `tools[].speed` for this operation. Omitted, the tool's speed is used. See [Spindle speed](#spindle-speed) and [Tool changes](#tool-changes). |
-| `power` | no; kerf tool only, except laser raster | IR fraction in `0..=1`. `grbl_laser` scales it onto `S0`..`S1000`. When omitted, the post writes `S0` (beam off), comments the G-code, and warns on stderr; it is never posted at full power. A diameter tool and a `laser_raster` (whose image already sets per-move power) reject the field. |
+| `power` | no; kerf tool only, except laser raster | IR fraction in `0..=1`. `grbl_laser` scales it onto `S0`..`S1000`. When omitted, the post writes `S0` (beam off), comments the G-code, and warns on stderr; it is never posted at full power. A diameter tool and a `laser_raster` (whose image already sets per-move power) reject the field. A `laser_fill` follows this same omitted-power rule. |
 | `depth` | yes, except chamfer, surface, rough, waterline and rotary finish | Positive distance downward, in `units`. Not an absolute Z. On a profile, pocket, drill, engrave or face this is below the stock surface. On a wrap it is below the cylinder surface. A chamfer rejects `depth`; the tip depth follows from the geometry. A surface, a rough, a waterline or a rotary finish rejects `depth`. |
 | `start_depth` | pocket only | Already-cleared distance below the stock surface, in `units`, default 0. Must be at least 0 and less than `depth`. Depth passes begin one `step_down` below it, ending at the original `depth`. Applies to pocket area and wall-finishing passes. Rejected on every other operation. See [Pocket start depth](#pocket-start-depth). |
 | `step_down` | yes, except chamfer, surface and rotary finish | Positive maximum thickness of one pass, in `units`. The last pass of a 2D operation, including a wrap, stops at `depth` and is not deeper. A chamfer rejects `step_down`. A surface or a rotary finish rejects `step_down`. A rough or a waterline requires it: the spacing between Z levels. On a drill it is the peck depth: when it is less than `depth` the drill pecks, and otherwise the drill feeds to depth in one move. A drill with `onion_skin` pecks even when `step_down` is at least `depth`, so the skin is its own last peck. |
@@ -1029,9 +1029,9 @@ job builds, so both files share one mapping.
 
 ## Sheet nesting
 
-`sheet` and `nest` pack rectangles onto a router sheet before `campanion run` builds toolpaths. There is no `campanion nest` command. A job that omits both is unchanged. `sheet` alone is stored and does not move any path. `nest` without `sheet` is an error (`nest needs a sheet`).
+`sheet` and `nest` pack parts onto one sheet before `campanion run` builds toolpaths. There is no `campanion nest` command. A job that omits both is unchanged. `sheet` alone is stored and does not move any path. `nest` without `sheet` is an error (`nest needs a sheet`).
 
-This packs axis-aligned bounds. It makes no claim of optimal yield. A contour packer can follow. Until then, parts must not overlap those rectangles once each is expanded by `gap / 2`, and each rectangle must clear every keep-out by the tool radius plus the gap.
+`shape` is `rect` (the default) or `contour`. Omitted, the packer uses axis-aligned bounds. `contour` uses each part's closed outlines. Neither mode claims an optimal yield. In `rect` mode, parts must not overlap those rectangles once each is expanded by `gap / 2`, and each rectangle must clear every keep-out by the tool radius plus the gap. In `contour` mode the same gap and keep-out distance are measured between the outlines, so two bounds may overlap when the shapes do not. A job with one sheet is the whole model: remnants and extra sheets are not written.
 
 ```json
 "sheet": { "width": 50, "height": 30 },
@@ -1085,7 +1085,13 @@ Placements are printed on stderr, one line per part:
 nest: `left` at (0, 0) mm, 20 x 20 mm, rotation 0 deg
 ```
 
-`--nest-out FILE.json` writes the same placements after the program is accepted. The file must differ from `-o`, `--ir`, `--stock-report` and `--stock-out`. The flag without `sheet` and `nest` is an error. The JSON tag is `campanion-nest/1`. Fields are `format`, `sheet` (`width`, `height`), `gap`, `margin`, `tool_radius`, `keep_out` and `placements`. Each placement has `name`, `x`, `y`, `rotation_deg`, `width` and `height`, in millimetres and degrees. Unknown keys on `sheet`, `nest`, a part or a keep-out are rejected.
+`--nest-out FILE.json` writes the same placements after the program is accepted. The file must differ from `-o`, `--ir`, `--stock-report` and `--stock-out`. The flag without `sheet` and `nest` is an error. The JSON tag is `campanion-nest/1`. Fields are `format`, `sheet` (`width`, `height`), `gap`, `margin`, `tool_radius`, `keep_out` and `placements`. A contour pack also writes `shape` `contour`. Each placement has `name`, `x`, `y`, `rotation_deg`, `width` and `height`, in millimetres and degrees: `x` and `y` are the minimum corner of the placed bounds, and `width` and `height` are those bounds. Unknown keys on `sheet`, `nest`, a part or a keep-out are rejected.
+
+### Contour packing
+
+`shape` `contour` places parts in the same order and with the same tie-break as the rectangle packer: lowest Y, then lowest X, then rotation index. The candidates are that packer's bottom-left corners plus translations that put a vertex of the moving part on a vertex of a part already placed or on a keep-out corner. The first pose whose outlines lie inside the margin, do not overlap, and stay at least `gap` apart is kept. Keep-outs still use `tool_radius + gap`. Touching within 1e-6 mm counts as clear. The same input produces the same placements. An outline that does not fit fails with the same `does not fit` error and nothing is written.
+
+A part with any open contour, or with no closed area, is packed as its rectangle. Arcs on a closed contour are chorded at the job chord tolerance and the filled area is grown by that tolerance before the collision test, so the true arc cannot cross a neighbour. The toolpaths stay on the exact geometry. This is not a yield optimiser, and it does not cut common lines or split a job across sheets.
 
 This output has not been proven on a machine.
 
@@ -1362,15 +1368,54 @@ as the cell. This output has not been proven on a machine.
 and a 2 mm cell.
 
 
+## Laser vector fill
+
+`type` `laser_fill` fills closed contours on the named layers. It needs a kerf tool. The beam
+centre stays half that kerf inside the boundary. Open contours are refused. A clockwise outline
+is still filled. Holes (a closed contour inside another) are left clear. An STL source is refused.
+Posted with `grbl_laser`, travels are rapids at the retract height and `process_cycle` `per_cut`
+turns the beam off before each `G0`. This output has not been proven on a machine.
+
+`fill` is required:
+
+```json
+"fill": { "style": "hatch", "step": 1.0, "angle_deg": 0 }
+```
+
+`style` is `hatch`, `offset` or `both`. `hatch` clips parallel lines to the inset region,
+including around holes. `offset` traces the inset boundary and then each inward step. `both`
+does the offset rings and then the hatch. `step` is required and positive, in `units`. It is the
+distance between hatch lines or between offset rings. `angle_deg` is the hatch direction from
++X and is not scaled. Omitted, it is 0. It is rejected on an `offset` fill.
+
+`feeds.cut` is required. `power` follows the kerf-tool rule above: omitted, the post writes `S0`
+and warns, and it is never posted at full power. Optional `timing` and `cut_height` match other
+operations; omitted, the burns sit at Z 0. Depth, step-down, and the raster image keys are rejected.
+
+The power, feed and kerf in tests of this operation are test numbers, not a machine.
+
 ## Laser raster
 
-`type` `laser_raster` engraves a PGM image that sits beside the job. The source part is still
+`type` `laser_raster` engraves an image that sits beside the job. The source part is still
 required (any 2D format); its layers are not used. An STL source is refused. This output has
 not been proven on a machine.
 
-`image` is a `.pgm` path relative to the job file, `P2` or `P5`, with a max value in 1..=65535.
-Lightness is the sample divided by that max: 0 is black and 1 is white. Images larger than 8192
-pixels on a side, or more than 4,000,000 pixels, are refused.
+`image` is a path relative to the job file. `.pgm` is `P2` or `P5`, with a max value in
+1..=65535. Lightness is the sample divided by that max: 0 is black and 1 is white. `.png` may
+be 8-bit grayscale or RGB. A palette is expanded. An alpha channel is refused rather than
+composited onto a guessed background. RGB uses Rec. 709 luma. `.jpg` and `.jpeg` must be 8-bit
+grayscale or RGB, with the same luma. 16-bit and CMYK JPEG are refused. The file's DPI, including
+a PNG `pHYs` chunk, is not read. `width` and `height` place the image; omitting either refuses
+the job. Images larger than 8192 pixels on a side, or more than 4,000,000 pixels, are refused.
+
+`dither` is optional. Omitted, the raster stays grayscale and the grey map still sets each
+segment's power. `"bayer"`, `"floyd_steinberg"` and `"atkinson"` are the published binary
+algorithms: a working sample below 1/2 becomes black and the rest becomes white. Bayer uses the
+standard 4×4 matrix. Floyd–Steinberg and Atkinson walk left to right, top row first, with their
+published weights; Atkinson keeps six eighths of the error. They do not take an extra threshold.
+`{"type":"threshold","threshold":N}` is required to name `N` in 0..=1: lightness at or below `N`
+becomes black. The word `"threshold"` alone is refused. Dither writes lightness 0 or 1 and the
+grey map still runs, so a linear map is beam full or beam off.
 
 `origin` is the lower-left of the placed image, in `units`. `width` and `height` are the placed
 size, in `units`. `angle_deg` is the scan direction (default 0, along +X, with +Y the step

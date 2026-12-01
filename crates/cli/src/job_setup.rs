@@ -292,7 +292,7 @@ pub fn job_origin_shift(anchor: JobOriginAnchor, rect: [f64; 4]) -> [f64; 2] {
 pub fn cuts_last_rank(kind: &crate::jobfile::OperationKind) -> u8 {
     use crate::jobfile::OperationKind;
     match kind {
-        OperationKind::Engrave | OperationKind::LaserRaster => 0,
+        OperationKind::Engrave | OperationKind::LaserRaster | OperationKind::LaserFill => 0,
         _ => 1,
     }
 }

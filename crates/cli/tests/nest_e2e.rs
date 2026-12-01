@@ -78,6 +78,45 @@ fn golden_nest_matches_the_example() -> Result<(), String> {
 }
 
 #[test]
+fn contour_shape_packs_the_example_squares_the_same_way() -> Result<(), String> {
+    let root = workspace_root();
+    let dir = temp_dir("nest-contour")?;
+    std::fs::copy(root.join("examples/nest.dxf"), dir.join("nest.dxf")).map_err(|err| err.to_string())?;
+    let job = std::fs::read_to_string(root.join("examples/nest.job.json")).map_err(|err| err.to_string())?;
+    let job = job.replacen("\"nest\": {", "\"nest\": {\n    \"shape\": \"contour\",", 1);
+    std::fs::write(dir.join("job.json"), job).map_err(|err| err.to_string())?;
+    let ngc = dir.join("out.ngc");
+    let placed = dir.join("placements.json");
+    let output = campanion(&[
+        "run",
+        dir.join("job.json").to_str().ok_or("job")?,
+        "-o",
+        ngc.to_str().ok_or("ngc")?,
+        "--nest-out",
+        placed.to_str().ok_or("placements")?,
+    ])?;
+    let stderr = text(&output.stderr)?;
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("nest: `left` at (0, 0) mm, 20 x 20 mm, rotation 0 deg"), "{stderr}");
+    assert!(stderr.contains("nest: `right` at (24, 0) mm, 20 x 20 mm, rotation 0 deg"), "{stderr}");
+    let body = std::fs::read_to_string(&placed).map_err(|err| err.to_string())?;
+    assert!(body.contains("\"shape\": \"contour\""), "{body}");
+    let again = dir.join("placements-again.json");
+    let second = campanion(&[
+        "run",
+        dir.join("job.json").to_str().ok_or("job")?,
+        "-o",
+        dir.join("out-again.ngc").to_str().ok_or("ngc")?,
+        "--nest-out",
+        again.to_str().ok_or("placements")?,
+    ])?;
+    assert_eq!(second.status.code(), Some(0), "{}", text(&second.stderr)?);
+    let repeat = std::fs::read_to_string(&again).map_err(|err| err.to_string())?;
+    assert_eq!(body, repeat);
+    Ok(())
+}
+
+#[test]
 fn a_part_larger_than_the_sheet_writes_nothing() -> Result<(), String> {
     let dir = temp_dir("nest-too-big")?;
     let drawing = square_dxf();

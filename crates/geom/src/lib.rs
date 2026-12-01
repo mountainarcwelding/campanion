@@ -28,7 +28,7 @@ pub use contour::{Containment, Contour, Orientation};
 pub use line::Line;
 pub use point::{Point, Vec2};
 pub use polyline::{Polyline, Vertex};
-pub use region::{Region, boolean_regions};
+pub use region::{Region, boolean_regions, contours_to_regions};
 pub use segment::Segment;
 pub use tie::{cmp_float_key, cmp_xy_rounded, float_keys_equal, max_beats, min_beats, select_max_by_key, select_min_by_key};
 pub use tolerance::Tolerance;

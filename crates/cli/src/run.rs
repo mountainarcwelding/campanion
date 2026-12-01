@@ -474,6 +474,7 @@ fn build_surface(job: &JobFile, mesh: &Mesh) -> Result<Document, CliError> {
             }
             OperationKind::RotaryFinish => return Err(op_err(op, "rotary finish needs a rotary setup")),
             OperationKind::LaserRaster => return Err(op_err(op, "laser raster is not valid on an STL source")),
+            OperationKind::LaserFill => return Err(op_err(op, "laser fill is not valid on an STL source")),
             _ => return Err(op_err(op, "an STL source only allows surface, rough, waterline or rotary_finish operations")),
         }
         // Stock top is the highest Z of this planning mesh. The R plane is the job retract
@@ -821,6 +822,9 @@ fn build(
             OperationKind::RotaryFinish => return Err(op_err(op, "rotary finish needs an STL source")),
             OperationKind::LaserRaster => {
                 paths.push(crate::raster::cut(job, op, tool)?);
+            }
+            OperationKind::LaserFill => {
+                paths.push(crate::fill::cut(job, op, tool, view)?);
             }
             OperationKind::Wrap => {
                 let Some(setup) = job.rotary() else {

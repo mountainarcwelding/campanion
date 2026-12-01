@@ -189,8 +189,10 @@ wait until the planar checks pass.
 Vector laser cutting is already in reach: `ProcessKind::Laser`, a kerf or an on-line engrave,
 pierce and post timing, and `crates/post/posts/grbl_laser.json`. That post arms dynamic power
 with `M4 S0`, writes `M4 S{power}` and `M5`, scales IR power 0..1 by `power_scale` 1000 onto
-S0..S1000, drops Z, and uses `process_cycle` per cut. A missing power is posted as full scale.
-A raster has to set every segment, so a missing value cannot become S1000 inside the image.
+S0..S1000, drops Z, and uses `process_cycle` per cut. A missing vector power is posted as S0,
+not full scale. A raster has to set every segment, so a missing value cannot become S1000 inside
+the image. Vector fill (`laser_fill`) hatches or offsets closed contours on that same post.
+`laser_raster` can also dither a PGM, PNG or JPEG to beam on/off. See `docs/job-file.md`.
 
 1. **IR.** No new process kind and no new axis. A feed move may carry the optional power from
    the shared rules, one value per scan segment, mapped from grey. Overscan is path past the
