@@ -104,6 +104,9 @@ Usage:
                   [--calibration FILE.json] [--optimize] [--points-out FILE]
                   [--zones FILE.json --zone-spacing MM] [--tip-penetration MM] [--brace-diameter MM --brace-span MM --brace-pitch MM]
                   [--presets FILE.json] [--preset-mix ROLE=PRESET,...]
+                  [--hollow --hollow-wall MM --drains FILE [--drain-diameter MM]
+                  [--hollow-fill-undrained] [--allow-cups]]
+                  [--antialias --aa-min-grey N]
   campanion supports MODEL.stl -o OUT.stl [--support-params FILE.json] [--raft-chamfer-angle DEG] [--raft-thickness MM] [--raft-margin MM]
                   [--raft-corner-relief MM] [--overhang-angle DEG] [--support-spacing MM] [--tip-diameter MM] [--tip-length MM]
                   [--pillar-diameter MM] [--foot-diameter MM] [--foot-height MM] [--part-lift MM] [--points FILE] [--points-only] [--preview FILE.png]
@@ -174,7 +177,11 @@ resin   Slice an STL into layer bitmaps and write a .pm7m for the Anycubic Photo
         Bottom layers use the --bottom-* values, the rest use --exposure, --lift-height and --lift-speed.
         The model is centred on the plate with its lowest point at the plate (--keep-xy uses the STL X/Y as mm
         from the plate centre). +X is image right and +Y is image up. A model that does not fit is refused.
-        Pixels are fully on or off (no anti-aliasing yet). The finished file is read back before it is written.
+        Pixels are fully on or off unless --antialias is given. Anti-aliasing is grow-only and needs
+        --aa-min-grey (1 to 14, no default). It never dims a pixel that is on. Whether this printer
+        shows grey as dimmer light is not printer-tested. --hollow needs --hollow-wall and --drains;
+        nothing is assumed. Hollow with --supports --hollow, not a pre-supported STL. The finished
+        file is read back before it is written.
         Pass --supports to add a chamfered raft and pillar supports first. Every support value is required
         (flags or --support-params FILE.json); nothing is assumed. --supports-out writes the supported STL.
         With --supports, island detection uses this command's --layer-height (and --detect-cell, or --support-spacing

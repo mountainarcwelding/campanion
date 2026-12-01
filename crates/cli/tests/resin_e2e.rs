@@ -113,6 +113,40 @@ fn nothing_is_assumed_and_bad_input_is_refused() {
 }
 
 #[test]
+fn hollow_and_antialias_refuse_without_their_values_and_write_nothing() {
+    let stl = tmp("resin_opt_in.stl");
+    box_stl(&stl, [8.0, 6.0, 2.0]);
+    let s = stl.to_str().expect("utf8");
+    let out = tmp("resin_opt_in.pm7m");
+    let _ = std::fs::remove_file(&out);
+    let o = out.to_str().expect("utf8");
+    let mut base = vec!["resin", s, "-o", o];
+    base.extend_from_slice(&ALL);
+    base.extend_from_slice(&["--lift-speed", "6"]);
+    let mut hollow = base.clone();
+    hollow.push("--hollow");
+    let missing = run(&hollow);
+    assert_eq!(missing.status.code(), Some(2), "{}", String::from_utf8_lossy(&missing.stderr));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("hollow-wall"));
+    assert!(!out.exists());
+    let mut aa = base.clone();
+    aa.push("--antialias");
+    let missing_aa = run(&aa);
+    assert_eq!(missing_aa.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&missing_aa.stderr).contains("aa-min-grey"));
+    assert!(!out.exists());
+    // A drain that is not on the model refuses and leaves no file. Test-only wall and diameter.
+    let drains = tmp("resin_opt_in.drains");
+    std::fs::write(&drains, "# test-only, not a recommendation\n0 0 50 down 2\n").unwrap();
+    let mut bad = base.clone();
+    bad.extend_from_slice(&["--hollow", "--hollow-wall", "2", "--drains", drains.to_str().unwrap(), "--drain-diameter", "2"]);
+    let refused = run(&bad);
+    assert_eq!(refused.status.code(), Some(1), "{}", String::from_utf8_lossy(&refused.stderr));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("not on the model surface"));
+    assert!(!out.exists());
+}
+
+#[test]
 fn gui_export_bytes_match_cli_for_the_same_inputs() {
     // Same STL, support geometry, and --params-from settings: library path used by the GUI
     // must write the same bytes as `campanion resin`.
