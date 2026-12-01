@@ -327,6 +327,8 @@ Proposed order for further processes: docs/processes-plan.md (approved 2026-11-0
   non-planar layers follow the part surface, reusing the mesh, drop-cutter and surface code.
   Nozzle and carriage collision checks run against the part as printed so far. Until then the
   IR must not assume a subtractive process: process kinds, axes and verify rules stay generic.
+  Adaptive / variable layer height is on the roadmap and is not started. It stays the F4 line
+  in [docs/fdm-plan.md](fdm-plan.md).
 
 ## Graphical workspace (v0.4)
 
@@ -446,3 +448,9 @@ first. If upstream lands a CAM core, we contribute to it and keep only what it l
 - 2026-11-15: v0.19.1 accepts an absolute source path in a `campanion-job/1` (and lathe) file so Generate works on an unsaved job or when the part lives in a different folder. On Save the GUI stores a relative path when one can be formed. CAMpanion remains primarily command-line driven; the GUI is still in development and has not been machine-tested.
 - 2026-11-15: v0.19.0 adds user machine profiles (`campanion-machine/1` in the config directory) with heads, per-head material libraries, job binding, work-area validation, and a GUI Machines manager (#192). Values are user-entered only. CAMpanion remains primarily command-line driven; the GUI is still in development and has not been machine-tested.
 - 2026-11-15: v0.20.0 is the GUI v0.4 data model on the backend and CLI: `campanion-machine/2` (gantry or resin, user-entered bed and heads), `campanion-job/2` (parts, linked instances, selectors, real-unit power), a cancellable planner that runs every instance and checks bed, unused contours, and crossing lead-ins, plus a multi-part laser G-code golden. `campanion-job/1` and `campanion-machine/1` migrate on load. The current GUI keeps compiling; Setup, Operations, and Simulate/Export UIs come later. CAMpanion remains primarily command-line driven; the GUI is still in development and has not been machine-tested.
+- 2026-12-01: Adaptive / variable layer height is on the roadmap. It stays the F4 item in
+  `docs/fdm-plan.md`, is not started, and does not change the current order (laser fill, dithering
+  and true-shape nesting; FDM `process.compensation`; resin hollowing and anti-aliasing; plasma;
+  router; milling adaptive clearing, rest, thread mill and canned drills; lathe stock model).
+  Other new FDM features besides compensation stay later. Wave overhang extras stay held. GUI work
+  stays held.
