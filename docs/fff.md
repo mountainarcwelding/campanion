@@ -244,15 +244,26 @@ Start and end G-code placeholders: `{nozzle_temp}`, `{nozzle_temp_first_layer}`,
 `{first_layer_height}`, `{max_layer_z}`. `{{` and `}}` write literal braces. An unknown name is
 refused.
 
-`examples/fff/example_wave.fff.json` slices `wave_ledge.stl`, a test part for a physical wave
-check: a post (x 0..20, y 6..30, z 0..5 mm) under a 2 mm slab (x 0..32, y 0..30) whose overhang
-runs along a straight edge, wraps the post's corner, has a notch (two inside corners) and a 5 mm
-hole (example values for tests only).
+`examples/fff/example_wave.fff.json` slices `examples/fff/wave_ledge.stl`, a test part for a
+physical wave check: a post (x 0..20, y 6..30, z 0..5 mm) under a 2 mm slab (x 0..32, y 0..30)
+whose overhang runs along a straight edge, wraps the post's corner, has a notch (two inside
+corners) and a 5 mm hole (example values for tests only).
 
 `examples/fff/example_gyroid.fff.json` is the same example job with gyroid infill, monotonic
 tops and the nearest seam. `examples/fff/example_support.fff.json` slices a post under an
 overhanging slab and a thin fin, with supports and interface, gap fill, infill anchors and an
 overhang speed table (example values for tests only).
+
+Placeholder calibration models are in [`examples/cal/`](../examples/cal/README.md). None has been
+printed or measured on a real machine. The sizes in that README are CAD nominals, checked on the
+STEP and STL. A physical print is still required before any of them is treated as proven. They
+are not tested, recommended, or calibrated, and they do not add printer, filament, or process
+values. `examples/cal/wave_ledge.stl` is the SolidCraft rebuild to print for the physical wave
+check: one fused solid, with a true Ø5 hole. It is a different mesh from
+`examples/fff/wave_ledge.stl`. `example_wave.fff.json` still slices the older file in
+`examples/fff/`, so that example and its golden G-code stay as they are. `cal_wave_angles` has
+0°, 30°, 45°, and 60° undersides. Angled-wave generation is not in CAMpanion, so those sloped
+bays slice as ordinary walls.
 
 ## Sending to a printer
 
@@ -264,7 +275,8 @@ overhang speed table (example values for tests only).
 Tree or organic supports, support blockers and enforcers, bridged perimeters (walls over a gap
 print as ordinary walls), variable-width walls, ironing, arcs, multi-material, 3MF, thumbnails. Wave overhangs: no neck
 splitting, no floor layers over a wave region, no corner tightening (F3b), no arc mode, no wave
-on the first layer, and no per-front dwell or end-of-line retract. See [fdm-plan.md](fdm-plan.md).
+on the first layer, no per-front dwell or end-of-line retract, and no angled-wave generation
+(`examples/cal/cal_wave_angles` sloped bays slice as ordinary walls). See [fdm-plan.md](fdm-plan.md).
 
 ## Safety notes
 

@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Added
+
+- Placeholder calibration models in `examples/cal/`: `cal_dim`, `cal_fdm_bridge`, `cal_sla_fine`,
+  `cal_sla_support`, `cal_wave_angles`, and `wave_ledge`, each as a binary STL and an AP242 STEP,
+  with `examples/cal/README.md`. None has been printed or measured on a real machine. The sizes
+  are CAD nominals checked on the STEP and STL. A physical print is still required before any of
+  them is treated as proven. `examples/fff/wave_ledge.stl`, `examples/fff/example_wave.fff.json`,
+  and the golden `fff_wave_ledge.marlin_fff.gcode` are unchanged. `examples/cal/wave_ledge.stl`
+  is a separate SolidCraft rebuild (one fused solid, true Ø5) to print for the physical wave
+  check. `cal_wave_angles` sloped bays still slice as ordinary walls; angled-wave generation is
+  not included.
+
 ## 0.37.2 — 2026-11-28
 
 **NOT yet printed.** Wave temperature parks retract by a required user amount and stay

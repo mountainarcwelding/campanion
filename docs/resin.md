@@ -86,8 +86,12 @@ campanion resin-info FILE.pm7m
   `sum(tip capacity) >= safety factor × (peel + suction + weight)`. Every constant comes from
   `--calibration FILE.json`. There are no shipped defaults. A missing field is an error. Uniform
   and manual modes work without a calibration profile. Fitting measurements to constants is not
-  implemented; enter fitted constants in the file. The geometry of a calibration test print is
-  not defined in this release.
+  implemented; enter fitted constants in the file. Placeholder calibration models are in
+  [`examples/cal/`](../examples/cal/README.md). None has been printed or measured. The sizes there
+  are CAD nominals, checked on the STEP and STL. A physical print is still required before any of
+  them is treated as proven. They are not tested, recommended, or calibrated. Resin output still
+  needs your own `--params-from` sample and support params. No resin exposure, lift, or process
+  values are shipped with those models.
 - The supported STL is a multi-body mesh: the part, the raft, and each pillar are separately
   watertight. The slicer fills with non-zero winding, so bodies that touch merge in the layer
   images. `--preview` writes a shaded 3/4 view from a low side angle (the raft undercut is meant to be visible).
@@ -192,8 +196,9 @@ The sample is not committed (it is a user file). Without the variable, those tes
   `measurements` (recorded observations; unused until fitting is implemented). No example numeric
   values are shipped.
 - Not done: anti-aliasing, painted no-support zones, branching tree supports, scaffolding,
-  fitting measurements to calibration constants, a calibration test-print geometry, STL units
-  other than millimetres, other Anycubic models, other resin printers, wait-before-lift and
-  wait-after-lift times, per-layer overrides.
+  fitting measurements to calibration constants, STL units other than millimetres, other Anycubic
+  models, other resin printers, wait-before-lift and wait-after-lift times, per-layer overrides.
+  Placeholder models for a later physical check are in `examples/cal/`. They have not been
+  printed or measured, and they are not a substitute for your own `--params-from` sample.
 - No UVtools read-back was done (it was not installed on the build machine); the read-back is
   CAMpanion's own reader.
