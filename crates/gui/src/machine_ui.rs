@@ -478,11 +478,26 @@ fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String) {
 }
 
 fn opt_f64(ui: &mut egui::Ui, label: &str, value: &mut Option<f64>) {
-    let mut text = value.map(show_f64).unwrap_or_default();
     ui.horizontal(|ui| {
         ui.label(label);
-        if ui.add(egui::TextEdit::singleline(&mut text).desired_width(90.0).hint_text("blank")).changed() {
+        // Keep the typed text while the box is focused. Rebuilding it from the number each
+        // frame drops a trailing decimal point, so "0.4" cannot be entered.
+        let id = ui.scope_id().with(("opt-f64", label));
+        let focused = ui.ctx().memory(|mem| mem.has_focus(id));
+        let mut text = if focused {
+            ui.ctx().data(|data| data.get_temp::<String>(id)).unwrap_or_else(|| value.map(show_f64).unwrap_or_default())
+        } else {
+            value.map(show_f64).unwrap_or_default()
+        };
+        let response = ui.add(egui::TextEdit::singleline(&mut text).id(id).desired_width(90.0).hint_text("blank"));
+        if response.changed() {
             *value = parse_f64(&text);
+        }
+        if response.lost_focus() {
+            text = value.map(show_f64).unwrap_or_default();
+        }
+        if response.has_focus() {
+            ui.ctx().data_mut(|data| data.insert_temp(id, text));
         }
     });
 }
