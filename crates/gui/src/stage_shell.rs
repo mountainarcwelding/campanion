@@ -32,8 +32,8 @@ pub struct StageSet {
 pub const DEFAULT_STAGE_SET: StageSet = StageSet {
     id: "default",
     stages: &[
-        StageDef { id: "tooling", label: "Tooling", tools: &[], toolbar_items: &["Tool A", "Tool B"] },
-        StageDef { id: "material", label: "Material", tools: &[], toolbar_items: &["View Saved Presets", "Review"] },
+        StageDef { id: "tooling", label: "Tooling", tools: &[], toolbar_items: &["Load", "View Saved Presets", "Save as Preset", "Reset"] },
+        StageDef { id: "material", label: "Material", tools: &[], toolbar_items: &["View Saved Presets", "Confirm review"] },
         StageDef { id: "stage-3", label: "Stage 3", tools: &[], toolbar_items: &["Tool E", "Tool F"] },
     ],
 };
@@ -114,7 +114,7 @@ mod tests {
         }
         assert_ne!(DEFAULT_STAGE_SET.stages[0].toolbar_items, DEFAULT_STAGE_SET.stages[1].toolbar_items);
         assert_ne!(DEFAULT_STAGE_SET.stages[1].toolbar_items, DEFAULT_STAGE_SET.stages[2].toolbar_items);
-        assert_eq!(DEFAULT_STAGE_SET.stages[0].toolbar_items, &["Tool A", "Tool B"]);
+        assert_eq!(DEFAULT_STAGE_SET.stages[0].toolbar_items, &["Load", "View Saved Presets", "Save as Preset", "Reset"]);
     }
 
     #[test]

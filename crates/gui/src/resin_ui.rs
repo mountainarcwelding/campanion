@@ -1391,7 +1391,7 @@ pub fn show_supports_properties(ui: &mut egui::Ui, session: &mut ResinSession, s
         }
         Some(features) => {
             ui.label(RichText::new(format!("{} island(s), {} cup(s)", features.islands.len(), features.cups.len())).size(12.0));
-            egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("resin-island-scroll").max_height(140.0).show(ui, |ui| {
                 for island in &features.islands {
                     let selected = session.selected_island == Some(island.id);
                     let label = format!("Island {}  z {:.2} mm  area {:.2} mm²", island.id, island.z_mm, island.area_mm2);

@@ -31,6 +31,37 @@ pub enum MatchClass {
     Hidden,
 }
 
+/// One preset the user can pick from a grouped matcher.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PresetPick {
+    /// Preset name.
+    pub name: String,
+    /// Exact or other. Hidden presets are not picks.
+    pub class: MatchClass,
+}
+
+/// Split presets into Exact match and Other setups. Different diameters are omitted.
+pub fn visible_matches(hardware: &HardwareSignature, presets: &[(String, HardwareSignature)]) -> (Vec<String>, Vec<(String, Vec<String>)>) {
+    let mut exact = Vec::new();
+    let mut other = Vec::new();
+    for (name, signature) in presets {
+        match match_preset(hardware, signature) {
+            MatchClass::Exact => exact.push(name.clone()),
+            MatchClass::Other { diffs } => other.push((name.clone(), diffs)),
+            MatchClass::Hidden => {}
+        }
+    }
+    (exact, other)
+}
+
+/// Whether picking `class` must block the job until the user confirms the review.
+pub fn review_state(class: &MatchClass) -> (bool, Vec<String>) {
+    match class {
+        MatchClass::Other { diffs } => (true, diffs.clone()),
+        MatchClass::Exact | MatchClass::Hidden => (false, Vec::new()),
+    }
+}
+
 /// Classify `preset` against the equipped hardware.
 pub fn match_preset(hardware: &HardwareSignature, preset: &HardwareSignature) -> MatchClass {
     if !same_diameter(hardware.nozzle_diameter, preset.nozzle_diameter) || !same_diameter(hardware.filament_diameter, preset.filament_diameter) {
@@ -329,6 +360,13 @@ mod tests {
         hidden.nozzle_diameter = Some(0.4);
         hidden.filament_diameter = Some(2.85);
         assert_eq!(match_preset(&equipped, &hidden), MatchClass::Hidden);
+        let presets = vec![("ready".to_string(), equipped.clone()), ("steel".to_string(), other.clone()), ("wide".to_string(), hidden.clone())];
+        let (exact, other_group) = visible_matches(&equipped, &presets);
+        assert_eq!(exact, vec!["ready".to_string()]);
+        assert_eq!(other_group.len(), 1);
+        assert_eq!(other_group[0].0, "steel");
+        assert!(review_state(&MatchClass::Other { diffs: other_group[0].1.clone() }).0);
+        assert!(!review_state(&MatchClass::Exact).0);
     }
 
     #[test]

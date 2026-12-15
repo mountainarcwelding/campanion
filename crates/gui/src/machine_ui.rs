@@ -106,8 +106,15 @@ pub fn model_form(ui: &mut egui::Ui, model: &mut MachineModel) {
     changer_form(ui, &mut model.changer);
 }
 
-/// Material tab body.
-pub fn material_form(ui: &mut egui::Ui, model: &MachineModel, job: &mut MaterialJob, library: &ProfileLibrary, equipped: Option<&HardwareSignature>) {
+/// Material tab body. Returns a preset the user picked from the matcher, when a hotend is equipped.
+pub fn material_form(
+    ui: &mut egui::Ui,
+    model: &MachineModel,
+    job: &mut MaterialJob,
+    library: &ProfileLibrary,
+    equipped: Option<&HardwareSignature>,
+    selected_preset: &str,
+) -> Option<presets::PresetPick> {
     if material_job::show_primary_material(model.heads) {
         ui.label("Primary material");
         ui.add(egui::TextEdit::singleline(&mut job.primary_type).desired_width(180.0));
@@ -119,10 +126,17 @@ pub fn material_form(ui: &mut egui::Ui, model: &MachineModel, job: &mut Material
     } else if model.heads.spindle || model.heads.turning {
         ui.label(RichText::new(MILL_TURN_THICKNESS_TODO).color(theme::MUTED).size(11.0));
     }
+    let mut picked = None;
     if model.heads.hotend {
         slot_list(ui, "Nozzles", &mut job.nozzles);
-        if let Some(equipped) = equipped {
-            preset_match_preview(ui, equipped, library);
+        match equipped {
+            Some(equipped) => {
+                let presets = material_signatures(library);
+                picked = preset_match_combo(ui, "material-preset-match", selected_preset, equipped, &presets);
+            }
+            None => {
+                ui.label(RichText::new("Equip a hotend tool to match presets to the nozzle.").color(theme::MUTED).size(11.0));
+            }
         }
     }
     if model.material_system.enabled {
@@ -152,6 +166,52 @@ pub fn material_form(ui: &mut egui::Ui, model: &MachineModel, job: &mut Material
     if ui.button("Add process row").clicked() {
         job.process.push(crate::material_job::ProcessSetting::default());
     }
+    picked
+}
+
+fn material_signatures(library: &ProfileLibrary) -> Vec<(String, HardwareSignature)> {
+    library
+        .profiles
+        .iter()
+        .filter(|profile| profile.kind == ProfileKind::MaterialProfile)
+        .map(|profile| (profile.name.clone(), signature_from_body(&profile.body)))
+        .collect()
+}
+
+/// Grouped preset dropdown. The same widget can match any hardware signature, not only hotends.
+pub fn preset_match_combo(
+    ui: &mut egui::Ui,
+    id_salt: &'static str,
+    selected: &str,
+    hardware: &HardwareSignature,
+    presets: &[(String, HardwareSignature)],
+) -> Option<presets::PresetPick> {
+    let (exact, other) = presets::visible_matches(hardware, presets);
+    let shown = if selected.is_empty() { "Choose a preset".to_string() } else { selected.to_string() };
+    let mut picked = None;
+    egui::ComboBox::from_id_salt(id_salt).selected_text(shown).width(220.0).show_ui(ui, |ui| {
+        ui.label(RichText::new("Exact match").strong());
+        if exact.is_empty() {
+            ui.label(RichText::new("None").color(theme::MUTED).size(11.0));
+        }
+        for name in &exact {
+            if ui.selectable_label(selected == name, name).clicked() {
+                picked = Some(presets::PresetPick { name: name.clone(), class: MatchClass::Exact });
+            }
+        }
+        ui.separator();
+        ui.label(RichText::new("Other setups").strong());
+        if other.is_empty() {
+            ui.label(RichText::new("None").color(theme::MUTED).size(11.0));
+        }
+        for (name, diffs) in &other {
+            let label = format!("{name} ({})", diffs.join(", "));
+            if ui.selectable_label(selected == name, label).clicked() {
+                picked = Some(presets::PresetPick { name: name.clone(), class: MatchClass::Other { diffs: diffs.clone() } });
+            }
+        }
+    });
+    picked
 }
 
 /// Tool editor. Returns a type the user picked that still needs a confirmation before it replaces the current one.
@@ -250,23 +310,6 @@ fn body_form(ui: &mut egui::Ui, body: &mut ToolBody) {
         ToolBody::WireEdm(fields) => {
             opt_f64(ui, "Wire diameter", &mut fields.wire_diameter);
             text_row(ui, "Guide type", &mut fields.guide_type);
-        }
-    }
-}
-
-/// Show exact and other preset groups. Different diameters are left out.
-pub fn preset_match_preview(ui: &mut egui::Ui, equipped: &HardwareSignature, library: &ProfileLibrary) {
-    ui.label(RichText::new("Preset match").strong().size(12.0));
-    for profile in library.profiles.iter().filter(|profile| profile.kind == ProfileKind::MaterialProfile) {
-        let signature = signature_from_body(&profile.body);
-        match presets::match_preset(equipped, &signature) {
-            MatchClass::Exact => {
-                ui.label(format!("Exact match: {}", profile.name));
-            }
-            MatchClass::Other { diffs } => {
-                ui.label(format!("Other setups: {} ({})", profile.name, diffs.join(", ")));
-            }
-            MatchClass::Hidden => {}
         }
     }
 }
@@ -470,6 +513,20 @@ fn parse_u32(text: &str) -> Option<u32> {
     text.parse::<u32>().ok()
 }
 
+/// Scroll and combo salts used by the shell. A duplicate here is the egui "First use / Second use" overlay.
+pub const SHELL_WIDGET_SALTS: &[&str] = &[
+    "stage-menu-scroll",
+    "legacy-center-scroll",
+    "props-scroll",
+    "run-left-scroll",
+    "cutting-gcode-scroll",
+    "run-console-scroll",
+    "resin-island-scroll",
+    "job-machine-profile",
+    "job-machine-head",
+    "material-preset-match",
+];
+
 fn show_f64(value: f64) -> String {
     if !value.is_finite() {
         return String::new();
@@ -484,4 +541,17 @@ fn show_f64(value: f64) -> String {
 /// Re-export so the UI can report an import clash without duplicating the enum.
 pub fn import_profile(library: &mut ProfileLibrary, text: &str, choice: ClashChoice) -> Result<ImportOutcome, String> {
     library.import_json(text, choice)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SHELL_WIDGET_SALTS;
+
+    #[test]
+    fn shell_widget_salts_are_unique() {
+        let mut seen = std::collections::BTreeSet::new();
+        for salt in SHELL_WIDGET_SALTS {
+            assert!(seen.insert(*salt), "duplicate widget salt {salt}");
+        }
+    }
 }
