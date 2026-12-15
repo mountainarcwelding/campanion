@@ -203,6 +203,10 @@ struct App {
     import_text: String,
     import_open: bool,
     import_clash: bool,
+    /// Job / Setup / Operations / Simulate / Export / Run, the commands under those tabs, and the
+    /// centers they draw under the viewport (including New Job). Off so Tooling / Material / Stage 3
+    /// is the only tab row. The drawing code stays so this row can come back later.
+    show_legacy_stage_tabs: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -284,6 +288,7 @@ impl App {
             import_text: String::new(),
             import_open: false,
             import_clash: false,
+            show_legacy_stage_tabs: false,
         };
         app.prusalink.refresh(&app.profile_store);
         let presets_path = app.profile_store.root().join(RESIN_PRESETS_FILE);
@@ -2149,7 +2154,9 @@ impl eframe::App for App {
 
         self.menu_bar(ui);
         self.toolbar(ui);
-        self.stage_shell_bar(ui);
+        if self.show_legacy_stage_tabs {
+            self.stage_shell_bar(ui);
+        }
         self.preview_banner(ui);
         self.status_bar(ui);
         if self.state.workspace != Workspace::Resin
@@ -2328,7 +2335,11 @@ impl App {
                     ui.set_height(RIBBON_HEIGHT - 4.0);
                     ui.horizontal(|ui| {
                         ui.set_height(RIBBON_TAB_ROW);
-                        self.stage_tabs(ui);
+                        if self.show_legacy_stage_tabs {
+                            self.stage_tabs(ui);
+                        } else {
+                            self.stage_shell_tabs(ui);
+                        }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.add_space(8.0);
                             self.stop_button(ui);
@@ -2339,7 +2350,11 @@ impl App {
                     ui.add_space(2.0);
                     ui.horizontal(|ui| {
                         ui.set_height(RIBBON_GROUP_ROW);
-                        self.command_groups(ui);
+                        if self.show_legacy_stage_tabs {
+                            self.command_groups(ui);
+                        } else {
+                            self.stage_shell_toolbar(ui);
+                        }
                     });
                 });
             });
@@ -3021,7 +3036,7 @@ impl App {
                     ui.add_space(8.0);
                     ui.label(RichText::new(format!("CAMpanion {}", env!("CARGO_PKG_VERSION"))).color(theme::MUTED).size(11.0));
                     ui.separator();
-                    ui.label(RichText::new("Units: mm").color(theme::MUTED).size(11.0));
+                    ui.label(RichText::new(format!("Units: {}", self.session.units)).color(theme::MUTED).size(11.0));
                     ui.separator();
                     ui.label(RichText::new(GUI_PREVIEW_NOTICE_SHORT).color(theme::OVERRIDE).size(11.0));
                 });
@@ -3075,6 +3090,10 @@ impl App {
     }
 
     fn body(&mut self, ui: &mut egui::Ui) {
+        if !self.show_legacy_stage_tabs {
+            self.stage_shell_body(ui);
+            return;
+        }
         let fdm_export = self.state.workspace == Workspace::Fdm && self.state.tab == ModeTab::Export;
         let show_tree = self.state.show_tree
             && self.state.tab != ModeTab::Run
@@ -3118,6 +3137,25 @@ impl App {
         });
     }
 
+    /// Central area while the old stage tabs are hidden: tree, properties, and the 50/50 split.
+    fn stage_shell_body(&mut self, ui: &mut egui::Ui) {
+        if self.state.show_tree {
+            egui::Panel::left("tree").resizable(true).default_size(240.0).frame(panel_frame()).show(ui, |ui| {
+                self.process_tree(ui);
+            });
+        }
+        if self.state.show_properties {
+            egui::Panel::right("props").resizable(true).default_size(280.0).frame(panel_frame()).show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("props-scroll").auto_shrink([false, false]).show(ui, |ui| {
+                    self.default_properties(ui);
+                });
+            });
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::WINDOW).inner_margin(8.0)).show(ui, |ui| {
+            self.split_workspace(ui);
+        });
+    }
+
     /// Left menu box and right viewport, even split until the divider is dragged.
     fn split_workspace(&mut self, ui: &mut egui::Ui) {
         let total = ui.available_width().max(1.0);
@@ -3146,7 +3184,8 @@ impl App {
     fn workspace_center(&mut self, ui: &mut egui::Ui) {
         // The right half is the viewport. Stage tabs that already draw their own center keep that
         // center under the viewport so those controls stay on screen.
-        if self.legacy_center_under_viewport() {
+        // New Job and the other old-tab centers stay implemented and show only with the legacy switch.
+        if self.show_legacy_stage_tabs && self.legacy_center_under_viewport() {
             let height = ui.available_height().max(1.0);
             let view_h = (height * 0.55).clamp(180.0, height);
             ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), view_h), Layout::top_down(Align::Min), |ui| {
@@ -3182,43 +3221,51 @@ impl App {
     }
 
     /// Placeholder stage tabs and the toolbar that belongs only to the active stage.
+    /// Drawn as its own bar only while the old tab row is also on screen.
     fn stage_shell_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("stage-shell").frame(bar_frame()).show(ui, |ui| {
             ui.set_height(74.0);
             ui.horizontal(|ui| {
                 ui.set_height(30.0);
-                let active = self.stages.active();
-                for (index, stage) in DEFAULT_STAGE_SET.stages.iter().enumerate() {
-                    let selected = index == active;
-                    let text = if selected {
-                        RichText::new(stage.label).strong().size(14.0).color(Color32::WHITE)
-                    } else {
-                        RichText::new(stage.label).size(14.0).color(theme::MUTED)
-                    };
-                    let button =
-                        if selected { egui::Button::new(text).fill(theme::ACCENT) } else { egui::Button::new(text).fill(Color32::TRANSPARENT) };
-                    if ui.add(button).clicked() {
-                        let _ = self.stages.activate(index);
-                    }
-                }
+                self.stage_shell_tabs(ui);
             });
             ui.separator();
             ui.horizontal(|ui| {
                 ui.set_height(32.0);
-                let stage_id = self.stages.active_def(&DEFAULT_STAGE_SET).map(|stage| stage.id).unwrap_or("");
-                let items = self.stages.active_def(&DEFAULT_STAGE_SET).map(|stage| stage.toolbar_items).unwrap_or(&[]);
-                let clicks: Vec<(&'static str, &'static str)> = items.iter().map(|item| (stage_id, *item)).collect();
-                let mut chosen = None;
-                for (id, item) in clicks {
-                    if ui.button(item).clicked() {
-                        chosen = Some((id, item));
-                    }
-                }
-                if let Some((id, item)) = chosen {
-                    self.stage_toolbar_action(id, item);
-                }
+                self.stage_shell_toolbar(ui);
             });
         });
+    }
+
+    fn stage_shell_tabs(&mut self, ui: &mut egui::Ui) {
+        let active = self.stages.active();
+        for (index, stage) in DEFAULT_STAGE_SET.stages.iter().enumerate() {
+            let selected = index == active;
+            let text = if selected {
+                RichText::new(stage.label).strong().size(14.0).color(Color32::WHITE)
+            } else {
+                RichText::new(stage.label).size(14.0).color(theme::MUTED)
+            };
+            let button = if selected { egui::Button::new(text).fill(theme::ACCENT) } else { egui::Button::new(text).fill(Color32::TRANSPARENT) };
+            if ui.add(button).clicked() {
+                let _ = self.stages.activate(index);
+            }
+        }
+    }
+
+    fn stage_shell_toolbar(&mut self, ui: &mut egui::Ui) {
+        let stage_id = self.stages.active_def(&DEFAULT_STAGE_SET).map(|stage| stage.id).unwrap_or("");
+        let items = self.stages.active_def(&DEFAULT_STAGE_SET).map(|stage| stage.toolbar_items).unwrap_or(&[]);
+        let clicks: Vec<(&'static str, &'static str)> = items.iter().map(|item| (stage_id, *item)).collect();
+        let mut chosen = None;
+        for (id, item) in clicks {
+            if ui.button(item).clicked() {
+                chosen = Some((id, item));
+            }
+        }
+        if let Some((id, item)) = chosen {
+            self.stage_toolbar_action(id, item);
+        }
     }
 
     /// Left half of the central split. Tooling fills it; the other stages leave it labeled and empty.
@@ -3254,6 +3301,7 @@ impl App {
             "not set yet. Choose it in Edit machine setup.".to_string()
         };
         ui.label(RichText::new(format!("Machine type: {shown}")).size(12.0));
+        self.units_picker(ui);
         let heading = if machine_id.is_empty() { "Tool table — no machine selected".to_string() } else { format!("Tool table — {machine_id}") };
         ui.label(RichText::new(heading).strong().size(12.0));
         let single = self.library.record_mut(&machine_id).model.multi_tool();
@@ -4588,6 +4636,20 @@ impl App {
         }
     }
 
+    /// Job units. Display stays in millimetres; inch is written into the job file when selected.
+    fn units_picker(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Units").strong().size(13.0));
+        ui.horizontal(|ui| {
+            for units in ["mm", "inch"] {
+                if ui.selectable_label(self.session.units == units, units).clicked() {
+                    self.session.units = units.to_string();
+                    self.session.dirty = true;
+                }
+            }
+        });
+        ui.label(RichText::new("Displayed values are millimetres. Inch is stored on save when selected.").color(theme::MUTED).size(11.0));
+    }
+
     fn process_tab(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("New Job").strong().size(16.0));
         ui.add_space(6.0);
@@ -4614,16 +4676,7 @@ impl App {
         ui.label(RichText::new("Machine").strong().size(13.0));
         ui.label(RichText::new("Profile and head are chosen in the process tree.").color(theme::MUTED).size(12.0));
         ui.add_space(8.0);
-        ui.label(RichText::new("Units").strong().size(13.0));
-        ui.horizontal(|ui| {
-            for units in ["mm", "inch"] {
-                if ui.selectable_label(self.session.units == units, units).clicked() {
-                    self.session.units = units.to_string();
-                    self.session.dirty = true;
-                }
-            }
-        });
-        ui.label(RichText::new("Displayed values are millimetres. Inch is stored on save when selected.").color(theme::MUTED).size(11.0));
+        self.units_picker(ui);
         ui.add_space(8.0);
         if let Some(path) = &self.session.job_path {
             ui.label(RichText::new(format!("Save location: {}", path.display())).color(theme::MUTED).size(12.0));
@@ -6854,5 +6907,17 @@ fn field_name(field: usize) -> &'static str {
         2 => "cut_feed",
         3 => "plunge_feed",
         _ => "power",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::App;
+
+    #[test]
+    fn legacy_stage_tabs_start_hidden() {
+        let app = App::new(false);
+        assert!(!app.show_legacy_stage_tabs);
+        assert_eq!(app.session.units, "mm");
     }
 }
