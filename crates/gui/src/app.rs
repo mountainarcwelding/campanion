@@ -29,7 +29,7 @@ use crate::setup::{self, AlignMode, ArraySpec};
 use crate::simulate::{PlayIndex, blocks_export, estimate_time, play_index, session_checks};
 use crate::stage_shell::{DEFAULT_STAGE_SET, StageShell};
 use crate::theme;
-use crate::tool_table::{self, MachineLibrary, TableAction, ToolTableBackend, UnimplementedToolTables};
+use crate::tool_table::{self, MachineLibrary};
 use crate::view3d::{self, View3d};
 use crate::viewport::{self, Viewport, ViewportGuides};
 use crate::{
@@ -191,10 +191,18 @@ struct App {
     machine_setup_open: bool,
     /// Reset confirmation for the current machine's tool table.
     tool_reset_confirm: bool,
-    /// Add-tool dialog.
-    add_tool_open: bool,
-    /// Name field in the add-tool dialog.
-    add_tool_name: String,
+    /// Tool editor is open for this tool number.
+    editing_tool: Option<u32>,
+    /// Type change waiting for confirmation.
+    pending_kind: Option<crate::tool_editor::ToolKind>,
+    /// Saved-preset browser.
+    preset_browser: bool,
+    /// Renumber confirmation.
+    renumber_confirm: bool,
+    /// Import text and whether a name clash is waiting.
+    import_text: String,
+    import_open: bool,
+    import_clash: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -269,8 +277,13 @@ impl App {
             scaffold_notice: String::new(),
             machine_setup_open: false,
             tool_reset_confirm: false,
-            add_tool_open: false,
-            add_tool_name: String::new(),
+            editing_tool: None,
+            pending_kind: None,
+            preset_browser: false,
+            renumber_confirm: false,
+            import_text: String::new(),
+            import_open: false,
+            import_clash: false,
         };
         app.prusalink.refresh(&app.profile_store);
         let presets_path = app.profile_store.root().join(RESIN_PRESETS_FILE);
@@ -2436,6 +2449,7 @@ impl App {
         self.session.machine_head.clear();
         self.apply_machine_selection();
         self.prompt_setup_if_needed();
+        self.open_tooling_stage();
     }
 
     /// Open machine setup the first time this machine is selected with an incomplete record.
@@ -2446,6 +2460,16 @@ impl App {
         }
         if self.library.note_selected(&id) {
             self.machine_setup_open = true;
+        }
+    }
+
+    /// Picking a machine opens Tooling. No other stage change is automatic.
+    fn open_tooling_stage(&mut self) {
+        if self.session.machine_profile.is_empty() {
+            return;
+        }
+        if let Some(index) = DEFAULT_STAGE_SET.stages.iter().position(|stage| stage.id == "tooling") {
+            let _ = self.stages.activate(index);
         }
     }
 
@@ -3202,6 +3226,8 @@ impl App {
             ui.separator();
             if active.is_some_and(|stage| stage.id == "tooling") {
                 self.tooling_menu(ui);
+            } else if active.is_some_and(|stage| stage.id == "material") {
+                self.material_menu(ui);
             } else {
                 ui.label(RichText::new("Empty. Filled in later.").color(theme::MUTED).size(12.0));
             }
@@ -3210,44 +3236,52 @@ impl App {
 
     fn tooling_menu(&mut self, ui: &mut egui::Ui) {
         let machine_id = self.session.machine_profile.clone();
-        ui.label(RichText::new("Machine type").strong().size(12.0));
-        let type_label = if self.library.type_label(&machine_id).is_empty() {
-            "Not selected".to_string()
-        } else {
-            self.library.type_label(&machine_id).to_string()
-        };
-        egui::ComboBox::from_id_salt(("scaffold-machine-type", machine_id.clone())).selected_text(type_label).show_ui(ui, |ui| {
-            ui.label(RichText::new("No types defined yet.").color(theme::MUTED).size(11.0));
-        });
-        ui.label(RichText::new("Types come from a later machine definition.").color(theme::MUTED).size(11.0));
-        ui.add_space(8.0);
+        if let Err(err) = self.library.sync_tools(&machine_id) {
+            ui.label(RichText::new(err).color(theme::OVERRIDE).size(11.0));
+        }
+        let type_label = self.library.type_label(&machine_id);
+        let shown = if type_label.is_empty() { "Not selected".to_string() } else { type_label };
+        ui.label(RichText::new(format!("Machine type: {shown}")).size(12.0));
+        ui.label(RichText::new("Change the type in Edit machine setup. This table follows that machine.").color(theme::MUTED).size(11.0));
         let heading = if machine_id.is_empty() { "Tool table — no machine selected".to_string() } else { format!("Tool table — {machine_id}") };
         ui.label(RichText::new(heading).strong().size(12.0));
-        let rows: Vec<String> = self.library.tools(&machine_id).iter().map(|row| row.name.clone()).collect();
+        let single = self.library.record_mut(&machine_id).model.multi_tool();
+        ui.label(
+            RichText::new(if single {
+                "Multi-tool system is on."
+            } else {
+                "Single tool. A changer, a second carriage, a swappable node, or material switching allows more."
+            })
+            .color(theme::MUTED)
+            .size(11.0),
+        );
+        let rows: Vec<(u32, String)> = self.library.visible_tools(&machine_id).iter().map(|row| (row.number, row.label())).collect();
         if rows.is_empty() {
-            ui.label(RichText::new("No tools. This table starts empty.").color(theme::MUTED).size(12.0));
-        } else {
-            for name in &rows {
-                ui.label(name);
+            ui.label(RichText::new("No active tools. Reset or a blank capacity can hide every row.").color(theme::MUTED).size(12.0));
+        }
+        for (number, label) in rows {
+            if ui.button(label).clicked() {
+                self.editing_tool = Some(number);
             }
         }
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             if ui.button("Load").clicked() {
-                self.run_table_action(TableAction::Load);
+                self.import_clash = false;
+                self.import_text.clear();
+                self.import_open = true;
+            }
+            if ui.button("View Saved Presets").clicked() {
+                self.preset_browser = true;
             }
             if ui.button("Save as Preset").clicked() {
-                self.run_table_action(TableAction::SavePreset);
-            }
-            if ui.button("Load Preset").clicked() {
-                self.run_table_action(TableAction::LoadPreset);
+                self.save_tool_preset(&machine_id);
             }
             if ui.button("Reset").clicked() {
                 self.tool_reset_confirm = true;
             }
-            if ui.button("Add Tool").clicked() {
-                self.add_tool_name.clear();
-                self.add_tool_open = true;
+            if ui.button("Renumber").clicked() {
+                self.renumber_confirm = true;
             }
         });
         if !self.scaffold_notice.is_empty() {
@@ -3256,50 +3290,87 @@ impl App {
         }
     }
 
-    fn run_table_action(&mut self, action: TableAction) {
-        let id = self.session.machine_profile.clone();
-        let mut backend = UnimplementedToolTables;
-        self.scaffold_notice = match backend.run(action, &id) {
-            Ok(()) => String::new(),
-            Err(message) => message.to_string(),
+    fn material_menu(&mut self, ui: &mut egui::Ui) {
+        let machine_id = self.session.machine_profile.clone();
+        let record = self.library.record_mut(&machine_id);
+        let equipped = hotend_signature(&record.tools);
+        crate::machine_ui::material_form(ui, &record.model, &mut record.materials, &record.profiles, equipped.as_ref());
+        if record.applied_tools.as_ref().is_some_and(|applied| applied.needs_review) {
+            let diffs = record.applied_tools.as_ref().map(|applied| applied.review_diffs.join(", ")).unwrap_or_default();
+            ui.label(RichText::new(format!("Needs review: {diffs}")).color(theme::OVERRIDE).size(12.0));
+            if ui.button("Confirm review").clicked()
+                && let Some(applied) = record.applied_tools.as_mut()
+            {
+                applied.needs_review = false;
+            }
+        }
+    }
+
+    fn save_tool_preset(&mut self, machine_id: &str) {
+        let mut body = serde_json::Map::new();
+        let names: Vec<String> = self.library.visible_tools(machine_id).iter().map(|row| row.label()).collect();
+        body.insert("tools".to_string(), serde_json::Value::Array(names.into_iter().map(serde_json::Value::String).collect()));
+        let saved = self.library.record_mut(machine_id).profiles.save(crate::presets::ProfileKind::ToolPreset, "Saved tool table", body);
+        self.scaffold_notice = match saved {
+            Ok(()) => "Saved tool table preset.".to_string(),
+            Err(err) => err,
         };
     }
 
     fn scaffold_dialogs(&mut self, ctx: &egui::Context) {
         let machine_id = self.session.machine_profile.clone();
-        if self.machine_setup_open {
-            let mut open = true;
-            egui::Window::new("Machine setup").open(&mut open).collapsible(false).resizable(true).show(ctx, |ui| {
-                ui.label(RichText::new("One-time machine setup. Not a stage tab.").color(theme::MUTED).size(11.0));
-                let missing = self.library.setup(&machine_id).missing_fields();
-                if missing.is_empty() {
-                    ui.label(RichText::new("Setup complete.").color(theme::TEXT).size(12.0));
-                } else {
-                    ui.label(RichText::new("Setup incomplete. No values are filled in.").color(theme::OVERRIDE).size(12.0));
-                    ui.label(RichText::new(format!("Missing: {}", missing.join(", "))).color(theme::MUTED).size(11.0));
-                }
-                ui.add_space(6.0);
-                self.setup_field(ui, "Footprint", SetupField::Footprint);
-                self.setup_field(ui, "Build area", SetupField::BuildArea);
-                self.setup_field(ui, "Post processor", SetupField::Post);
-                self.setup_field(ui, "Firmware", SetupField::Firmware);
-                ui.add_space(8.0);
-                let refusal = tool_table::preflight_refusal(&self.library.setup(&self.session.machine_profile));
-                if let Some(refusal) = refusal {
-                    ui.label(RichText::new(format!("Pre-flight hook: {refusal}")).color(theme::OVERRIDE).size(11.0));
-                }
-            });
-            self.machine_setup_open = open;
+        self.machine_setup_dialog(ctx, &machine_id);
+        self.tool_dialogs(ctx, &machine_id);
+    }
+
+    fn machine_setup_dialog(&mut self, ctx: &egui::Context, machine_id: &str) {
+        if !self.machine_setup_open {
+            return;
         }
+        let mut open = true;
+        egui::Window::new("Machine setup").open(&mut open).collapsible(false).resizable(true).vscroll(true).show(ctx, |ui| {
+            ui.label(RichText::new("One-time machine setup. Not a stage tab.").color(theme::MUTED).size(11.0));
+            let missing = self.library.setup(machine_id).missing_fields();
+            if missing.is_empty() {
+                ui.label(RichText::new("Text fields are filled in. Other limits may still be blank.").color(theme::TEXT).size(12.0));
+            } else {
+                ui.label(RichText::new("Setup incomplete. No values are filled in.").color(theme::OVERRIDE).size(12.0));
+                ui.label(RichText::new(format!("Missing: {}", missing.join(", "))).color(theme::MUTED).size(11.0));
+            }
+            ui.add_space(6.0);
+            self.setup_field(ui, "Footprint", SetupField::Footprint);
+            self.setup_field(ui, "Build area", SetupField::BuildArea);
+            self.setup_field(ui, "Post processor", SetupField::Post);
+            self.setup_field(ui, "Firmware", SetupField::Firmware);
+            ui.separator();
+            crate::machine_ui::model_form(ui, &mut self.library.record_mut(machine_id).model);
+            ui.separator();
+            ui.label(RichText::new("Profiles").strong());
+            if ui.button("Duplicate setup").clicked() {
+                self.duplicate_setup(machine_id);
+            }
+            if ui.button("Export setup JSON").clicked() {
+                self.export_setup(machine_id);
+            }
+            if ui.button("Import profile JSON").clicked() {
+                self.import_open = true;
+            }
+            if let Some(refusal) = tool_table::preflight_refusal(self.library.record_mut(machine_id)) {
+                ui.label(RichText::new(format!("Pre-flight: {refusal}")).color(theme::OVERRIDE).size(11.0));
+            }
+        });
+        self.machine_setup_open = open;
+    }
+
+    fn tool_dialogs(&mut self, ctx: &egui::Context, machine_id: &str) {
         if self.tool_reset_confirm {
             let mut open = true;
             egui::Window::new("Reset tool table").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
                 ui.label(tool_table::RESET_CONFIRM);
-                ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button("Clear").clicked() {
-                        self.library.clear_tools(&machine_id);
-                        self.scaffold_notice = "Tool table cleared.".to_string();
+                        self.library.reset_tools(machine_id);
+                        self.scaffold_notice = "Tool fields cleared. Rows and retired numbers were kept.".to_string();
                         self.tool_reset_confirm = false;
                     }
                     if ui.button("Cancel").clicked() {
@@ -3311,30 +3382,203 @@ impl App {
                 self.tool_reset_confirm = false;
             }
         }
-        if self.add_tool_open {
+        if self.renumber_confirm {
             let mut open = true;
-            egui::Window::new("Add tool").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-                ui.label("Name");
-                ui.add(egui::TextEdit::singleline(&mut self.add_tool_name).desired_width(220.0));
-                ui.label(RichText::new("Tool schema is coming later. This adds a name-only placeholder row.").color(theme::MUTED).size(11.0));
-                ui.add_space(8.0);
+            egui::Window::new("Renumber tools").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+                ui.label(tool_table::RENUMBER_CONFIRM);
                 ui.horizontal(|ui| {
-                    if ui.button("OK").clicked() {
-                        if self.library.add_tool(&machine_id, &self.add_tool_name) {
-                            self.scaffold_notice = format!("Added placeholder row \"{}\".", self.add_tool_name.trim());
-                            self.add_tool_open = false;
-                        } else {
-                            self.scaffold_notice = "Enter a name.".to_string();
-                        }
+                    if ui.button("Renumber").clicked() {
+                        let record = self.library.record_mut(machine_id);
+                        self.scaffold_notice = match record.tools.renumber(&record.model, true) {
+                            Ok(()) => "Tools renumbered.".to_string(),
+                            Err(err) => err,
+                        };
+                        self.renumber_confirm = false;
                     }
                     if ui.button("Cancel").clicked() {
-                        self.add_tool_open = false;
+                        self.renumber_confirm = false;
                     }
                 });
             });
             if !open {
-                self.add_tool_open = false;
+                self.renumber_confirm = false;
             }
+        }
+        if let Some(number) = self.editing_tool {
+            let mut open = true;
+            let allowed = {
+                let record = self.library.record_mut(machine_id);
+                crate::tool_editor::allowed_kinds(record.model.heads, crate::machine_model::HeadSet::default())
+            };
+            let mut requested = None;
+            egui::Window::new("Tool editor").open(&mut open).collapsible(false).resizable(true).vscroll(true).show(ctx, |ui| {
+                if let Some(row) = self.library.record_mut(machine_id).tools.rows.iter_mut().find(|row| row.number == number && row.active) {
+                    requested = crate::machine_ui::tool_editor_form(ui, row, &allowed);
+                } else {
+                    ui.label("That tool is hidden.");
+                }
+            });
+            if let Some(kind) = requested {
+                let record = self.library.record_mut(machine_id);
+                if let Some(row) = record.tools.rows.iter_mut().find(|row| row.number == number && row.active) {
+                    if row.editor.kind.is_some() && row.editor.kind != Some(kind) {
+                        self.pending_kind = Some(kind);
+                    } else if let Err(err) = row.editor.set_kind(kind, false) {
+                        self.scaffold_notice = err.to_string();
+                    }
+                }
+            }
+            if !open {
+                self.editing_tool = None;
+                self.pending_kind = None;
+            }
+        }
+        if let Some(kind) = self.pending_kind
+            && let Some(number) = self.editing_tool
+        {
+            egui::Window::new("Change tool type").collapsible(false).resizable(false).show(ctx, |ui| {
+                ui.label("Hide the current fields? They are kept, not erased.");
+                ui.horizontal(|ui| {
+                    if ui.button("Hide and switch").clicked() {
+                        let record = self.library.record_mut(machine_id);
+                        if let Some(row) = record.tools.rows.iter_mut().find(|row| row.number == number) {
+                            self.scaffold_notice = crate::machine_ui::confirm_kind(&mut row.editor, kind)
+                                .map(|()| "Type changed. Previous fields are hidden.".to_string())
+                                .unwrap_or_else(|err| err.to_string());
+                        }
+                        self.pending_kind = None;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.pending_kind = None;
+                    }
+                });
+            });
+        }
+        if self.preset_browser {
+            self.preset_browser_window(ctx, machine_id);
+        }
+        if self.import_open {
+            self.import_window(ctx, machine_id);
+        }
+    }
+
+    fn duplicate_setup(&mut self, machine_id: &str) {
+        let body = setup_json(self.library.record_mut(machine_id));
+        let record = self.library.record_mut(machine_id);
+        if record.profiles.save(crate::presets::ProfileKind::MachineSetup, "Machine setup", body.clone()).is_err() {
+            self.scaffold_notice = "Could not store the setup.".to_string();
+            return;
+        }
+        self.scaffold_notice = match record.profiles.duplicate(crate::presets::ProfileKind::MachineSetup, "Machine setup") {
+            Ok(name) => format!("Duplicated as {name}. The original is unchanged."),
+            Err(err) => err,
+        };
+    }
+
+    fn export_setup(&mut self, machine_id: &str) {
+        let body = setup_json(self.library.record_mut(machine_id));
+        let record = self.library.record_mut(machine_id);
+        let _ = record.profiles.save(crate::presets::ProfileKind::MachineSetup, "Machine setup", body);
+        self.scaffold_notice = match record.profiles.export_json(crate::presets::ProfileKind::MachineSetup, "Machine setup") {
+            Ok(text) => text,
+            Err(err) => err,
+        };
+    }
+
+    fn preset_browser_window(&mut self, ctx: &egui::Context, machine_id: &str) {
+        let mut open = true;
+        egui::Window::new("Saved presets").open(&mut open).collapsible(false).resizable(true).vscroll(true).show(ctx, |ui| {
+            let names: Vec<(crate::presets::ProfileKind, String)> =
+                self.library.record_mut(machine_id).profiles.profiles.iter().map(|profile| (profile.kind, profile.name.clone())).collect();
+            if names.is_empty() {
+                ui.label("No presets yet.");
+            }
+            for (kind, name) in names {
+                ui.label(name.clone());
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(format!("Apply {name}")).clicked() {
+                        self.apply_preset(machine_id, kind, &name);
+                    }
+                    if ui.button("Set as default").clicked() {
+                        self.scaffold_notice = set_default_tool_table(self.library.record_mut(machine_id), &name);
+                    }
+                    if ui.button("Duplicate").clicked() {
+                        self.scaffold_notice = match self.library.record_mut(machine_id).profiles.duplicate(kind, &name) {
+                            Ok(copy) => format!("Opened {copy}. {name} is unchanged."),
+                            Err(err) => err,
+                        };
+                    }
+                    if ui.button("Export").clicked() {
+                        self.scaffold_notice = self.library.record_mut(machine_id).profiles.export_json(kind, &name).unwrap_or_else(|err| err);
+                    }
+                });
+            }
+            if ui.button("Close").clicked() {
+                self.preset_browser = false;
+            }
+        });
+        if !open {
+            self.preset_browser = false;
+        }
+    }
+
+    fn apply_preset(&mut self, machine_id: &str, kind: crate::presets::ProfileKind, name: &str) {
+        let Some(profile) = self.library.record_mut(machine_id).profiles.get(kind, name).cloned() else {
+            self.scaffold_notice = format!("no profile named {name}");
+            return;
+        };
+        let copy = crate::presets::AppliedCopy::from_profile(&profile);
+        self.library.record_mut(machine_id).applied_tools = Some(copy);
+        self.scaffold_notice = format!("Applied a copy of {name}.");
+    }
+
+    fn import_window(&mut self, ctx: &egui::Context, machine_id: &str) {
+        let mut open = true;
+        egui::Window::new("Import profile").open(&mut open).collapsible(false).resizable(true).show(ctx, |ui| {
+            ui.label("Paste JSON. A name clash asks before anything is replaced.");
+            ui.add(egui::TextEdit::multiline(&mut self.import_text).desired_width(360.0).desired_rows(8));
+            let choice = if self.import_clash { None } else { Some(crate::presets::ClashChoice::Ask) };
+            ui.horizontal(|ui| {
+                if ui.button("Import").clicked() {
+                    let choice = choice.unwrap_or(crate::presets::ClashChoice::Ask);
+                    match self.library.record_mut(machine_id).profiles.import_json(&self.import_text, choice) {
+                        Ok(crate::presets::ImportOutcome::Stored { name }) => {
+                            self.scaffold_notice = format!("Imported {name}.");
+                            self.import_clash = false;
+                            self.import_open = false;
+                        }
+                        Ok(crate::presets::ImportOutcome::Clash { name }) => {
+                            self.scaffold_notice = format!("{name} already exists.");
+                            self.import_clash = true;
+                        }
+                        Err(err) => self.scaffold_notice = err,
+                    }
+                }
+                if self.import_clash && ui.button("Replace").clicked() {
+                    self.finish_import(machine_id, crate::presets::ClashChoice::Replace);
+                }
+                if self.import_clash && ui.button("Keep both").clicked() {
+                    self.finish_import(machine_id, crate::presets::ClashChoice::KeepBoth);
+                }
+                if ui.button("Close").clicked() {
+                    self.import_open = false;
+                }
+            });
+        });
+        if !open {
+            self.import_open = false;
+        }
+    }
+
+    fn finish_import(&mut self, machine_id: &str, choice: crate::presets::ClashChoice) {
+        match self.library.record_mut(machine_id).profiles.import_json(&self.import_text, choice) {
+            Ok(crate::presets::ImportOutcome::Stored { name }) => {
+                self.scaffold_notice = format!("Imported {name}.");
+                self.import_clash = false;
+                self.import_open = false;
+            }
+            Ok(crate::presets::ImportOutcome::Clash { name }) => self.scaffold_notice = format!("{name} already exists."),
+            Err(err) => self.scaffold_notice = err,
         }
     }
 
@@ -3413,6 +3657,7 @@ impl App {
                         self.session.machine_head.clear();
                         self.apply_machine_selection();
                         self.prompt_setup_if_needed();
+                        self.open_tooling_stage();
                     }
                 }
             });
@@ -6370,6 +6615,50 @@ fn draw_wordmark(ui: &mut egui::Ui) {
     painter.rect_stroke(rect.shrink(3.0), CornerRadius::same(2), Stroke::new(1.4, Color32::from_rgb(20, 24, 30)), egui::StrokeKind::Inside);
     ui.add_space(6.0);
     ui.label(RichText::new("CAMpanion").strong().size(16.0));
+}
+
+fn hotend_signature(tools: &crate::tool_rows::ToolTableState) -> Option<crate::presets::HardwareSignature> {
+    let row = tools.visible().into_iter().find(|row| row.editor.kind == Some(crate::tool_editor::ToolKind::Hotend))?;
+    let crate::tool_editor::ToolBody::Hotend(fields) = row.editor.body.as_ref()? else {
+        return None;
+    };
+    Some(crate::presets::HardwareSignature {
+        nozzle_diameter: fields.nozzle_diameter,
+        filament_diameter: fields.filament_diameter,
+        hotend_type: fields.hotend_type.clone(),
+        nozzle_material: fields.nozzle_material.clone(),
+        high_flow: fields.high_flow,
+    })
+}
+
+fn setup_json(record: &crate::tool_table::MachineRecord) -> serde_json::Map<String, serde_json::Value> {
+    let mut body = serde_json::Map::new();
+    body.insert("footprint".to_string(), serde_json::Value::String(record.setup.footprint.clone()));
+    body.insert("build_area".to_string(), serde_json::Value::String(record.setup.build_area.clone()));
+    body.insert("post_processor".to_string(), serde_json::Value::String(record.setup.post_processor.clone()));
+    body.insert("firmware".to_string(), serde_json::Value::String(record.setup.firmware.clone()));
+    body
+}
+
+fn set_default_tool_table(record: &mut crate::tool_table::MachineRecord, name: &str) -> String {
+    let copied = record.profiles.get(crate::presets::ProfileKind::ToolPreset, name).map(|source| (source.body.clone(), source.revision));
+    let Some((body, revision)) = copied else {
+        return format!("no profile named {name}");
+    };
+    match record.profiles.save(crate::presets::ProfileKind::ToolPreset, crate::machine_ui::default_tool_table_name(), body) {
+        Ok(()) => {
+            let unchanged = record
+                .profiles
+                .get(crate::presets::ProfileKind::ToolPreset, name)
+                .is_some_and(|profile| profile.revision == revision || name == crate::machine_ui::default_tool_table_name());
+            if unchanged {
+                format!("{name} is unchanged. {} was updated.", crate::machine_ui::default_tool_table_name())
+            } else {
+                "The original profile changed, which it should not.".to_string()
+            }
+        }
+        Err(err) => err,
+    }
 }
 
 fn bar_frame() -> egui::Frame {

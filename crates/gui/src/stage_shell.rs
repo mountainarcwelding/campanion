@@ -33,7 +33,7 @@ pub const DEFAULT_STAGE_SET: StageSet = StageSet {
     id: "default",
     stages: &[
         StageDef { id: "tooling", label: "Tooling", tools: &[], toolbar_items: &["Tool A", "Tool B"] },
-        StageDef { id: "stage-2", label: "Stage 2", tools: &[], toolbar_items: &["Tool C", "Tool D"] },
+        StageDef { id: "material", label: "Material", tools: &[], toolbar_items: &["View Saved Presets", "Review"] },
         StageDef { id: "stage-3", label: "Stage 3", tools: &[], toolbar_items: &["Tool E", "Tool F"] },
     ],
 };
@@ -106,7 +106,7 @@ mod tests {
         assert_eq!(DEFAULT_STAGE_SET.id, "default");
         assert_eq!(DEFAULT_STAGE_SET.stages.len(), 3);
         assert_eq!(DEFAULT_STAGE_SET.stages[0].label, "Tooling");
-        assert_eq!(DEFAULT_STAGE_SET.stages[1].label, "Stage 2");
+        assert_eq!(DEFAULT_STAGE_SET.stages[1].label, "Material");
         assert_eq!(DEFAULT_STAGE_SET.stages[2].label, "Stage 3");
         for stage in DEFAULT_STAGE_SET.stages {
             assert!(stage.tools.is_empty());

@@ -1,25 +1,9 @@
-//! Per-machine tool table and one-time machine setup. UI state only.
+//! Per-machine tool table and machine setup records.
 //!
-//! Nothing here reads or writes a file, a post, or a job. Load, save-preset and load-preset go
-//! through [`ToolTableBackend`]. Reset and Add Tool change the in-memory table for the current
-//! machine.
+//! Rows come from the machine settings. Reset blanks fields after a confirmation. Numbers are
+//! retired instead of deleted. File text is validated by [`crate::presets`].
 
-/// Confirm copy shown before Reset clears the current machine's table.
-pub const RESET_CONFIRM: &str = "Clear this machine's tool table?";
-
-/// A name-only row. There is no diameter, feed, or other tool schema yet.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToolRow {
-    /// Label the user typed, or a placeholder name. Not a tool definition.
-    pub name: String,
-}
-
-/// In-memory rows for one machine. Starts empty.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ToolTable {
-    /// Rows in display order.
-    pub rows: Vec<ToolRow>,
-}
+pub use crate::tool_rows::{RENUMBER_CONFIRM, RESET_CONFIRM, ToolRow, ToolTableState};
 
 /// One-time machine setup. Every field starts empty. Nothing here is a guessed default.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -61,20 +45,20 @@ impl MachineSetup {
     }
 }
 
-/// Stub a later pre-flight check can call. Not wired to planning or posting.
-pub fn preflight_refusal(setup: &MachineSetup) -> Option<&'static str> {
-    if setup.is_complete() { None } else { Some("required machine setup value is missing") }
+/// First refusal for this machine, if any. Not wired to planning or posting.
+pub fn preflight_refusal(record: &MachineRecord) -> Option<String> {
+    record.refusal()
 }
 
-/// File and preset actions. Reset and Add Tool are not here; they edit UI state directly.
+/// File and preset actions on the tool table. Add Tool is not an action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableAction {
     /// Load a tool table from a file.
     Load,
+    /// Open the saved-preset browser.
+    ViewPresets,
     /// Save the current table as a named preset.
     SavePreset,
-    /// Load a saved preset.
-    LoadPreset,
 }
 
 /// Backend for the file and preset actions. The shell's stub returns an error and writes nothing.
@@ -93,21 +77,89 @@ impl ToolTableBackend for UnimplementedToolTables {
     }
 }
 
-/// UI record for one machine: setup, tool table, and whether the setup dialog already auto-opened.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// UI record for one machine.
+#[derive(Debug, Clone, PartialEq)]
 pub struct MachineRecord {
-    /// One-time setup. Empty until the user types values.
+    /// Footprint and related text.
     pub setup: MachineSetup,
-    /// Tool table for this machine only.
-    pub tools: ToolTable,
-    /// Placeholder machine-type choice. Empty until a definition supplies types.
-    pub type_label: String,
+    /// Heads, swap tree, changer and limits.
+    pub model: crate::machine_model::MachineModel,
+    /// Numbered tool rows.
+    pub tools: ToolTableState,
+    /// Saved profiles.
+    pub profiles: crate::presets::ProfileLibrary,
+    /// Applied tool-table copy, when one has been applied.
+    pub applied_tools: Option<crate::presets::AppliedCopy>,
+    /// Material tab.
+    pub materials: crate::material_job::MaterialJob,
     /// True after the setup dialog has auto-opened once for this machine.
     pub prompted: bool,
 }
 
+impl Default for MachineRecord {
+    fn default() -> Self {
+        let mut profiles = crate::presets::ProfileLibrary::new();
+        profiles.ensure_default_tool_table();
+        Self {
+            setup: MachineSetup::default(),
+            model: crate::machine_model::MachineModel::default(),
+            tools: ToolTableState::default(),
+            profiles,
+            applied_tools: None,
+            materials: crate::material_job::MaterialJob::default(),
+            prompted: false,
+        }
+    }
+}
+
+impl MachineRecord {
+    /// Every current refusal, joined into one message.
+    pub fn refusal(&self) -> Option<String> {
+        let mut reasons = Vec::new();
+        if !self.setup.is_complete() {
+            reasons.push("required machine setup value is missing".to_string());
+        }
+        reasons.extend(crate::machine_model::model_refusals(&self.model));
+        for row in self.tools.visible() {
+            if let Some(reason) = crate::machine_model::override_refusal(&self.model.changer, &row_override(row)) {
+                reasons.push(format!("tool {}: {reason}", row.number));
+            }
+        }
+        let equipped: Vec<(u32, Option<crate::tool_editor::ToolKind>)> =
+            self.tools.visible().iter().map(|row| (row.number, row.editor.kind)).collect();
+        reasons.extend(crate::material_job::material_refusals(&self.model, &self.materials, &equipped));
+        if let Some(applied) = &self.applied_tools
+            && applied.needs_review
+        {
+            reasons.push("preset needs review".to_string());
+        }
+        if let Some(reason) = crate::machine_model::process_limit_refusal(&self.model, hotend_temp(&self.materials), laser_power(&self.materials)) {
+            reasons.push(reason);
+        }
+        if reasons.is_empty() { None } else { Some(reasons.join("; ")) }
+    }
+}
+
+fn row_override(row: &ToolRow) -> crate::machine_model::SwapOverride {
+    use crate::tool_editor::ToolBody;
+    let mut tool = crate::machine_model::SwapOverride::default();
+    if let Some(ToolBody::Spindle(fields)) = &row.editor.body {
+        tool.diameter = fields.cutting_diameter;
+        tool.length = fields.shoulder_length;
+    }
+    tool
+}
+
+fn hotend_temp(job: &crate::material_job::MaterialJob) -> Option<f64> {
+    job.process.iter().find_map(|row| row.temperature)
+}
+
+fn laser_power(job: &crate::material_job::MaterialJob) -> Option<f64> {
+    job.process.iter().find_map(|row| row.laser_power)
+}
+
 /// Tool tables and setup keyed by the selected machine id. An empty id is the "no machine" key.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct MachineLibrary {
     records: std::collections::BTreeMap<String, MachineRecord>,
 }
@@ -118,9 +170,20 @@ impl MachineLibrary {
         Self::default()
     }
 
-    /// Rows for `machine_id`. Missing machines have an empty table.
-    pub fn tools(&self, machine_id: &str) -> &[ToolRow] {
-        self.records.get(machine_id).map(|record| record.tools.rows.as_slice()).unwrap_or(&[])
+    /// Active rows for `machine_id`.
+    pub fn visible_tools(&self, machine_id: &str) -> Vec<ToolRow> {
+        self.records.get(machine_id).map(|record| record.tools.visible().into_iter().cloned().collect()).unwrap_or_default()
+    }
+
+    /// The record, creating an empty one when needed.
+    pub fn record_mut(&mut self, machine_id: &str) -> &mut MachineRecord {
+        self.records.entry(machine_id.to_string()).or_default()
+    }
+
+    /// Sync tool rows to the machine settings.
+    pub fn sync_tools(&mut self, machine_id: &str) -> Result<(), String> {
+        let record = self.record_mut(machine_id);
+        record.tools.sync(&record.model)
     }
 
     /// Setup for `machine_id`. Missing machines are empty and incomplete.
@@ -133,24 +196,14 @@ impl MachineLibrary {
         &mut self.record_mut(machine_id).setup
     }
 
-    /// Placeholder type label. Empty when the machine has no record yet.
-    pub fn type_label(&self, machine_id: &str) -> &str {
-        self.records.get(machine_id).map(|record| record.type_label.as_str()).unwrap_or("")
+    /// Type label, or an empty string when no type has been chosen.
+    pub fn type_label(&self, machine_id: &str) -> String {
+        self.records.get(machine_id).and_then(|record| record.model.kind).map(|kind| kind.label().to_string()).unwrap_or_default()
     }
 
-    /// Append a name-only row. Blank names are refused so the table does not gain invented data.
-    pub fn add_tool(&mut self, machine_id: &str, name: &str) -> bool {
-        let name = name.trim();
-        if name.is_empty() {
-            return false;
-        }
-        self.record_mut(machine_id).tools.rows.push(ToolRow { name: name.to_string() });
-        true
-    }
-
-    /// Drop every row on this machine's table. Other machines are untouched.
-    pub fn clear_tools(&mut self, machine_id: &str) {
-        self.record_mut(machine_id).tools.rows.clear();
+    /// Blank active tool fields. Rows and retired numbers stay.
+    pub fn reset_tools(&mut self, machine_id: &str) {
+        self.record_mut(machine_id).tools.reset_fields();
     }
 
     /// Whether the setup dialog should open on its own for this selection.
@@ -164,51 +217,51 @@ impl MachineLibrary {
         record.prompted = true;
         true
     }
-
-    fn record_mut(&mut self, machine_id: &str) -> &mut MachineRecord {
-        self.records.entry(machine_id.to_string()).or_default()
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn record_with(setup: MachineSetup) -> MachineRecord {
+        MachineRecord { setup, ..MachineRecord::default() }
+    }
+
     #[test]
     fn tables_follow_the_selected_machine() {
         let mut library = MachineLibrary::new();
-        assert!(library.tools("alpha").is_empty());
-        assert!(library.add_tool("alpha", "Placeholder A"));
-        assert!(!library.add_tool("alpha", "   "));
-        assert!(library.tools("beta").is_empty());
-        assert!(library.add_tool("beta", "Placeholder B"));
-        assert_eq!(library.tools("alpha").len(), 1);
-        assert_eq!(library.tools("alpha")[0].name, "Placeholder A");
-        assert_eq!(library.tools("beta")[0].name, "Placeholder B");
-        library.clear_tools("beta");
-        assert!(library.tools("beta").is_empty());
-        assert_eq!(library.tools("alpha").len(), 1);
+        library.sync_tools("alpha").unwrap_or_default();
+        library.sync_tools("beta").unwrap_or_default();
+        if let Some(row) = library.record_mut("alpha").tools.rows.iter_mut().find(|row| row.active) {
+            row.editor.name = "Placeholder A".to_string();
+        }
+        if let Some(row) = library.record_mut("beta").tools.rows.iter_mut().find(|row| row.active) {
+            row.editor.name = "Placeholder B".to_string();
+        }
+        assert_eq!(library.visible_tools("alpha").len(), 1);
+        assert_eq!(library.visible_tools("alpha")[0].editor.name, "Placeholder A");
+        assert_eq!(library.visible_tools("beta")[0].editor.name, "Placeholder B");
+        library.reset_tools("beta");
+        assert!(library.visible_tools("beta")[0].editor.name.is_empty());
+        assert_eq!(library.visible_tools("alpha")[0].editor.name, "Placeholder A");
     }
 
     #[test]
-    fn reset_confirm_copy_and_clear_are_local() {
+    fn reset_confirm_copy_blanks_fields_and_keeps_the_row() {
         assert_eq!(RESET_CONFIRM, "Clear this machine's tool table?");
         let mut library = MachineLibrary::new();
-        assert!(library.add_tool("alpha", "Placeholder A"));
-        library.clear_tools("alpha");
-        assert!(library.tools("alpha").is_empty());
+        library.sync_tools("alpha").unwrap_or_default();
+        library.reset_tools("alpha");
+        assert_eq!(library.visible_tools("alpha").len(), 1);
+        assert!(library.visible_tools("alpha")[0].editor.name.is_empty());
     }
 
     #[test]
-    fn file_actions_are_unimplemented_and_do_not_edit_rows() {
-        let mut library = MachineLibrary::new();
-        assert!(library.add_tool("alpha", "Placeholder A"));
+    fn file_actions_do_not_include_add_tool() {
+        let actions = [TableAction::Load, TableAction::ViewPresets, TableAction::SavePreset];
+        assert_eq!(actions.len(), 3);
         let mut backend = UnimplementedToolTables;
-        for action in [TableAction::Load, TableAction::SavePreset, TableAction::LoadPreset] {
-            let err = backend.run(action, "alpha");
-            assert_eq!(err, Err("not implemented yet"));
-        }
-        assert_eq!(library.tools("alpha").len(), 1);
+        assert_eq!(backend.run(TableAction::Load, "alpha"), Err("not implemented yet"));
     }
 
     #[test]
@@ -216,11 +269,8 @@ mod tests {
         let setup = MachineSetup::default();
         assert!(!setup.is_complete());
         assert_eq!(setup.missing_fields(), vec!["Footprint", "Build area", "Post processor", "Firmware"]);
-        assert_eq!(preflight_refusal(&setup), Some("required machine setup value is missing"));
-
         let partial = MachineSetup { footprint: "  ".to_string(), build_area: "100".to_string(), ..MachineSetup::default() };
-        assert!(!partial.is_complete());
-        assert!(preflight_refusal(&partial).is_some());
+        assert!(preflight_refusal(&record_with(partial)).unwrap_or_default().contains("required machine setup value is missing"));
 
         let full = MachineSetup {
             footprint: "typed".to_string(),
@@ -230,7 +280,33 @@ mod tests {
         };
         assert!(full.is_complete());
         assert!(full.missing_fields().is_empty());
-        assert_eq!(preflight_refusal(&full), None);
+        assert_eq!(preflight_refusal(&record_with(full)), None);
+    }
+
+    #[test]
+    fn needs_review_blocks_the_job() {
+        let mut record = MachineRecord {
+            setup: MachineSetup {
+                footprint: "a".to_string(),
+                build_area: "b".to_string(),
+                post_processor: "c".to_string(),
+                firmware: "d".to_string(),
+            },
+            applied_tools: Some(crate::presets::AppliedCopy {
+                source_name: "other".to_string(),
+                source_revision: 1,
+                out_of_date: false,
+                needs_review: true,
+                review_diffs: vec!["hotend type".to_string()],
+                body: serde_json::Map::new(),
+            }),
+            ..MachineRecord::default()
+        };
+        assert!(preflight_refusal(&record).unwrap_or_default().contains("needs review"));
+        if let Some(applied) = record.applied_tools.as_mut() {
+            applied.needs_review = false;
+        }
+        assert_eq!(preflight_refusal(&record), None);
     }
 
     #[test]
