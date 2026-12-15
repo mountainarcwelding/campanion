@@ -18,6 +18,7 @@ use crate::machines::{self, MachinesUi};
 use crate::operations::{self, RegenState};
 use crate::resin_ui::{self, ResinGenerateJob, ResinSession, ResinSnapshot, SupportEditTool, SupportView};
 use crate::run_stream::{self, RunConnection, STREAM_HARDWARE_NOTICE};
+use crate::sample_path::{self, SamplePath, ScrubState};
 use crate::session::{
     GUI_PREVIEW_NOTICE, GUI_PREVIEW_NOTICE_SHORT, JobSession, MessageKind, ToolDraft, ToolKind, TreeSelection, add_imported_part, all_part_ids,
     all_part_layers, export_destination, format_number, generate_toolpaths, import_part_file, layer_parts_label, list_posts, list_posts_for_process,
@@ -26,7 +27,9 @@ use crate::session::{
 };
 use crate::setup::{self, AlignMode, ArraySpec};
 use crate::simulate::{PlayIndex, blocks_export, estimate_time, play_index, session_checks};
+use crate::stage_shell::{DEFAULT_STAGE_SET, StageShell};
 use crate::theme;
+use crate::tool_table::{self, MachineLibrary, TableAction, ToolTableBackend, UnimplementedToolTables};
 use crate::view3d::{self, View3d};
 use crate::viewport::{self, Viewport, ViewportGuides};
 use crate::{
@@ -109,6 +112,14 @@ fn install_font(ctx: &egui::Context) -> bool {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum SetupField {
+    Footprint,
+    BuildArea,
+    Post,
+    Firmware,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum FileDialogKind {
     Open,
     Import,
@@ -164,6 +175,26 @@ struct App {
     orient_drag: Option<OrientDrag>,
     /// True between the start and end of a paint drag, so one stroke is one undo step.
     resin_paint_stroke: bool,
+    /// Placeholder stage shell. Independent of the existing workspace tabs.
+    stages: StageShell,
+    /// Per-machine tool tables and setup. Not written to disk.
+    library: MachineLibrary,
+    /// Sample-path scrub. Stage changes do not write this.
+    scrub: ScrubState,
+    /// Display-only path for the history rail.
+    sample_path: SamplePath,
+    /// Left-menu fraction of the central split. `0.5` is an even split.
+    split_fraction: f32,
+    /// Short notice from a placeholder action.
+    scaffold_notice: String,
+    /// Machine setup dialog.
+    machine_setup_open: bool,
+    /// Reset confirmation for the current machine's tool table.
+    tool_reset_confirm: bool,
+    /// Add-tool dialog.
+    add_tool_open: bool,
+    /// Name field in the add-tool dialog.
+    add_tool_name: String,
 }
 
 #[derive(Clone, Copy)]
@@ -230,6 +261,16 @@ impl App {
             resin_generate: ResinGenerateJob::default(),
             orient_drag: None,
             resin_paint_stroke: false,
+            stages: StageShell::from_set(&DEFAULT_STAGE_SET),
+            library: MachineLibrary::new(),
+            scrub: ScrubState::default(),
+            sample_path: SamplePath::demo_twenty(),
+            split_fraction: 0.5,
+            scaffold_notice: String::new(),
+            machine_setup_open: false,
+            tool_reset_confirm: false,
+            add_tool_open: false,
+            add_tool_name: String::new(),
         };
         app.prusalink.refresh(&app.profile_store);
         let presets_path = app.profile_store.root().join(RESIN_PRESETS_FILE);
@@ -651,7 +692,7 @@ impl App {
                 self.apply_part_delta(delta);
             }
         } else {
-            placeholder_pane(ui, "Import a part or open a job to preview it.\nFile → Open… or File → Import part…");
+            sample_path::paint_viewport(ui, &self.sample_path, self.scrub.position_mm, GUI_PREVIEW_NOTICE_SHORT);
         }
     }
 
@@ -2095,6 +2136,7 @@ impl eframe::App for App {
 
         self.menu_bar(ui);
         self.toolbar(ui);
+        self.stage_shell_bar(ui);
         self.preview_banner(ui);
         self.status_bar(ui);
         if self.state.workspace != Workspace::Resin
@@ -2259,6 +2301,14 @@ impl App {
                 ui.add_space(4.0);
                 self.machine_selector(ui);
                 ui.add_space(6.0);
+                if ui.button("Edit machine setup").clicked() {
+                    self.machine_setup_open = true;
+                }
+                let machine_id = self.session.machine_profile.clone();
+                if !machine_id.is_empty() && !self.library.setup(&machine_id).is_complete() {
+                    ui.label(RichText::new("Setup incomplete").color(theme::OVERRIDE).size(11.0));
+                }
+                ui.add_space(6.0);
                 ui.separator();
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
@@ -2385,6 +2435,18 @@ impl App {
         self.session.machine_path.clear();
         self.session.machine_head.clear();
         self.apply_machine_selection();
+        self.prompt_setup_if_needed();
+    }
+
+    /// Open machine setup the first time this machine is selected with an incomplete record.
+    fn prompt_setup_if_needed(&mut self) {
+        let id = self.session.machine_profile.clone();
+        if id.is_empty() {
+            return;
+        }
+        if self.library.note_selected(&id) {
+            self.machine_setup_open = true;
+        }
     }
 
     fn current_process_label(&self) -> Option<String> {
@@ -2945,7 +3007,7 @@ impl App {
 
     fn timeline(&mut self, ui: &mut egui::Ui) {
         egui::Panel::bottom("timeline").frame(panel_frame()).show(ui, |ui| {
-            ui.set_height(88.0);
+            ui.set_height(148.0);
             ui.add_space(4.0);
             ui.label(RichText::new("Operation Timeline").color(theme::MUTED).size(12.0));
             let scene = self.scene.as_ref();
@@ -2979,7 +3041,11 @@ impl App {
                 draw_timeline_segments(ui, scene, viewport.playback.position, total);
             } else {
                 ui.label(RichText::new("Load an IR file to see operation segments, rapids and the playhead.").color(theme::MUTED).size(12.0));
-                let _ = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), egui::Sense::hover());
+                let _ = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), egui::Sense::hover());
+            }
+            ui.add_space(4.0);
+            if let Some(position) = sample_path::show_rail(ui, &self.sample_path, self.scrub) {
+                self.scrub.seek(&self.sample_path, position);
             }
         });
     }
@@ -3023,7 +3089,60 @@ impl App {
                 });
             });
         }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::WINDOW).inner_margin(8.0)).show(ui, |ui| match self.state.tab {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::WINDOW).inner_margin(8.0)).show(ui, |ui| {
+            self.split_workspace(ui);
+        });
+    }
+
+    /// Left menu box and right viewport, even split until the divider is dragged.
+    fn split_workspace(&mut self, ui: &mut egui::Ui) {
+        let total = ui.available_width().max(1.0);
+        let height = ui.available_height().max(1.0);
+        let gap = 6.0;
+        let fraction = self.split_fraction.clamp(0.2, 0.8);
+        let left_w = ((total - gap) * fraction).clamp(160.0, (total - gap - 160.0).max(160.0));
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(Vec2::new(left_w, height), Layout::top_down(Align::Min), |ui| {
+                self.stage_menu_box(ui);
+            });
+            let (rect, response) = ui.allocate_exact_size(Vec2::new(gap, height), egui::Sense::drag());
+            let color = if response.hovered() || response.dragged() { theme::ACCENT } else { theme::BORDER };
+            ui.painter().rect_filled(rect, 2.0, color);
+            if response.dragged() {
+                let next = (left_w + response.drag_delta().x) / (total - gap);
+                self.split_fraction = next.clamp(0.2, 0.8);
+            }
+            let right_w = (total - left_w - gap).max(1.0);
+            ui.allocate_ui_with_layout(Vec2::new(right_w, height), Layout::top_down(Align::Min), |ui| {
+                self.workspace_center(ui);
+            });
+        });
+    }
+
+    fn workspace_center(&mut self, ui: &mut egui::Ui) {
+        // The right half is the viewport. Stage tabs that already draw their own center keep that
+        // center under the viewport so those controls stay on screen.
+        if self.legacy_center_under_viewport() {
+            let height = ui.available_height().max(1.0);
+            let view_h = (height * 0.55).clamp(180.0, height);
+            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), view_h), Layout::top_down(Align::Min), |ui| {
+                self.show_viewport(ui, "Viewport");
+            });
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                self.legacy_workspace_body(ui);
+            });
+        } else {
+            self.show_viewport(ui, "Viewport");
+        }
+    }
+
+    /// True when the existing stage tab draws something other than the shared viewport.
+    fn legacy_center_under_viewport(&self) -> bool {
+        matches!(self.state.tab, ModeTab::Process | ModeTab::Slice | ModeTab::Export | ModeTab::Supports | ModeTab::Orient)
+    }
+
+    fn legacy_workspace_body(&mut self, ui: &mut egui::Ui) {
+        match self.state.tab {
             ModeTab::Process => self.process_tab(ui),
             ModeTab::Slice if self.state.workspace == Workspace::Fdm => self.fdm_slice_tab(ui),
             ModeTab::Slice if self.state.workspace == Workspace::Resin => self.slice_tab(ui),
@@ -3035,6 +3154,202 @@ impl App {
             ModeTab::Orient if self.state.workspace == Workspace::Resin || self.state.workspace == Workspace::Fdm => self.orient_center(ui),
             ModeTab::Run => self.viewport_panel(ui, "Simulation / Run View"),
             _ => self.viewport_panel(ui, "Viewport"),
+        }
+    }
+
+    /// Placeholder stage tabs and the toolbar that belongs only to the active stage.
+    fn stage_shell_bar(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("stage-shell").frame(bar_frame()).show(ui, |ui| {
+            ui.set_height(74.0);
+            ui.horizontal(|ui| {
+                ui.set_height(30.0);
+                let active = self.stages.active();
+                for (index, stage) in DEFAULT_STAGE_SET.stages.iter().enumerate() {
+                    let selected = index == active;
+                    let text = if selected {
+                        RichText::new(stage.label).strong().size(14.0).color(Color32::WHITE)
+                    } else {
+                        RichText::new(stage.label).size(14.0).color(theme::MUTED)
+                    };
+                    let button =
+                        if selected { egui::Button::new(text).fill(theme::ACCENT) } else { egui::Button::new(text).fill(Color32::TRANSPARENT) };
+                    if ui.add(button).clicked() {
+                        let _ = self.stages.activate(index);
+                    }
+                }
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.set_height(32.0);
+                let items = self.stages.active_def(&DEFAULT_STAGE_SET).map(|stage| stage.toolbar_items).unwrap_or(&[]);
+                for item in items {
+                    if ui.button(*item).clicked() {
+                        self.scaffold_notice = (*item).to_string();
+                    }
+                }
+            });
+        });
+    }
+
+    /// Left half of the central split. Tooling fills it; the other stages leave it labeled and empty.
+    fn stage_menu_box(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.label(RichText::new("Menu").strong().size(14.0));
+            ui.label(RichText::new("Placeholder panel").color(theme::MUTED).size(11.0));
+            let active = self.stages.active_def(&DEFAULT_STAGE_SET);
+            let label = active.map(|stage| stage.label).unwrap_or("Stage");
+            ui.label(RichText::new(label).size(12.0));
+            ui.separator();
+            if active.is_some_and(|stage| stage.id == "tooling") {
+                self.tooling_menu(ui);
+            } else {
+                ui.label(RichText::new("Empty. Filled in later.").color(theme::MUTED).size(12.0));
+            }
+        });
+    }
+
+    fn tooling_menu(&mut self, ui: &mut egui::Ui) {
+        let machine_id = self.session.machine_profile.clone();
+        ui.label(RichText::new("Machine type").strong().size(12.0));
+        let type_label = if self.library.type_label(&machine_id).is_empty() {
+            "Not selected".to_string()
+        } else {
+            self.library.type_label(&machine_id).to_string()
+        };
+        egui::ComboBox::from_id_salt(("scaffold-machine-type", machine_id.clone())).selected_text(type_label).show_ui(ui, |ui| {
+            ui.label(RichText::new("No types defined yet.").color(theme::MUTED).size(11.0));
+        });
+        ui.label(RichText::new("Types come from a later machine definition.").color(theme::MUTED).size(11.0));
+        ui.add_space(8.0);
+        let heading = if machine_id.is_empty() { "Tool table — no machine selected".to_string() } else { format!("Tool table — {machine_id}") };
+        ui.label(RichText::new(heading).strong().size(12.0));
+        let rows: Vec<String> = self.library.tools(&machine_id).iter().map(|row| row.name.clone()).collect();
+        if rows.is_empty() {
+            ui.label(RichText::new("No tools. This table starts empty.").color(theme::MUTED).size(12.0));
+        } else {
+            for name in &rows {
+                ui.label(name);
+            }
+        }
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Load").clicked() {
+                self.run_table_action(TableAction::Load);
+            }
+            if ui.button("Save as Preset").clicked() {
+                self.run_table_action(TableAction::SavePreset);
+            }
+            if ui.button("Load Preset").clicked() {
+                self.run_table_action(TableAction::LoadPreset);
+            }
+            if ui.button("Reset").clicked() {
+                self.tool_reset_confirm = true;
+            }
+            if ui.button("Add Tool").clicked() {
+                self.add_tool_name.clear();
+                self.add_tool_open = true;
+            }
+        });
+        if !self.scaffold_notice.is_empty() {
+            ui.add_space(6.0);
+            ui.label(RichText::new(&self.scaffold_notice).color(theme::OVERRIDE).size(12.0));
+        }
+    }
+
+    fn run_table_action(&mut self, action: TableAction) {
+        let id = self.session.machine_profile.clone();
+        let mut backend = UnimplementedToolTables;
+        self.scaffold_notice = match backend.run(action, &id) {
+            Ok(()) => String::new(),
+            Err(message) => message.to_string(),
+        };
+    }
+
+    fn scaffold_dialogs(&mut self, ctx: &egui::Context) {
+        let machine_id = self.session.machine_profile.clone();
+        if self.machine_setup_open {
+            let mut open = true;
+            egui::Window::new("Machine setup").open(&mut open).collapsible(false).resizable(true).show(ctx, |ui| {
+                ui.label(RichText::new("One-time machine setup. Not a stage tab.").color(theme::MUTED).size(11.0));
+                let missing = self.library.setup(&machine_id).missing_fields();
+                if missing.is_empty() {
+                    ui.label(RichText::new("Setup complete.").color(theme::TEXT).size(12.0));
+                } else {
+                    ui.label(RichText::new("Setup incomplete. No values are filled in.").color(theme::OVERRIDE).size(12.0));
+                    ui.label(RichText::new(format!("Missing: {}", missing.join(", "))).color(theme::MUTED).size(11.0));
+                }
+                ui.add_space(6.0);
+                self.setup_field(ui, "Footprint", SetupField::Footprint);
+                self.setup_field(ui, "Build area", SetupField::BuildArea);
+                self.setup_field(ui, "Post processor", SetupField::Post);
+                self.setup_field(ui, "Firmware", SetupField::Firmware);
+                ui.add_space(8.0);
+                let refusal = tool_table::preflight_refusal(&self.library.setup(&self.session.machine_profile));
+                if let Some(refusal) = refusal {
+                    ui.label(RichText::new(format!("Pre-flight hook: {refusal}")).color(theme::OVERRIDE).size(11.0));
+                }
+            });
+            self.machine_setup_open = open;
+        }
+        if self.tool_reset_confirm {
+            let mut open = true;
+            egui::Window::new("Reset tool table").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+                ui.label(tool_table::RESET_CONFIRM);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Clear").clicked() {
+                        self.library.clear_tools(&machine_id);
+                        self.scaffold_notice = "Tool table cleared.".to_string();
+                        self.tool_reset_confirm = false;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.tool_reset_confirm = false;
+                    }
+                });
+            });
+            if !open {
+                self.tool_reset_confirm = false;
+            }
+        }
+        if self.add_tool_open {
+            let mut open = true;
+            egui::Window::new("Add tool").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+                ui.label("Name");
+                ui.add(egui::TextEdit::singleline(&mut self.add_tool_name).desired_width(220.0));
+                ui.label(RichText::new("Tool schema is coming later. This adds a name-only placeholder row.").color(theme::MUTED).size(11.0));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("OK").clicked() {
+                        if self.library.add_tool(&machine_id, &self.add_tool_name) {
+                            self.scaffold_notice = format!("Added placeholder row \"{}\".", self.add_tool_name.trim());
+                            self.add_tool_open = false;
+                        } else {
+                            self.scaffold_notice = "Enter a name.".to_string();
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.add_tool_open = false;
+                    }
+                });
+            });
+            if !open {
+                self.add_tool_open = false;
+            }
+        }
+    }
+
+    fn setup_field(&mut self, ui: &mut egui::Ui, label: &str, field: SetupField) {
+        let machine_id = self.session.machine_profile.clone();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(label).size(12.0));
+            let setup = self.library.setup_mut(&machine_id);
+            let value = match field {
+                SetupField::Footprint => &mut setup.footprint,
+                SetupField::BuildArea => &mut setup.build_area,
+                SetupField::Post => &mut setup.post_processor,
+                SetupField::Firmware => &mut setup.firmware,
+            };
+            ui.add(egui::TextEdit::singleline(value).desired_width(180.0));
         });
     }
 
@@ -3097,6 +3412,7 @@ impl App {
                         self.session.machine_path.clear();
                         self.session.machine_head.clear();
                         self.apply_machine_selection();
+                        self.prompt_setup_if_needed();
                     }
                 }
             });
@@ -5659,6 +5975,7 @@ impl App {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        self.scaffold_dialogs(ctx);
         if let Some(kind) = self.file_dialog {
             let mut open = true;
             let (title, prompt, action) = match kind {

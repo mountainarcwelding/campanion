@@ -17,10 +17,13 @@ pub mod operations;
 pub mod prusalink_ui;
 pub mod resin_ui;
 pub mod run_stream;
+pub mod sample_path;
 pub mod session;
 pub mod setup;
 pub mod simulate;
+pub mod stage_shell;
 pub mod theme;
+pub mod tool_table;
 pub mod view3d;
 pub mod viewport;
 

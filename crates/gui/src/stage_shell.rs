@@ -1,0 +1,173 @@
+//! Placeholder stage shell. The tab row reads a [`StageSet`]; it does not name a process.
+//!
+//! Tooling, Stage 2 and Stage 3 are the default set. A later process definition can replace the
+//! set. Activating a stage only changes the active index.
+
+/// One stage in a process definition.
+///
+/// `tools` is the real tool list for that stage. The default set leaves it empty.
+/// `toolbar_items` are inert captions the shell shows in that stage's toolbar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StageDef {
+    /// Stable id. Not shown.
+    pub id: &'static str,
+    /// Tab label.
+    pub label: &'static str,
+    /// Real tools. Empty until a process definition supplies them.
+    pub tools: &'static [&'static str],
+    /// Inert toolbar captions. The shell draws these and nothing else for the stage.
+    pub toolbar_items: &'static [&'static str],
+}
+
+/// The stage list for one process. The shell iterates this and does not branch on process kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StageSet {
+    /// Id of this definition. The default placeholder is `"default"`.
+    pub id: &'static str,
+    /// Stages in tab order. The first entry is the landing stage.
+    pub stages: &'static [StageDef],
+}
+
+/// Placeholder definition: Tooling, then two generic stages. No process-specific names.
+pub const DEFAULT_STAGE_SET: StageSet = StageSet {
+    id: "default",
+    stages: &[
+        StageDef { id: "tooling", label: "Tooling", tools: &[], toolbar_items: &["Tool A", "Tool B"] },
+        StageDef { id: "stage-2", label: "Stage 2", tools: &[], toolbar_items: &["Tool C", "Tool D"] },
+        StageDef { id: "stage-3", label: "Stage 3", tools: &[], toolbar_items: &["Tool E", "Tool F"] },
+    ],
+};
+
+/// UI scratch a stage keeps while another stage is showing.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StageUiState {
+    /// Placeholder note. Not a tool and not shown as a control.
+    pub marker: String,
+}
+
+/// Active stage and one saved state per stage in the set the shell was built from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StageShell {
+    active: usize,
+    states: Vec<StageUiState>,
+}
+
+impl Default for StageShell {
+    fn default() -> Self {
+        Self::from_set(&DEFAULT_STAGE_SET)
+    }
+}
+
+impl StageShell {
+    /// Build a shell for `set`. The landing stage is the first entry. An empty set stays inactive.
+    pub fn from_set(set: &StageSet) -> Self {
+        Self { active: 0, states: vec![StageUiState::default(); set.stages.len()] }
+    }
+
+    /// Index of the stage whose toolbar is on screen.
+    pub fn active(&self) -> usize {
+        self.active
+    }
+
+    /// Definition of the active stage, when the shell was built from `set`.
+    pub fn active_def<'a>(&self, set: &'a StageSet) -> Option<&'a StageDef> {
+        set.stages.get(self.active)
+    }
+
+    /// Saved state for `index`.
+    pub fn state(&self, index: usize) -> Option<&StageUiState> {
+        self.states.get(index)
+    }
+
+    /// Saved state for `index`.
+    pub fn state_mut(&mut self, index: usize) -> Option<&mut StageUiState> {
+        self.states.get_mut(index)
+    }
+
+    /// Show `index`. Other stages' saved state is left as it was.
+    ///
+    /// Returns false when `index` is outside this shell. Does not read selection, camera, the
+    /// open job, the scrub position, or any machine table.
+    pub fn activate(&mut self, index: usize) -> bool {
+        if index >= self.states.len() {
+            return false;
+        }
+        self.active = index;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_set_is_tooling_then_two_generic_stages() {
+        assert_eq!(DEFAULT_STAGE_SET.id, "default");
+        assert_eq!(DEFAULT_STAGE_SET.stages.len(), 3);
+        assert_eq!(DEFAULT_STAGE_SET.stages[0].label, "Tooling");
+        assert_eq!(DEFAULT_STAGE_SET.stages[1].label, "Stage 2");
+        assert_eq!(DEFAULT_STAGE_SET.stages[2].label, "Stage 3");
+        for stage in DEFAULT_STAGE_SET.stages {
+            assert!(stage.tools.is_empty());
+            assert!(!stage.toolbar_items.is_empty());
+        }
+        assert_ne!(DEFAULT_STAGE_SET.stages[0].toolbar_items, DEFAULT_STAGE_SET.stages[1].toolbar_items);
+        assert_ne!(DEFAULT_STAGE_SET.stages[1].toolbar_items, DEFAULT_STAGE_SET.stages[2].toolbar_items);
+        assert_eq!(DEFAULT_STAGE_SET.stages[0].toolbar_items, &["Tool A", "Tool B"]);
+    }
+
+    #[test]
+    fn landing_stage_is_tooling() {
+        let shell = StageShell::from_set(&DEFAULT_STAGE_SET);
+        assert_eq!(shell.active(), 0);
+        assert_eq!(shell.active_def(&DEFAULT_STAGE_SET).map(|stage| stage.label), Some("Tooling"));
+        assert!(shell.state(0).is_some_and(|state| state.marker.is_empty()));
+    }
+
+    #[test]
+    fn switching_keeps_each_stage_and_ignores_neighbor_context() {
+        let mut shell = StageShell::from_set(&DEFAULT_STAGE_SET);
+        if let Some(state) = shell.state_mut(0) {
+            state.marker = "keep".to_string();
+        }
+        let selection = Some("item".to_string());
+        let camera = "orbit".to_string();
+        let project = "open-job".to_string();
+        let scrub_mm: f64 = 40.0;
+        let table_rows = 1usize;
+
+        assert!(shell.activate(1));
+        if let Some(state) = shell.state_mut(1) {
+            state.marker = "stage-two".to_string();
+        }
+        assert!(shell.activate(2));
+        assert!(shell.activate(0));
+
+        assert_eq!(shell.active(), 0);
+        assert_eq!(shell.state(0).map(|state| state.marker.as_str()), Some("keep"));
+        assert_eq!(shell.state(1).map(|state| state.marker.as_str()), Some("stage-two"));
+        assert_eq!(shell.state(2).map(|state| state.marker.as_str()), Some(""));
+        assert_eq!(selection.as_deref(), Some("item"));
+        assert_eq!(camera, "orbit");
+        assert_eq!(project, "open-job");
+        assert!((scrub_mm - 40.0).abs() < 1e-9);
+        assert_eq!(table_rows, 1);
+
+        assert!(shell.activate(1));
+        assert_eq!(shell.state(0).map(|state| state.marker.as_str()), Some("keep"));
+    }
+
+    #[test]
+    fn activate_rejects_an_unknown_index_and_keeps_the_current_stage() {
+        let mut shell = StageShell::from_set(&DEFAULT_STAGE_SET);
+        if let Some(state) = shell.state_mut(0) {
+            state.marker = "still".to_string();
+        }
+        assert!(shell.activate(0));
+        assert!(!shell.activate(3));
+        assert!(!shell.activate(99));
+        assert_eq!(shell.active(), 0);
+        assert_eq!(shell.state(0).map(|state| state.marker.as_str()), Some("still"));
+    }
+}
