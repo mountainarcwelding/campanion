@@ -107,6 +107,32 @@ impl HeadSet {
     pub fn is_empty(self) -> bool {
         !self.spindle && !self.turning && !self.laser && !self.plasma && !self.waterjet && !self.wire_edm && !self.hotend && !self.resin
     }
+
+    /// Checked heads, in setup-form order.
+    pub fn checked_labels(self) -> Vec<&'static str> {
+        let pairs = [
+            (self.spindle, "Spindle"),
+            (self.turning, "Turning"),
+            (self.laser, "Laser"),
+            (self.plasma, "Plasma"),
+            (self.waterjet, "Waterjet"),
+            (self.wire_edm, "Wire EDM"),
+            (self.hotend, "Hotend"),
+            (self.resin, "Resin"),
+        ];
+        pairs.into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect()
+    }
+}
+
+/// Second line of the machine card. It follows the GUI type and the checked heads.
+pub fn machine_card_detail(type_label: &str, heads: &[&str]) -> String {
+    if type_label.is_empty() {
+        return "Type not set".to_string();
+    }
+    if heads.is_empty() {
+        return type_label.to_string();
+    }
+    format!("{type_label} · {}", heads.join(", "))
 }
 
 /// What a swap-tree node represents. Carriages, heads and tools share this shape.
@@ -706,6 +732,14 @@ mod tests {
         node.swappable = true;
         node.entries = entries;
         node
+    }
+
+    #[test]
+    fn machine_card_follows_the_gui_type_and_checked_heads() {
+        assert_eq!(machine_card_detail("", &[]), "Type not set");
+        assert_eq!(machine_card_detail("Printer", &[]), "Printer");
+        let heads = HeadSet { hotend: true, ..HeadSet::default() };
+        assert_eq!(machine_card_detail("Printer", &heads.checked_labels()), "Printer · Hotend");
     }
 
     fn entry(name: &str, offset: Option<(f64, f64, f64)>, child: Option<SwapNode>) -> SwapEntry {

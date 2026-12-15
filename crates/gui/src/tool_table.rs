@@ -201,6 +201,16 @@ impl MachineLibrary {
         self.records.get(machine_id).and_then(|record| record.model.kind).map(|kind| kind.label().to_string()).unwrap_or_default()
     }
 
+    /// Machine-card subtitle from the GUI type and checked heads.
+    pub fn card_detail(&self, machine_id: &str) -> String {
+        let Some(record) = self.records.get(machine_id) else {
+            return crate::machine_model::machine_card_detail("", &[]);
+        };
+        let heads = record.model.heads.checked_labels();
+        let label = record.model.kind.map(crate::machine_model::MachineKind::label).unwrap_or("");
+        crate::machine_model::machine_card_detail(label, &heads)
+    }
+
     /// Blank active tool fields. Rows and retired numbers stay.
     pub fn reset_tools(&mut self, machine_id: &str) {
         self.record_mut(machine_id).tools.reset_fields();

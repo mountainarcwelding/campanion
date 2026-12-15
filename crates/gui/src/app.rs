@@ -2412,24 +2412,15 @@ impl App {
     }
 
     fn machine_card_labels(&self) -> (String, String) {
-        if let Ok(Some(profile)) = machines::session_machine(&self.profile_store, &self.session)
-            && profile.kind == campanion_cli::MachineKind::Resin
-        {
-            let name = if profile.name.is_empty() { self.session.machine_profile.clone() } else { profile.name };
-            return (name, "Resin".to_string());
+        if self.session.machine_profile.is_empty() {
+            return ("No machine".to_string(), "Select…".to_string());
         }
-        match machines::session_profile(&self.profile_store, &self.session) {
-            Ok(Some((profile, head))) => {
-                let typ = machines::process_from_id(&head.process)
-                    .map(|(_, process)| process.label().to_string())
-                    .filter(|label| !label.is_empty())
-                    .unwrap_or_else(|| if head.process.is_empty() { "Machine".to_string() } else { head.process.clone() });
-                let name = if profile.name.is_empty() { self.session.machine_profile.clone() } else { profile.name };
-                (name, typ)
-            }
-            _ if !self.session.machine_profile.is_empty() => (self.session.machine_profile.clone(), "Select…".to_string()),
-            _ => ("No machine".to_string(), "Select…".to_string()),
-        }
+        let name = machines::session_machine(&self.profile_store, &self.session)
+            .ok()
+            .flatten()
+            .map(|profile| if profile.name.is_empty() { self.session.machine_profile.clone() } else { profile.name })
+            .unwrap_or_else(|| self.session.machine_profile.clone());
+        (name, self.library.card_detail(&self.session.machine_profile))
     }
 
     fn profile_card_labels(&self, id: &str) -> (String, String) {
