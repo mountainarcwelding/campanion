@@ -17,6 +17,7 @@ pub mod machine_ui;
 pub mod machines;
 pub mod material_job;
 pub mod operations;
+pub mod ops_model;
 pub mod presets;
 pub mod prusalink_ui;
 pub mod resin_ui;

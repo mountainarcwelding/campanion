@@ -36,7 +36,7 @@ pub const DEFAULT_STAGE_SET: StageSet = StageSet {
     stages: &[
         StageDef { id: "tooling", label: "Tooling", tools: &[], toolbar_items: &["Load", "View Saved Presets", "Save as Preset", "Reset"] },
         StageDef { id: "material", label: "Material", tools: &[], toolbar_items: &["View Saved Presets", "Confirm review"] },
-        StageDef { id: "parts", label: "Parts", tools: &[], toolbar_items: &["Tool E", "Tool F"] },
+        StageDef { id: "parts", label: "Parts", tools: &[], toolbar_items: &[] },
         StageDef { id: "ops", label: "Ops", tools: &[], toolbar_items: &[] },
         StageDef { id: "simulation", label: "Simulation", tools: &[], toolbar_items: &[] },
         StageDef { id: "export", label: "Export", tools: &[], toolbar_items: &[] },
@@ -130,7 +130,7 @@ mod tests {
             assert!(stage.tools.is_empty());
         }
         assert_eq!(DEFAULT_STAGE_SET.stages[0].toolbar_items, &["Load", "View Saved Presets", "Save as Preset", "Reset"]);
-        assert_eq!(DEFAULT_STAGE_SET.stages[2].toolbar_items, &["Tool E", "Tool F"]);
+        assert!(DEFAULT_STAGE_SET.stages[2].toolbar_items.is_empty());
         assert_eq!(legacy_tab_id("export"), Some("export"));
         assert_eq!(legacy_tab_id("run"), Some("run"));
         assert_eq!(legacy_tab_id("simulation"), None);

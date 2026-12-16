@@ -207,6 +207,10 @@ struct App {
     /// on the stage row still call those tabs' command groups and panels. The drawing code stays
     /// so the hidden row can come back later.
     show_legacy_stage_tabs: bool,
+    /// Ops list, blocks, and plan hand-off. Not written into G-code here.
+    ops_job: crate::ops_model::OpsJob,
+    /// Gap for Nest. Blank refuses the nest.
+    nest_gap: String,
 }
 
 #[derive(Clone, Copy)]
@@ -289,6 +293,8 @@ impl App {
             import_open: false,
             import_clash: false,
             show_legacy_stage_tabs: false,
+            ops_job: crate::ops_model::OpsJob::default(),
+            nest_gap: String::new(),
         };
         app.prusalink.refresh(&app.profile_store);
         let presets_path = app.profile_store.root().join(RESIN_PRESETS_FILE);
@@ -2350,7 +2356,9 @@ impl App {
                     ui.add_space(2.0);
                     ui.horizontal(|ui| {
                         ui.set_height(RIBBON_GROUP_ROW);
-                        if self.show_legacy_stage_tabs || self.stage_reuses_legacy_panels() {
+                        if self.ops_job.blocks_export() && self.stage_reuses_legacy_panels() {
+                            ui.label(RichText::new("Plan is stale. Re-plan on Ops before Export or Run.").color(theme::OVERRIDE).size(12.0));
+                        } else if self.show_legacy_stage_tabs || self.stage_reuses_legacy_panels() {
                             self.command_groups(ui);
                         } else {
                             self.stage_shell_toolbar(ui);
@@ -3036,9 +3044,14 @@ impl App {
     }
 
     fn timeline(&mut self, ui: &mut egui::Ui) {
+        let ops_stage = self.stages.active_def(&DEFAULT_STAGE_SET).is_some_and(|stage| stage.id == "ops");
         egui::Panel::bottom("timeline").frame(panel_frame()).show(ui, |ui| {
             ui.set_height(148.0);
             ui.add_space(4.0);
+            if ops_stage {
+                self.ops_timeline(ui);
+                return;
+            }
             ui.label(RichText::new("Operation Timeline").color(theme::MUTED).size(12.0));
             let scene = self.scene.as_ref();
             let total = scene.map(|scene| scene.total_length).unwrap_or(0.0);
@@ -3082,6 +3095,15 @@ impl App {
 
     fn body(&mut self, ui: &mut egui::Ui) {
         if !self.show_legacy_stage_tabs && !self.stage_reuses_legacy_panels() {
+            let stage_id = self.stages.active_def(&DEFAULT_STAGE_SET).map(|stage| stage.id).unwrap_or("");
+            if stage_id == "parts" {
+                self.parts_body(ui);
+                return;
+            }
+            if stage_id == "ops" {
+                self.ops_body(ui);
+                return;
+            }
             self.stage_shell_body(ui);
             return;
         }
@@ -3260,7 +3282,13 @@ impl App {
 
     /// True when the visible stage should draw the old Export or Run command groups and panels.
     fn stage_reuses_legacy_panels(&self) -> bool {
-        self.stages.active_def(&DEFAULT_STAGE_SET).is_some_and(|stage| crate::stage_shell::legacy_tab_id(stage.id).is_some())
+        let Some(stage) = self.stages.active_def(&DEFAULT_STAGE_SET) else {
+            return false;
+        };
+        if crate::stage_shell::legacy_tab_id(stage.id).is_some() {
+            return true;
+        }
+        stage.id == "simulation" && self.ops_job.plan_ready && !self.ops_job.plan_stale
     }
 
     /// Keep `state.tab` aligned with Export and Run so their existing panels and refusals run.
@@ -3276,6 +3304,13 @@ impl App {
             }
             Some("run") => {
                 let _ = self.state.set_tab(ModeTab::Run);
+            }
+            _ if stage_id == "simulation"
+                && self.ops_job.plan_ready
+                && !self.ops_job.plan_stale
+                && self.state.workspace.has_tab(ModeTab::Simulate) =>
+            {
+                let _ = self.state.set_tab(ModeTab::Simulate);
             }
             _ => {
                 if matches!(self.state.tab, ModeTab::Export | ModeTab::Run)
@@ -3318,8 +3353,330 @@ impl App {
         self.mirror_stage_tab();
     }
 
+    fn parts_toolbar(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Import").clicked() {
+            self.request_import();
+            self.ops_job.note_edit();
+        }
+        if ui.button("Place").clicked() {
+            self.scaffold_notice = match setup::place_at_origin(&mut self.session) {
+                Ok(text) => text,
+                Err(err) => err,
+            };
+            self.ops_job.note_edit();
+        }
+        if ui.button("Orient").clicked() {
+            if setup::linked_copy_blocks_tilt(&self.session) {
+                self.scaffold_notice = "A linked copy can spin flat. Split and tilt to tip it off the bed.".to_string();
+            } else {
+                self.scaffold_notice = match setup::rotate_targets(&mut self.session, "90") {
+                    Ok(text) => text,
+                    Err(err) => err,
+                };
+                self.ops_job.note_edit();
+            }
+        }
+        if ui.button("Duplicate").clicked() {
+            self.scaffold_notice = match setup::linked_copy(&mut self.session) {
+                Ok(text) => text,
+                Err(err) => err,
+            };
+            self.ops_job.note_edit();
+        }
+        if ui.button("Split").clicked() {
+            self.scaffold_notice = match setup::split_instance(&mut self.session) {
+                Ok(text) => text,
+                Err(err) => err,
+            };
+            self.ops_job.note_edit();
+        }
+        ui.label("Gap");
+        ui.add(egui::TextEdit::singleline(&mut self.nest_gap).desired_width(48.0).hint_text("blank"));
+        if ui.button("Nest").clicked() {
+            self.scaffold_notice = if let Some(reason) = setup::nest_gap_refusal(&self.nest_gap) {
+                reason.to_string()
+            } else {
+                let width = setup::sheet_bounds(&self.session).ok().flatten().map(|bounds| bounds[2]);
+                match setup::arrange(&mut self.session, &self.nest_gap, width) {
+                    Ok(text) => text,
+                    Err(err) => err,
+                }
+            };
+            self.ops_job.note_edit();
+        }
+        if ui.button("Delete from job").clicked() {
+            self.delete_part_from_job();
+        }
+        if ui.button("Fit").clicked() {
+            if let Some(viewport) = &mut self.viewport {
+                viewport.fitted = false;
+                viewport.user_adjusted = false;
+            }
+            self.scaffold_notice = "Camera fit on the next frame.".to_string();
+        }
+        if !self.scaffold_notice.is_empty() {
+            ui.label(RichText::new(&self.scaffold_notice).color(theme::OVERRIDE).size(11.0));
+        }
+    }
+
+    fn delete_part_from_job(&mut self) {
+        let Some((part, inst)) = (match self.session.selected {
+            Some(TreeSelection::Instance(part, inst)) => Some((part, Some(inst))),
+            Some(TreeSelection::Part(part)) => Some((part, None)),
+            _ => self.session.parts.first().map(|_| (0usize, None)),
+        }) else {
+            self.scaffold_notice = "Import a part on the Parts tab first.".to_string();
+            return;
+        };
+        if part >= self.session.parts.len() {
+            return;
+        }
+        if let Some(inst) = inst
+            && self.session.parts[part].instances.len() > 1
+            && inst < self.session.parts[part].instances.len()
+        {
+            self.session.parts[part].instances.remove(inst);
+            self.scaffold_notice = "Removed that instance from the job. The file was kept.".to_string();
+        } else {
+            self.session.parts.remove(part);
+            self.scaffold_notice = "Removed that part from the job. The file was kept.".to_string();
+        }
+        self.session.selected = None;
+        self.session.dirty = true;
+        self.ops_job.note_edit();
+    }
+
+    fn parts_body(&mut self, ui: &mut egui::Ui) {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::WINDOW).inner_margin(8.0)).show(ui, |ui| {
+            self.show_viewport(ui, "Parts");
+            ui.add_space(6.0);
+            ui.label(self.part_card_text());
+        });
+    }
+
+    fn part_card_text(&self) -> String {
+        let Some((part, inst)) = self.selected_part_instance() else {
+            return "No part yet. Import on this tab.".to_string();
+        };
+        let item = &self.session.parts[part];
+        let source = item.source_path.as_ref().map(|path| path.display().to_string()).unwrap_or_else(|| "no file".to_string());
+        let linked = if item.instances.len() > 1 { format!(" linked to: {}", item.id) } else { String::new() };
+        format!("{}  {source}  instances {}  instance {}{linked}", item.id, item.instances.len(), item.instances[inst].id)
+    }
+
+    fn selected_part_instance(&self) -> Option<(usize, usize)> {
+        match self.session.selected {
+            Some(TreeSelection::Instance(part, inst)) if self.session.parts.get(part).and_then(|item| item.instances.get(inst)).is_some() => {
+                Some((part, inst))
+            }
+            Some(TreeSelection::Part(part)) if self.session.parts.get(part).is_some_and(|item| !item.instances.is_empty()) => Some((part, 0)),
+            _ if self.session.parts.first().is_some_and(|item| !item.instances.is_empty()) => Some((0, 0)),
+            _ => None,
+        }
+    }
+
+    fn ops_toolbar(&mut self, ui: &mut egui::Ui) {
+        let processes = {
+            let id = self.session.machine_profile.clone();
+            crate::ops_model::processes_for_heads(self.library.record_mut(&id).model.heads)
+        };
+        if processes.is_empty() {
+            ui.label(RichText::new("Check a head in Edit machine setup before adding an op.").color(theme::MUTED).size(12.0));
+        } else if processes.len() == 1 {
+            let process = processes[0];
+            if ui.button(format!("Add {} op", process.label())).clicked() {
+                self.add_ops_op(process);
+            }
+            ui.label(RichText::new(format!("Process: {} (from the only equipped head)", process.label())).size(11.0));
+        } else {
+            let first = processes[0];
+            let picked = self.ops_job.picked.unwrap_or(first);
+            egui::ComboBox::from_id_salt("ops-process").selected_text(picked.label()).show_ui(ui, |ui| {
+                for process in processes {
+                    if ui.selectable_label(self.ops_job.picked == Some(process), process.label()).clicked() {
+                        self.ops_job.picked = Some(process);
+                    }
+                }
+            });
+            let process = self.ops_job.picked.unwrap_or(first);
+            if ui.button("Add op").clicked() {
+                self.add_ops_op(process);
+            }
+        }
+        if let Some(index) = self.ops_job.selected {
+            let kinds: Vec<(&'static str, &'static str)> = self.ops_job.ops.get(index).map(|op| op.process.kinds().to_vec()).unwrap_or_default();
+            let mut chosen = None;
+            for (kind, label) in kinds {
+                if ui.button(label).clicked() {
+                    chosen = Some((kind, label));
+                }
+            }
+            if let Some((kind, label)) = chosen
+                && let Some(op) = self.ops_job.ops.get_mut(index)
+            {
+                op.kind = kind.to_string();
+                op.name = format!("{} {label}", op.process.label());
+                self.ops_job.note_edit();
+            }
+        }
+        if ui.button("Plan").clicked() {
+            match self.ops_job.plan() {
+                Ok(()) => {
+                    self.scaffold_notice = "Plan is current. Simulation plays it. Export posts it after preflight.".to_string();
+                }
+                Err(reasons) => self.scaffold_notice = reasons.join("; "),
+            }
+        }
+        if self.ops_job.plan_stale {
+            ui.label(RichText::new("stale, re-plan").color(theme::OVERRIDE).size(12.0));
+        }
+        if !self.scaffold_notice.is_empty() {
+            ui.label(RichText::new(&self.scaffold_notice).color(theme::MUTED).size(11.0));
+        }
+    }
+
+    fn add_ops_op(&mut self, process: crate::ops_model::HeadProcess) {
+        let kind = process.kinds().first().map(|(id, _)| *id).unwrap_or("profile");
+        let part = self.selected_part_instance().map(|(index, _)| self.session.parts[index].id.clone()).unwrap_or_default();
+        self.ops_job.add_op(crate::ops_model::OpsOp::new(process, kind, &part));
+    }
+
+    fn ops_body(&mut self, ui: &mut egui::Ui) {
+        if !self.ops_job.ops.is_empty() {
+            egui::Panel::left("ops-list").resizable(true).default_size(240.0).frame(panel_frame()).show(ui, |ui| {
+                ui.label(RichText::new("Ops").strong().size(14.0));
+                let count = self.ops_job.ops.len();
+                for index in 0..count {
+                    let name = self.ops_job.ops[index].name.clone();
+                    let process = self.ops_job.ops[index].process.label();
+                    let selected = self.ops_job.selected == Some(index);
+                    if ui.selectable_label(selected, format!("{name} ({process})")).clicked() {
+                        self.ops_job.selected = Some(index);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Up").clicked() && index > 0 {
+                            let _ = self.ops_job.reorder_op(index, index - 1);
+                        }
+                        if ui.button("Down").clicked() && index + 1 < count {
+                            let _ = self.ops_job.reorder_op(index, index + 1);
+                        }
+                    });
+                }
+            });
+        }
+        egui::Panel::right("ops-rules").resizable(true).default_size(280.0).frame(panel_frame()).show(ui, |ui| {
+            self.ops_rules(ui);
+        });
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::WINDOW).inner_margin(8.0)).show(ui, |ui| {
+            self.show_viewport(ui, "Ops");
+            ui.label(RichText::new("Plan sends this list to Simulation, then Export runs preflight.").color(theme::MUTED).size(12.0));
+        });
+    }
+
+    fn ops_rules(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Rules").strong().size(14.0));
+        let Some(index) = self.ops_job.selected else {
+            ui.label(RichText::new("Select an op.").color(theme::MUTED).size(12.0));
+            return;
+        };
+        if index >= self.ops_job.ops.len() {
+            return;
+        }
+        let process = self.ops_job.ops[index].process;
+        ui.label(process.label());
+        let changed =
+            ui.add(egui::TextEdit::singleline(&mut self.ops_job.ops[index].cut_feed).desired_width(100.0).hint_text("feed, blank")).changed()
+                | ui.add(egui::TextEdit::singleline(&mut self.ops_job.ops[index].depth).desired_width(100.0).hint_text("depth, blank")).changed();
+        if process == crate::ops_model::HeadProcess::Mill {
+            let wall = ui
+                .add(egui::TextEdit::singleline(&mut self.ops_job.ops[index].stock_wall).desired_width(100.0).hint_text("wall stock, blank"))
+                .changed();
+            let floor = ui
+                .add(egui::TextEdit::singleline(&mut self.ops_job.ops[index].stock_floor).desired_width(100.0).hint_text("floor stock, blank"))
+                .changed();
+            if wall || floor {
+                self.ops_job.note_edit();
+            }
+        }
+        if process == crate::ops_model::HeadProcess::Fdm {
+            let layer = ui
+                .add(egui::TextEdit::singleline(&mut self.ops_job.ops[index].layer_height).desired_width(100.0).hint_text("layer height, blank"))
+                .changed();
+            ui.label(format!("Roughing flow % {}", self.ops_job.ops[index].flow_percent));
+            if self.ops_job.ops[index].flow_needs_calibration {
+                ui.label(RichText::new(crate::ops_model::FDM_ROUGHING_FLOW_NOTE).color(theme::OVERRIDE).size(11.0));
+            }
+            if layer {
+                self.ops_job.note_edit();
+            }
+        }
+        if changed {
+            self.ops_job.note_edit();
+        }
+        let reasons = self.ops_job.refusals();
+        for reason in reasons {
+            ui.label(RichText::new(reason).color(theme::OVERRIDE).size(11.0));
+        }
+    }
+
+    fn ops_timeline(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Process blocks").size(12.0));
+        if self.ops_job.blocks.is_empty() {
+            ui.label(RichText::new("Add an op to start a block.").color(theme::MUTED).size(12.0));
+            return;
+        }
+        let count = self.ops_job.blocks.len();
+        let words: Vec<(String, String)> =
+            self.ops_job.ops.iter().map(|op| (op.process.label().to_string(), op.process.count_word().to_string())).collect();
+        let labels: Vec<(String, String)> = self
+            .ops_job
+            .blocks
+            .iter()
+            .map(|block| words.get(block.op_index).cloned().unwrap_or_else(|| ("Op".to_string(), "count".to_string())))
+            .collect();
+        let mut edited = false;
+        let mut earlier = None;
+        let mut later = None;
+        for (index, (process, word)) in labels.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(format!("{process} {word}"));
+                if ui.add(egui::TextEdit::singleline(&mut self.ops_job.blocks[index].count).desired_width(48.0).hint_text("blank")).changed() {
+                    edited = true;
+                }
+                if ui.button("Earlier").clicked() && index > 0 {
+                    earlier = Some(index);
+                }
+                if ui.button("Later").clicked() && index + 1 < count {
+                    later = Some(index);
+                }
+            });
+        }
+        if edited {
+            self.ops_job.note_edit();
+        }
+        if let Some(index) = earlier {
+            self.scaffold_notice = self.ops_job.reorder_block(index, index - 1).map(|()| "Block moved.".to_string()).unwrap_or_else(|err| err);
+        }
+        if let Some(index) = later {
+            self.scaffold_notice = self.ops_job.reorder_block(index, index + 1).map(|()| "Block moved.".to_string()).unwrap_or_else(|err| err);
+        }
+        if ui.button("Add block").clicked()
+            && let Some(index) = self.ops_job.selected
+        {
+            let _ = self.ops_job.add_block(index);
+        }
+    }
+
     fn stage_shell_toolbar(&mut self, ui: &mut egui::Ui) {
         let stage_id = self.stages.active_def(&DEFAULT_STAGE_SET).map(|stage| stage.id).unwrap_or("");
+        if stage_id == "parts" {
+            self.parts_toolbar(ui);
+            return;
+        }
+        if stage_id == "ops" {
+            self.ops_toolbar(ui);
+            return;
+        }
         let items = self.stages.active_def(&DEFAULT_STAGE_SET).map(|stage| stage.toolbar_items).unwrap_or(&[]);
         let clicks: Vec<(&'static str, &'static str)> = items.iter().map(|item| (stage_id, *item)).collect();
         let mut chosen = None;
@@ -3935,7 +4292,7 @@ impl App {
         let parts_open = Some(self.parts_tree_open);
         let parts_header = egui::CollapsingHeader::new("Parts").id_salt("parts-tree").default_open(true).open(parts_open).show(ui, |ui| {
             if self.session.parts.is_empty() {
-                ui.label(RichText::new("Import a part on the Setup tab").color(theme::MUTED).size(12.0));
+                ui.label(RichText::new("Import a part on the Parts tab").color(theme::MUTED).size(12.0));
             }
             let part_count = self.session.parts.len();
             for part_index in 0..part_count {
@@ -4135,7 +4492,7 @@ impl App {
     fn placement_properties(&mut self, ui: &mut egui::Ui) {
         if self.session.source_drawing.is_none() && self.session.parts.is_empty() {
             if self.state.tab == ModeTab::Setup {
-                ui.label(RichText::new("Import a part on the Setup tab to edit its placement.").color(theme::MUTED).size(12.0));
+                ui.label(RichText::new("Import a part on the Parts tab to edit its placement.").color(theme::MUTED).size(12.0));
                 ui.separator();
                 self.job_section(ui);
             }

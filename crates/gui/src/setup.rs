@@ -447,6 +447,67 @@ fn place_min_corner(session: &mut JobSession, part: usize, inst: usize) -> Resul
     Ok("Placed the part at the origin".to_string())
 }
 
+/// A linked copy shares the part, so it can slide and spin flat but not tilt.
+#[must_use]
+pub fn linked_copy_blocks_tilt(session: &JobSession) -> bool {
+    match session.selected {
+        Some(TreeSelection::Instance(part, _)) | Some(TreeSelection::Part(part)) => {
+            session.parts.get(part).is_some_and(|item| item.instances.len() > 1)
+        }
+        _ => session.parts.first().is_some_and(|item| item.instances.len() > 1),
+    }
+}
+
+/// Detach the selected instance into a new part. The original part and its other instances stay.
+pub fn split_instance(session: &mut JobSession) -> Result<String, String> {
+    let (part_index, inst_index) = primary_target(session)?;
+    if session.parts[part_index].instances.len() < 2 {
+        return Err("split detaches a linked copy; this part has only one instance".to_string());
+    }
+    session.commit_placement();
+    let original_id = session.parts[part_index].id.clone();
+    let instance = session.parts[part_index].instances.remove(inst_index);
+    let source = session.parts[part_index].clone();
+    let new_id = next_part_id(session, &format!("{original_id}-split"));
+    let copied: Vec<crate::session::OpDraft> =
+        session.operations.iter().filter(|op| op_names_part(op, &original_id)).map(|op| copied_op(op, &new_id)).collect();
+    session.parts.push(PartDraft {
+        id: new_id.clone(),
+        source_path: source.source_path,
+        source_hash: source.source_hash,
+        source_kind: source.source_kind,
+        layers: source.layers,
+        drawing: source.drawing,
+        instances: vec![instance],
+    });
+    let new_index = session.parts.len() - 1;
+    session.operations.extend(copied);
+    session.select_instance(new_index, 0);
+    session.dirty = true;
+    Ok(format!("Split `{new_id}` from `{original_id}`. The original was not changed."))
+}
+
+fn op_names_part(op: &crate::session::OpDraft, part_id: &str) -> bool {
+    if op.assign_parts.trim().is_empty() {
+        return true;
+    }
+    op.assign_parts.split(',').any(|id| id.trim() == part_id)
+}
+
+fn copied_op(op: &crate::session::OpDraft, part_id: &str) -> crate::session::OpDraft {
+    let mut copy = op.clone();
+    copy.name = format!("{} (split)", op.name);
+    copy.assign = "parts".to_string();
+    copy.assign_parts = part_id.to_string();
+    copy
+}
+
+/// Nest refuses a blank gap instead of inventing one. The arrange planner itself is unchanged.
+#[must_use]
+pub fn nest_gap_refusal(gap: &str) -> Option<&'static str> {
+    if gap.trim().is_empty() { Some("nest spacing is blank; enter a gap before nesting") } else { None }
+}
+
 /// Sheet rectangle from typed width/height, starting at the origin, when both values are set.
 pub fn sheet_bounds(session: &JobSession) -> Result<Option<Bounds>, String> {
     let w = session.sheet_width.trim();
@@ -523,6 +584,38 @@ mod tests {
         assert!(session.messages.iter().any(|m| m.text.contains("0 mm")));
         let xs: Vec<f64> = session.parts[0].instances.iter().map(|item| parse_optional_number(&item.x, "x").unwrap()).collect();
         assert!(xs.iter().any(|x| (x - 0.0).abs() < 1e-6) && xs.iter().any(|x| (x - 20.0).abs() < 1e-6), "arranged xs {xs:?}");
+    }
+
+    #[test]
+    fn split_copies_ops_and_leaves_the_original() {
+        let mut session = session_with_part();
+        linked_copy(&mut session).expect("copy");
+        let original_id = session.parts[0].id.clone();
+        let mut op = crate::session::OpDraft::new_profile("Profile", 1);
+        op.assign = "parts".to_string();
+        op.assign_parts = original_id.clone();
+        session.operations.push(op);
+        session.select_instance(0, 1);
+        let before = session.parts[0].instances[0].x.clone();
+        let status = split_instance(&mut session).expect("split");
+        assert!(status.contains("not changed"), "{status}");
+        assert_eq!(session.parts[0].id, original_id);
+        assert_eq!(session.parts[0].instances.len(), 1);
+        assert_eq!(session.parts[0].instances[0].x, before);
+        assert_eq!(session.parts.len(), 2);
+        assert!(session.parts[1].id.contains("split"));
+        assert_eq!(session.operations.len(), 2);
+        assert_eq!(session.operations[0].assign_parts, original_id);
+        assert_eq!(session.operations[1].assign_parts, session.parts[1].id);
+        assert!(session.operations[1].name.contains("split"));
+        assert!(linked_copy_blocks_tilt(&session) || session.parts[0].instances.len() == 1);
+    }
+
+    #[test]
+    fn nest_refuses_a_blank_gap() {
+        assert!(nest_gap_refusal("").is_some());
+        assert!(nest_gap_refusal("  ").is_some());
+        assert!(nest_gap_refusal("2").is_none());
     }
 
     #[test]
