@@ -66,7 +66,10 @@ pub use live::{
     live_flat, live_slot,
 };
 pub use mesh::MeshAxis;
-pub use ops::{FaceParams, FinishParams, RoughParams, Side, TipPoint, TurnMove, TurnPath, TurnTool, compensated_profile, face, finish, rough};
+pub use ops::{
+    FaceParams, FinishParams, RoughParams, Side, TipPoint, TurnMove, TurnPath, TurnTool, compensated_profile, face, feed_stock_rapids, finish,
+    path_rapid_enters_stock, rapid_enters_stock, rough,
+};
 pub use profile::TurnProfile;
 
 /// Crate version from the package manifest.

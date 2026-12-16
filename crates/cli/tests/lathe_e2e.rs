@@ -158,7 +158,7 @@ fn hostile_jobs_error_without_panic() -> Result<(), String> {
         "stock": { "kind": "bar", "diameter": 20, "length": 10, "front_allowance": 1 },
         "spindle": { "max_rpm": 1000 },
         "tools": [{ "id": 1, "station": 1, "shape": "c80", "nose_radius": 0.4, "orientation_deg": 45, "hand": "right", "tip": "centre" }],
-        "operations": [{ "name": "face", "type": "face", "tool_id": 99, "step_z": 0.5, "feed": 100, "speed": { "rpm": 800 } }],
+        "operations": [{ "name": "face", "type": "face", "tool_id": 99, "start_diameter": 40, "end_diameter": 0, "z": 0, "depth_of_cut": 0.5, "feed": 100, "speed": { "rpm": 800 } }],
         "clearance": 1
     }"#;
     assert_rejects(missing, "campanion-lathe-missing-tool.json", "missing tool 99")?;
@@ -294,7 +294,7 @@ EOF
             { "id": 1, "station": 1, "shape": "c80", "nose_radius": 0.8, "orientation_deg": 315, "hand": "right", "tip": "centre" }
         ],
         "operations": [
-            { "name": "finish", "type": "finish", "tool_id": 1, "side": "outside", "feed": 120, "speed": { "rpm": 1000 } }
+            { "name": "finish", "type": "finish", "tool_id": 1, "side": "outside", "stock_to_leave": 0, "feed": 120, "speed": { "rpm": 1000 } }
         ],
         "tolerance": { "linear": 0.001, "chord": 0.01 },
         "clearance": 2.0
@@ -347,7 +347,7 @@ fn channel_must_be_zero_or_one() -> Result<(), String> {
         "spindle": { "max_rpm": 1000 },
         "tools": [{ "id": 1, "station": 1, "shape": "c80", "nose_radius": 0.4, "orientation_deg": 45, "hand": "right", "tip": "centre" }],
         "operations": [
-            { "name": "face", "type": "face", "tool_id": 1, "step_z": 0.5, "feed": 100, "speed": { "rpm": 1000 }, "channel": 2 }
+            { "name": "face", "type": "face", "tool_id": 1, "start_diameter": 40, "end_diameter": 0, "z": 0, "depth_of_cut": 0.5, "feed": 100, "speed": { "rpm": 1000 }, "channel": 2 }
         ],
         "clearance": 1
     }"#;
@@ -697,7 +697,7 @@ fn turning_shell(extra: &str, tools: &str, operation: &str) -> String {
 #[test]
 fn sub_spindle_job_rejects_a_missing_block_live_tooling_and_an_unknown_name() -> Result<(), String> {
     let insert = r#"{ "id": 1, "station": 1, "shape": "c80", "nose_radius": 0.4, "orientation_deg": 45, "hand": "right", "tip": "centre" }"#;
-    let face = r#"{ "name": "back_face", "type": "face", "tool_id": 1, "spindle": "sub", "step_z": 0.5, "feed": 100, "speed": { "rpm": 800 } }"#;
+    let face = r#"{ "name": "back_face", "type": "face", "tool_id": 1, "spindle": "sub", "start_diameter": 40, "end_diameter": 0, "z": 0, "depth_of_cut": 0.5, "feed": 100, "speed": { "rpm": 800 } }"#;
     assert_rejects(&turning_shell("", insert, face), "campanion-lathe-sub-missing.json", "operation back_face: spindle sub needs a \"sub\" block")?;
 
     let axial = r#"{ "id": 2, "station": 2, "live": "axial", "kind": "drill", "diameter": 6 }"#;
@@ -720,7 +720,7 @@ fn sub_spindle_job_rejects_a_missing_block_live_tooling_and_an_unknown_name() ->
         "operation mill: live tooling on the sub-spindle is not supported",
     )?;
 
-    let tail = r#"{ "name": "back_face", "type": "face", "tool_id": 1, "spindle": "tail", "step_z": 0.5, "feed": 100, "speed": { "rpm": 800 } }"#;
+    let tail = r#"{ "name": "back_face", "type": "face", "tool_id": 1, "spindle": "tail", "start_diameter": 40, "end_diameter": 0, "z": 0, "depth_of_cut": 0.5, "feed": 100, "speed": { "rpm": 800 } }"#;
     assert_rejects(&turning_shell("", insert, tail), "campanion-lathe-sub-tail.json", "operation back_face: unknown spindle `tail`")?;
     Ok(())
 }
@@ -1062,7 +1062,7 @@ fn bare_job(head: &str, tools: &str, operations: &str) -> String {
 #[test]
 fn b_axis_errors_use_the_exact_text() -> Result<(), String> {
     let tool = r#"{ "id": 1, "station": 1, "shape": "c80", "nose_radius": 0.4, "orientation_deg": 45, "hand": "right", "tip": "centre" }"#;
-    let finish = r#"{ "name": "finish", "type": "finish", "tool_id": 1, "side": "outside", "feed": 100, "speed": { "rpm": 1000 }, "b_deg": 30 }"#;
+    let finish = r#"{ "name": "finish", "type": "finish", "tool_id": 1, "side": "outside", "stock_to_leave": 0, "feed": 100, "speed": { "rpm": 1000 }, "b_deg": 30 }"#;
     assert_rejects(
         &bare_job(r#""head": { "b_axis": { "min_deg": 20, "max_deg": 20, "pivot_length": 0 } },"#, tool, finish),
         "b-axis-range.json",
@@ -1110,7 +1110,7 @@ fn shaft_finish_job(orientation: i32, b_deg: i32) -> String {
         "spindle": {{ "max_rpm": 3000 }},
         "head": {{ "b_axis": {{ "min_deg": -120, "max_deg": 120 }} }},
         "tools": [{{ "id": 1, "station": 1, "shape": "c80", "nose_radius": 0.8, "orientation_deg": {orientation}, "hand": "right", "tip": "centre" }}],
-        "operations": [{{ "name": "finish", "type": "finish", "tool_id": 1, "side": "outside", "feed": 120, "speed": {{ "rpm": 1000 }}, "b_deg": {b_deg} }}],
+        "operations": [{{ "name": "finish", "type": "finish", "tool_id": 1, "side": "outside", "stock_to_leave": 0, "feed": 120, "speed": {{ "rpm": 1000 }}, "b_deg": {b_deg} }}],
         "tolerance": {{ "linear": 0.001, "chord": 0.01 }},
         "clearance": 2.0
     }}"#
@@ -1224,7 +1224,7 @@ fn head_index_follows_the_tool_change_and_resets() -> Result<(), String> {
             { "id": 2, "station": 2, "shape": "groove", "width": 3, "nose_radius": 0.2, "orientation_deg": 90, "hand": "neutral", "tip": "centre" }
         ],
         "operations": [
-            { "name": "finish", "type": "finish", "tool_id": 1, "side": "outside", "feed": 120, "speed": { "rpm": 1500 } },
+            { "name": "finish", "type": "finish", "tool_id": 1, "side": "outside", "stock_to_leave": 0, "feed": 120, "speed": { "rpm": 1500 } },
             { "name": "groove", "type": "groove", "tool_id": 2, "side": "outside", "z_left": -52, "z_right": -48, "bottom_diameter": 36, "surface_diameter": 40, "feed": 80, "speed": { "rpm": 600 }, "b_deg": 30 },
             { "name": "relief", "type": "groove", "tool_id": 2, "side": "outside", "z_left": -52, "z_right": -48, "bottom_diameter": 36, "surface_diameter": 40, "feed": 80, "speed": { "rpm": 600 } }
         ],
@@ -1502,7 +1502,7 @@ fn transfer_and_eject_reject_a_missing_sub_block_and_an_early_sub_op() -> Result
     assert_rejects(&turning_shell("", insert, drop), "campanion-lathe-eject-missing.json", "operation drop: eject needs a \"sub\" block")?;
 
     let sub = r#""sub": { "max_rpm": 2000, "source": { "path": "missing.dxf" } },"#;
-    let face = r#"{ "name": "back_face", "type": "face", "tool_id": 1, "spindle": "sub", "step_z": 0.5, "feed": 100, "speed": { "rpm": 800 } }"#;
+    let face = r#"{ "name": "back_face", "type": "face", "tool_id": 1, "spindle": "sub", "start_diameter": 40, "end_diameter": 0, "z": 0, "depth_of_cut": 0.5, "feed": 100, "speed": { "rpm": 800 } }"#;
     let early = format!(
         r#"{{
         "format": "campanion-lathe/1",

@@ -101,9 +101,9 @@ fn write_job(dir: &Path, body: Option<&str>) -> Result<PathBuf, String> {
     {{ "id": 1, "station": 1, "shape": "c80", "nose_radius": 0.8, "orientation_deg": 45, "hand": "right", "tip": "centre" }}
   ],
   "operations": [
-    {{ "name": "face", "type": "face", "tool_id": 1, "step_z": 0.5, "feed": 150, "speed": {{ "css": 200 }} }},
-    {{ "name": "rough", "type": "rough", "tool_id": 1, "side": "outside", "depth_of_cut": 2.0, "leave_x": 0.3, "leave_z": 0.1, "feed": 250, "speed": {{ "css": 180 }} }},
-    {{ "name": "finish", "type": "finish", "tool_id": 1, "side": "outside", "feed": 120, "speed": {{ "rpm": 1500 }} }}
+    {{ "name": "face", "type": "face", "tool_id": 1, "start_diameter": 50, "end_diameter": 0, "z": 0, "depth_of_cut": 0.5, "feed": 150, "speed": {{ "css": 200, "max_rpm": 3000 }} }},
+    {{ "name": "rough", "type": "rough", "tool_id": 1, "side": "outside", "depth_of_cut": 2.0, "stock_to_leave": 0.2, "clearance": 2.0, "retract": 2.0, "feed": 250, "speed": {{ "css": 180, "max_rpm": 3000 }} }},
+    {{ "name": "finish", "type": "finish", "tool_id": 1, "side": "outside", "stock_to_leave": 0, "feed": 120, "speed": {{ "rpm": 1500 }} }}
   ],
   "tolerance": {{ "linear": 0.001, "chord": 0.01 }},
   "clearance": 2.0

@@ -10,10 +10,11 @@
 //! [`campanion_geom::offset`] is positive to the left, so an OD profile (free side
 //! +radius) is offset by a **negative** distance and an ID profile by a **positive** one.
 //!
-//! Stock to leave is `offset distance = nose_radius + leave_x`, then a Z shift of
-//! `leave_z - leave_x`. When the two allowances are equal the shift is zero and the curve
-//! is the exact parallel at distance `nose_radius + leave`. The tip offset is added after
-//! that, so the returned chain is the programmed point.
+//! Stock to leave is one distance, per side, measured normal to the finished profile.
+//! The offset distance is `nose_radius + stock_to_leave`, so the leftover thickness is the
+//! same on a face, a taper, an arc and a diameter. It is not an X shift and not a diameter
+//! allowance. The tip offset is applied after that parallel, so the returned chain is the
+//! programmed point. A parallel that crosses itself on a tight concave feature is refused.
 //!
 //! M10 roughing is longitudinal and stops at the **first** boundary hit when cutting from
 //! the front toward the chuck. A groove, or any smaller diameter hidden behind a larger
@@ -127,13 +128,15 @@ pub struct RoughParams {
     pub stock_inner_radius: f64,
     /// Maximum radial depth of one pass. Passes split the radial stock into equal steps no larger than this.
     pub depth_of_cut: f64,
-    /// Radial stock left for finishing.
-    pub leave_x: f64,
-    /// Axial stock left for finishing.
-    pub leave_z: f64,
-    /// How far in front of the profile (larger Z) each pass starts.
+    /// Stock left for finishing, millimetres per side, normal to the finished profile.
+    ///
+    /// Zero leaves the nose on the profile. It is not a radial-only or axial-only allowance.
+    pub stock_to_leave: f64,
+    /// Z of the blank face (the end toward the tailstock). Rapids stay on this plane or in front of it.
+    pub stock_front_z: f64,
+    /// How far in front of the profile and the blank face each pass rapids.
     pub clearance: f64,
-    /// Radial pull-off after a pass, away from the material.
+    /// Radial pull-off after a pass, away from the material, before the axial return.
     pub retract: f64,
 }
 
@@ -142,10 +145,14 @@ pub struct RoughParams {
 pub struct FinishParams {
     /// OD or ID.
     pub side: Side,
-    /// Radial stock left on the part. Zero finishes to the profile.
-    pub leave_x: f64,
-    /// Axial stock left on the part. Zero finishes to the profile.
-    pub leave_z: f64,
+    /// Stock left on the part, millimetres per side, normal to the finished profile.
+    ///
+    /// Zero finishes on size. The same distance is left on faces, tapers, arcs and diameters.
+    pub stock_to_leave: f64,
+    /// Z of the blank face. The approach and the final retract stay on this plane or in front of it.
+    pub stock_front_z: f64,
+    /// Outside radius of the blank. A retract that is still inside this radius leaves along Z at feed.
+    pub stock_outer_radius: f64,
     /// Approach and retract gap, on the free side and toward +Z.
     pub clearance: f64,
     /// Linear tolerance for the nose-radius offset, in millimetres.
@@ -188,8 +195,8 @@ impl RoughParams {
             return Err(invalid("stock inner radius must be below stock outer radius"));
         }
         positive(self.depth_of_cut, "depth of cut")?;
-        non_negative(self.leave_x, "leave x")?;
-        non_negative(self.leave_z, "leave z")?;
+        non_negative(self.stock_to_leave, "stock to leave")?;
+        finite(self.stock_front_z, "stock front z")?;
         non_negative(self.clearance, "clearance")?;
         non_negative(self.retract, "retract")?;
         Ok(())
@@ -199,8 +206,9 @@ impl RoughParams {
 impl FinishParams {
     /// Reject non-finite numbers, a negative allowance, or a non-positive tolerance.
     pub fn validate(&self) -> Result<()> {
-        non_negative(self.leave_x, "leave x")?;
-        non_negative(self.leave_z, "leave z")?;
+        non_negative(self.stock_to_leave, "stock to leave")?;
+        finite(self.stock_front_z, "stock front z")?;
+        positive(self.stock_outer_radius, "stock outer radius")?;
         non_negative(self.clearance, "clearance")?;
         positive(self.tol, "finish tolerance")?;
         Ok(())
@@ -209,15 +217,16 @@ impl FinishParams {
 
 /// Programmed-point chain the tool may ride without crossing the allowance.
 ///
-/// The chain is contiguous and ordered like `profile` (front toward the chuck).
-/// If the offset splits, the longest piece is kept. Losing more than 1% of the
-/// offset length is [`TurnError::InvalidInput`].
-pub fn compensated_profile(profile: &TurnProfile, tool: &TurnTool, side: Side, leave_x: f64, leave_z: f64, tol: f64) -> Result<Vec<Segment>> {
+/// `stock_to_leave` is per side and normal to `profile`. The chain is the parallel at
+/// `nose_radius + stock_to_leave`, then the tip offset. It stays ordered like `profile`
+/// (front toward the chuck). A parallel that splits or cuts a corner is
+/// [`TurnError::InvalidInput`] (`stock to leave offset self-intersects`). A parallel that
+/// crosses the spindle axis is refused the same way (`offset crosses the centreline`).
+pub fn compensated_profile(profile: &TurnProfile, tool: &TurnTool, side: Side, stock_to_leave: f64, tol: f64) -> Result<Vec<Segment>> {
     tool.validate()?;
-    non_negative(leave_x, "leave x")?;
-    non_negative(leave_z, "leave z")?;
+    non_negative(stock_to_leave, "stock to leave")?;
     positive(tol, "tolerance")?;
-    let magnitude = tool.nose_radius + leave_x;
+    let magnitude = tool.nose_radius + stock_to_leave;
     positive(magnitude, "offset distance")?;
     // Right of front-to-back travel is +radius (OD). Left is −radius (ID).
     let distance = match side {
@@ -227,14 +236,12 @@ pub fn compensated_profile(profile: &TurnProfile, tool: &TurnTool, side: Side, l
     let tolerance = Tolerance::new(tol, Tolerance::DEFAULT_ANGULAR_RAD)?;
     let contour = Contour::try_new(profile.segments().to_vec(), false, &tolerance)?;
     let pieces = campanion_geom::offset(&contour, distance, &tolerance)?;
-    let segments = longest_piece(&pieces)?;
+    let segments = single_offset_piece(&pieces, tol)?;
     let segments = orient_like(profile, segments);
+    ensure_offset_clearance(profile, &segments, magnitude, tol)?;
+    ensure_radius_non_negative(&segments)?;
     let (tip_z, tip_x) = tip_offset(tool.tip);
-    // Radial allowance is inside the offset. The Z shift tops axial faces up to `leave_z`
-    // and is zero when `leave_x == leave_z`, which keeps that case an exact parallel.
-    let shift_z = (leave_z - leave_x) + tip_z;
-    let shift_x = tip_x;
-    let shifted = translate_chain(&segments, shift_z, shift_x)?;
+    let shifted = translate_chain(&segments, tip_z, tip_x)?;
     ensure_contiguous(&shifted, tol)?;
     Ok(shifted)
 }
@@ -272,10 +279,12 @@ pub fn face(tool: &TurnTool, p: &FaceParams) -> Result<TurnPath> {
     for index in 1..=count {
         let z_pass = if index == count { p.final_z } else { p.stock_front_z - step * index as f64 };
         let z_cut = z_pass + z_shift;
+        // Pull off to the blank face before the X rapid, so that rapid stays in front of the stock.
+        let z_clear = (z_cut + p.clearance).max(p.stock_front_z);
         push(&mut moves, TurnMove::Rapid { z: z_cut, x: x_start })?;
         push(&mut moves, TurnMove::Feed { z: z_cut, x: x_end })?;
-        push(&mut moves, TurnMove::Feed { z: z_cut + p.clearance, x: x_end })?;
-        push(&mut moves, TurnMove::Rapid { z: z_cut + p.clearance, x: x_start })?;
+        push(&mut moves, TurnMove::Feed { z: z_clear, x: x_end })?;
+        push(&mut moves, TurnMove::Rapid { z: z_clear, x: x_start })?;
     }
     Ok(TurnPath { moves, start })
 }
@@ -297,10 +306,11 @@ pub fn face(tool: &TurnTool, p: &FaceParams) -> Result<TurnPath> {
 /// is not reached by a pass that cannot enter that section.
 pub fn rough(profile: &TurnProfile, tool: &TurnTool, p: &RoughParams) -> Result<TurnPath> {
     p.validate()?;
-    let boundary = compensated_profile(profile, tool, p.side, p.leave_x, p.leave_z, ROUGH_TOL)?;
+    let boundary = compensated_profile(profile, tool, p.side, p.stock_to_leave, ROUGH_TOL)?;
     let (z_min, z_max) = chain_z_range(&boundary);
-    let z_front = z_max + p.clearance;
-    finite(z_front, "rough front z")?;
+    // In front of both the compensated profile and the blank face. Rapids stay on this plane.
+    let z_safe = z_max.max(p.stock_front_z) + p.clearance;
+    finite(z_safe, "rough front z")?;
     let start_y = boundary.first().ok_or_else(|| invalid("compensated profile is empty"))?.start().y();
     let (stock_r, target_r) = match p.side {
         Side::Outside => (p.stock_outer_radius, chain_min_y(&boundary)),
@@ -320,7 +330,7 @@ pub fn rough(profile: &TurnProfile, tool: &TurnTool, p: &RoughParams) -> Result<
     let radii = pass_radii(p.side, stock_r, target_r, count, step)?;
     let free = free_sign(p.side);
     let safe = |radius: f64| (radius + free * p.retract).max(0.0);
-    let start = (z_front, safe(stock_r));
+    let start = (z_safe, safe(stock_r));
     let mut moves = Vec::new();
     let mut cursor = start;
     let mut previous = stock_r;
@@ -333,8 +343,8 @@ pub fn rough(profile: &TurnProfile, tool: &TurnTool, p: &RoughParams) -> Result<
         }
         let z_block = blocking_z(&boundary, radius, p.side);
         let z_cut = z_block.unwrap_or(z_min).clamp(z_min, z_max);
-        move_to(&mut moves, &mut cursor, TurnMove::Rapid { z: z_front, x: radius }, false)?;
-        if z_front - z_cut > 1e-12 {
+        move_to(&mut moves, &mut cursor, TurnMove::Rapid { z: z_safe, x: radius }, false)?;
+        if (z_safe - z_cut).abs() > 1e-12 {
             move_to(&mut moves, &mut cursor, TurnMove::Feed { z: z_cut, x: radius }, false)?;
         }
         if z_block.is_some() {
@@ -344,26 +354,28 @@ pub fn rough(profile: &TurnProfile, tool: &TurnTool, p: &RoughParams) -> Result<
         let pull_z = cursor.0;
         move_to(&mut moves, &mut cursor, TurnMove::Feed { z: pull_z, x: pull }, false)?;
         let back = safe(previous);
-        move_to(&mut moves, &mut cursor, TurnMove::Rapid { z: z_front, x: back }, false)?;
+        move_to(&mut moves, &mut cursor, TurnMove::Rapid { z: z_safe, x: back }, false)?;
         previous = radius;
     }
-    Ok(TurnPath { moves, start })
+    // A return that crosses the blank cylinder is a feed. The approach rapids stay at `z_safe`.
+    Ok(feed_stock_rapids(TurnPath { moves, start }, z_min - 1.0, p.stock_front_z, p.stock_inner_radius, p.stock_outer_radius))
 }
 
 /// Finish along the compensated profile.
 ///
-/// The path starts at the approach point `(front z + clearance, free-side radius + clearance)`,
-/// feeds onto and along the compensated chain (lines as [`TurnMove::Feed`], arcs as
-/// [`TurnMove::Arc`]), retracts radially by [`FinishParams::clearance`], and rapids out in +Z.
-/// `leave_x` and `leave_z` are normally zero.
+/// The path starts in front of the blank, feeds onto and along the compensated chain
+/// (lines as [`TurnMove::Feed`], arcs as [`TurnMove::Arc`]), retracts radially by
+/// [`FinishParams::clearance`], then leaves along Z. That Z move is a rapid only when the
+/// tool is already outside the blank radius. `stock_to_leave` of zero finishes on size.
 pub fn finish(profile: &TurnProfile, tool: &TurnTool, p: &FinishParams) -> Result<TurnPath> {
     p.validate()?;
-    let boundary = compensated_profile(profile, tool, p.side, p.leave_x, p.leave_z, p.tol)?;
+    let boundary = compensated_profile(profile, tool, p.side, p.stock_to_leave, p.tol)?;
     let first = boundary.first().ok_or_else(|| invalid("compensated profile is empty"))?;
     let last = boundary.last().ok_or_else(|| invalid("compensated profile is empty"))?;
     let free = free_sign(p.side);
     let approach_x = (first.start().y() + free * p.clearance).max(0.0);
-    let approach = (first.start().x() + p.clearance, approach_x);
+    let approach_z = (first.start().x() + p.clearance).max(p.stock_front_z + p.clearance);
+    let approach = (approach_z, approach_x);
     finite(approach.0, "finish approach z")?;
     finite(approach.1, "finish approach x")?;
     let mut moves = Vec::new();
@@ -378,7 +390,8 @@ pub fn finish(profile: &TurnProfile, tool: &TurnTool, p: &FinishParams) -> Resul
     let retract_x = (last.end().y() + free * p.clearance).max(0.0);
     move_to(&mut moves, &mut cursor, TurnMove::Feed { z: end_z, x: retract_x }, true)?;
     move_to(&mut moves, &mut cursor, TurnMove::Rapid { z: end_z + p.clearance, x: retract_x }, true)?;
-    Ok(TurnPath { moves, start: approach })
+    let (z_min, _) = chain_z_range(&boundary);
+    Ok(feed_stock_rapids(TurnPath { moves, start: approach }, z_min - 1.0, p.stock_front_z, 0.0, p.stock_outer_radius))
 }
 
 fn tip_offset(tip: TipPoint) -> (f64, f64) {
@@ -453,31 +466,164 @@ fn pass_radii(side: Side, stock: f64, target: f64, count: usize, step: f64) -> R
     Ok(radii)
 }
 
-fn longest_piece(pieces: &[Contour]) -> Result<Vec<Segment>> {
+/// One open parallel. Extra pieces, or a shortcut that cuts inside the offset, are a self-intersection.
+fn single_offset_piece(pieces: &[Contour], tol: f64) -> Result<Vec<Segment>> {
     if pieces.is_empty() {
         return Err(invalid("offset produced no curve"));
     }
-    let mut best_index = 0usize;
-    let mut best_len = f64::NEG_INFINITY;
-    let mut total = 0.0;
+    let dust = tol.max(1e-4);
+    let mut kept: Option<usize> = None;
     for (index, piece) in pieces.iter().enumerate() {
         let len = piece.length()?;
-        total += len;
-        if len > best_len {
-            best_len = len;
-            best_index = index;
+        if !len.is_finite() {
+            return Err(invalid("offset length is not finite"));
         }
+        if len <= dust {
+            continue;
+        }
+        if kept.is_some() {
+            return Err(invalid("stock to leave offset self-intersects"));
+        }
+        kept = Some(index);
     }
-    if !(total > 0.0) || best_len + 1e-9 < 0.99 * total {
-        return Err(invalid("offset lost more than 1% of the length"));
-    }
-    let Some(piece) = pieces.get(best_index) else {
+    let Some(index) = kept else {
+        return Err(invalid("offset produced no curve"));
+    };
+    let Some(piece) = pieces.get(index) else {
         return Err(invalid("offset piece missing"));
     };
     if piece.segments().is_empty() {
         return Err(invalid("offset produced no curve"));
     }
     Ok(piece.segments().to_vec())
+}
+
+/// A collapsed parallel (a tight concave corner the offset cut across) is closer than `magnitude`.
+fn ensure_offset_clearance(profile: &TurnProfile, segments: &[Segment], magnitude: f64, tol: f64) -> Result<()> {
+    let slack = tol.max(1e-3).max(0.02);
+    for segment in segments {
+        for point in sample_segment(*segment, 8)? {
+            let distance = distance_to_profile(profile, point);
+            if !distance.is_finite() || distance + slack < magnitude {
+                return Err(invalid("stock to leave offset self-intersects"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn ensure_radius_non_negative(segments: &[Segment]) -> Result<()> {
+    for segment in segments {
+        for point in sample_segment(*segment, 8)? {
+            if point.y() < -1e-6 {
+                return Err(invalid("offset crosses the centreline"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn distance_to_profile(profile: &TurnProfile, point: Point) -> f64 {
+    profile.segments().iter().fold(f64::INFINITY, |best, segment| {
+        let distance = segment.distance_to_point(point);
+        if distance < best { distance } else { best }
+    })
+}
+
+fn sample_segment(segment: Segment, n: usize) -> Result<Vec<Point>> {
+    let n = n.max(1);
+    let mut points = Vec::with_capacity(n + 1);
+    for i in 0..=n {
+        let t = i as f64 / n as f64;
+        let point = match segment {
+            Segment::Line(line) => {
+                let z = line.start().x() + t * (line.end().x() - line.start().x());
+                let x = line.start().y() + t * (line.end().y() - line.start().y());
+                Point::new(z, x)?
+            }
+            Segment::Arc(arc) => arc.point_at(t.clamp(0.0, 1.0)),
+        };
+        points.push(point);
+    }
+    Ok(points)
+}
+
+/// True when the straight rapid from `from` `(z, radius)` to `to` passes through the blank.
+///
+/// The blank is the open rectangle `z_back < z < z_front` and `inner_radius < radius < outer_radius`.
+/// A point on the boundary is clear. A negative radius (a facing overshoot past centre) is outside the bar.
+pub fn rapid_enters_stock(from: (f64, f64), to: (f64, f64), z_back: f64, z_front: f64, inner_radius: f64, outer_radius: f64) -> bool {
+    if !(z_back < z_front && inner_radius < outer_radius) {
+        return false;
+    }
+    let mut t0 = 0.0;
+    let mut t1 = 1.0;
+    if !open_slab(from.0, to.0 - from.0, z_back, z_front, &mut t0, &mut t1) {
+        return false;
+    }
+    open_slab(from.1, to.1 - from.1, inner_radius, outer_radius, &mut t0, &mut t1)
+}
+
+/// Replace rapids that pass through the blank with feeds along the same line.
+///
+/// Approach rapids that stay outside the rectangle are left as rapids. The cutting geometry
+/// does not change.
+pub fn feed_stock_rapids(mut path: TurnPath, z_back: f64, z_front: f64, inner_radius: f64, outer_radius: f64) -> TurnPath {
+    let mut cursor = path.start;
+    for motion in &mut path.moves {
+        if let TurnMove::Rapid { z, x } = *motion
+            && rapid_enters_stock(cursor, (z, x), z_back, z_front, inner_radius, outer_radius)
+        {
+            *motion = TurnMove::Feed { z, x };
+        }
+        if !matches!(motion, TurnMove::Dwell { .. }) {
+            cursor = move_target(*motion);
+        }
+    }
+    path
+}
+
+/// True when `path`'s start, or any rapid in it, passes through the blank rectangle.
+pub fn path_rapid_enters_stock(path: &TurnPath, z_back: f64, z_front: f64, inner_radius: f64, outer_radius: f64) -> bool {
+    if point_in_open_rect(path.start.0, path.start.1, z_back, z_front, inner_radius, outer_radius) {
+        return true;
+    }
+    let mut cursor = path.start;
+    for motion in &path.moves {
+        if let TurnMove::Rapid { z, x } = *motion
+            && rapid_enters_stock(cursor, (z, x), z_back, z_front, inner_radius, outer_radius)
+        {
+            return true;
+        }
+        if !matches!(motion, TurnMove::Dwell { .. }) {
+            cursor = move_target(*motion);
+        }
+    }
+    false
+}
+
+fn point_in_open_rect(z: f64, x: f64, z_back: f64, z_front: f64, inner_radius: f64, outer_radius: f64) -> bool {
+    z > z_back && z < z_front && x > inner_radius && x < outer_radius
+}
+
+/// Shrink `[t0, t1]` to the open slab `lo < origin + t * delta < hi`. Empty means no hit.
+fn open_slab(origin: f64, delta: f64, lo: f64, hi: f64, t0: &mut f64, t1: &mut f64) -> bool {
+    if !origin.is_finite() || !delta.is_finite() || !lo.is_finite() || !hi.is_finite() || !(lo < hi) {
+        return false;
+    }
+    if delta.abs() <= 1e-15 {
+        return origin > lo && origin < hi && *t0 < *t1;
+    }
+    let mut u0 = (lo - origin) / delta;
+    let mut u1 = (hi - origin) / delta;
+    if u0 > u1 {
+        std::mem::swap(&mut u0, &mut u1);
+    }
+    // Open the slab by a hair so a rapid that only touches the boundary is clear.
+    let crack = 1e-9;
+    *t0 = t0.max(u0 + crack);
+    *t1 = t1.min(u1 - crack);
+    *t0 < *t1
 }
 
 fn orient_like(profile: &TurnProfile, mut segments: Vec<Segment>) -> Vec<Segment> {

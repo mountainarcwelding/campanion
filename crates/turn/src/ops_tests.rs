@@ -3,7 +3,10 @@
 use campanion_geom::{Arc, Line, Point, Segment};
 use proptest::prelude::*;
 
-use super::{FaceParams, FinishParams, RoughParams, Side, TipPoint, TurnMove, TurnPath, TurnTool, compensated_profile, face, finish, rough};
+use super::{
+    FaceParams, FinishParams, RoughParams, Side, TipPoint, TurnMove, TurnPath, TurnTool, compensated_profile, face, finish, path_rapid_enters_stock,
+    rough,
+};
 use crate::{TurnError, TurnProfile};
 
 fn pt(z: f64, x: f64) -> Point {
@@ -87,7 +90,8 @@ fn faced_cylinder(radius: f64, length: f64) -> TurnProfile {
 }
 
 fn finish_of(part: &TurnProfile, tool: &TurnTool, side: Side) -> TurnPath {
-    finish(part, tool, &FinishParams { side, leave_x: 0.0, leave_z: 0.0, clearance: 0.5, tol: 1e-6 }).expect("finish")
+    finish(part, tool, &FinishParams { side, stock_to_leave: 0.0, stock_front_z: 0.0, stock_outer_radius: 40.0, clearance: 0.5, tol: 1e-6 })
+        .expect("finish")
 }
 
 /// Straight feeds: constant radius, changing Z. Returns `(z_start, z_end, x)`.
@@ -134,7 +138,7 @@ fn cylinder_finish_centre_and_imaginary_tip() {
 
     // Imaginary OD tip (−Z, −X). The straight is the part radius; a front face is exact in Z.
     let faced = faced_cylinder(20.0, 30.0);
-    let chain = compensated_profile(&faced, &od_tip(nose), Side::Outside, 0.0, 0.0, 1e-6).expect("chain");
+    let chain = compensated_profile(&faced, &od_tip(nose), Side::Outside, 0.0, 1e-6).expect("chain");
     let face_segs: Vec<_> = chain
         .iter()
         .copied()
@@ -240,8 +244,8 @@ fn rough_shoulder_follows_the_boundary_up_to_the_previous_pass() {
             stock_outer_radius: 24.0,
             stock_inner_radius: 0.0,
             depth_of_cut: 5.0,
-            leave_x: 0.0,
-            leave_z: 0.0,
+            stock_to_leave: 0.0,
+            stock_front_z: 0.0,
             clearance: 1.0,
             retract: 0.5,
         },
@@ -269,15 +273,16 @@ fn rough_pass_depths_are_equal() {
             stock_outer_radius: 25.0,
             stock_inner_radius: 0.0,
             depth_of_cut: 2.0,
-            leave_x: 0.0,
-            leave_z: 0.0,
+            stock_to_leave: 0.0,
+            stock_front_z: 0.0,
             clearance: 1.0,
             retract: 0.4,
         },
     )
     .expect("rough");
     let feeds = axial_feeds(&path);
-    let long: Vec<f64> = feeds.into_iter().filter(|(z0, z1, _)| (*z0 - *z1).abs() > 10.0).map(|(_, _, x)| x).collect();
+    // Cutting passes run toward the chuck. The return to the clearance plane is a feed as well.
+    let long: Vec<f64> = feeds.into_iter().filter(|(z0, z1, _)| *z0 > *z1 + 10.0).map(|(_, _, x)| x).collect();
     assert_eq!(long.len(), 3, "passes: {long:?} moves {:?}", path.moves);
     let step = 5.0 / 3.0;
     let expected = [25.0 - step, 25.0 - 2.0 * step, 20.0];
@@ -345,14 +350,14 @@ fn id_roughing_stays_inside_the_bore_and_above_zero() {
             stock_outer_radius: 25.0,
             stock_inner_radius: 8.0,
             depth_of_cut: 2.0,
-            leave_x: 0.0,
-            leave_z: 0.0,
+            stock_to_leave: 0.0,
+            stock_front_z: 0.0,
             clearance: 0.5,
             retract: 0.3,
         },
     )
     .expect("id rough");
-    let boundary = compensated_profile(&bore, &tool, Side::Inside, 0.0, 0.0, 1e-4).expect("boundary");
+    let boundary = compensated_profile(&bore, &tool, Side::Inside, 0.0, 1e-4).expect("boundary");
     let mut cursor = path.start;
     let mut samples = vec![cursor];
     for motion in &path.moves {
@@ -427,12 +432,13 @@ fn hostile_inputs_are_invalid_and_do_not_panic() {
         stock_outer_radius: 25.0,
         stock_inner_radius: 0.0,
         depth_of_cut: 1.0,
-        leave_x: 0.0,
-        leave_z: 0.0,
+        stock_to_leave: 0.0,
+        stock_front_z: 0.0,
         clearance: 0.2,
         retract: 0.2,
     };
-    let finish_ok = FinishParams { side: Side::Outside, leave_x: 0.0, leave_z: 0.0, clearance: 0.2, tol: 1e-4 };
+    let finish_ok =
+        FinishParams { side: Side::Outside, stock_to_leave: 0.0, stock_front_z: 0.0, stock_outer_radius: 40.0, clearance: 0.2, tol: 1e-4 };
 
     let nan_tool = TurnTool { nose_radius: f64::NAN, tip: TipPoint::Centre };
     assert!(matches!(face(&nan_tool, &face_ok), Err(TurnError::InvalidInput(_))));
@@ -460,7 +466,7 @@ fn hostile_inputs_are_invalid_and_do_not_panic() {
     zero_doc.depth_of_cut = 0.0;
     assert!(matches!(rough(&part, &tool, &zero_doc), Err(TurnError::InvalidInput(_))));
     let mut neg_leave = rough_ok;
-    neg_leave.leave_x = -0.1;
+    neg_leave.stock_to_leave = -0.1;
     assert!(matches!(rough(&part, &tool, &neg_leave), Err(TurnError::InvalidInput(_))));
     let mut huge_doc = rough_ok;
     huge_doc.stock_outer_radius = 1.0e8;
@@ -474,6 +480,127 @@ fn hostile_inputs_are_invalid_and_do_not_panic() {
     assert!(matches!(finish(&part, &tool, &bad_tol), Err(TurnError::InvalidInput(_))));
     bad_tol.tol = -1.0;
     assert!(matches!(finish(&part, &tool, &bad_tol), Err(TurnError::InvalidInput(_))));
+}
+
+/// Face, taper, convex arc and a diameter. The parallel sits one allowance off every kind of span.
+fn taper_and_arc() -> TurnProfile {
+    let bulge = Arc::new(pt(-40.0, 14.0), 10.0, 0.0, std::f64::consts::FRAC_PI_2).expect("arc");
+    let arc_end = bulge.end_point();
+    profile(vec![line(0.0, 12.0, 0.0, 20.0), line(0.0, 20.0, -30.0, 14.0), Segment::Arc(bulge), line(arc_end.x(), arc_end.y(), -70.0, arc_end.y())])
+}
+
+#[test]
+fn normal_offset_on_a_taper_and_an_arc_is_uniform() {
+    let part = taper_and_arc();
+    let nose = 0.8;
+    let leave = 0.5;
+    let chain = compensated_profile(&part, &centre(nose), Side::Outside, leave, 1e-4).expect("offset");
+    let want = nose + leave;
+    for segment in &chain {
+        for i in 0..=12 {
+            let t = i as f64 / 12.0;
+            let (z, x) = point_on(*segment, t);
+            let distance = distance_to_profile(&part, z, x);
+            assert!((distance - want).abs() <= 0.03, "thickness {distance} want {want} at ({z}, {x})");
+        }
+    }
+}
+
+#[test]
+fn tight_concave_offset_does_not_gouge() {
+    // A groove narrower than the offset. The parallel may be refused, or trimmed so it stays
+    // outside the allowance. It must not emit a move into the groove.
+    let nose = 0.8;
+    let leave = 0.5;
+    let part = profile(vec![
+        line(0.0, 20.0, -10.0, 20.0),
+        line(-10.0, 20.0, -10.0, 14.0),
+        line(-10.0, 14.0, -10.3, 14.0),
+        line(-10.3, 14.0, -10.3, 20.0),
+        line(-10.3, 20.0, -30.0, 20.0),
+    ]);
+    match compensated_profile(&part, &centre(nose), Side::Outside, leave, 1e-4) {
+        Err(err) => assert!(err.to_string().contains("self-intersects"), "{err}"),
+        Ok(chain) => {
+            for segment in &chain {
+                for i in 0..=8 {
+                    let (z, x) = point_on(*segment, i as f64 / 8.0);
+                    let distance = distance_to_profile(&part, z, x);
+                    assert!(distance + 0.05 >= nose + leave, "gouge {distance} at ({z}, {x})");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn finish_with_zero_allowance_ends_on_the_final_profile() {
+    let part = cylinder(15.0, 40.0);
+    let nose = 0.8;
+    let path = finish(
+        &part,
+        &centre(nose),
+        &FinishParams { side: Side::Outside, stock_to_leave: 0.0, stock_front_z: 1.0, stock_outer_radius: 25.0, clearance: 2.0, tol: 1e-4 },
+    )
+    .expect("finish");
+    // The last cut is the cylinder end. The retract after it leaves the profile.
+    let mut cursor = path.start;
+    let mut last_cut = cursor;
+    for motion in &path.moves {
+        let end = target(cursor, motion);
+        if matches!(motion, TurnMove::Feed { .. } | TurnMove::Arc { .. }) {
+            let distance = distance_to_profile(&part, end.0, end.1);
+            if (distance - nose).abs() <= 0.05 {
+                last_cut = end;
+            }
+        }
+        cursor = end;
+    }
+    assert_close(last_cut.0, -40.0, 1e-3, "finish end z");
+    assert_close(last_cut.1, 15.0 + nose, 1e-3, "finish end radius");
+    assert!(!path_rapid_enters_stock(&path, -40.0, 1.0, 0.0, 25.0), "finish rapid entered stock: {:?}", path.moves);
+}
+
+#[test]
+fn rough_rapids_stay_outside_the_blank() {
+    let part = taper_and_arc();
+    let path = rough(
+        &part,
+        &centre(0.8),
+        &RoughParams {
+            side: Side::Outside,
+            stock_outer_radius: 25.0,
+            stock_inner_radius: 0.0,
+            depth_of_cut: 2.0,
+            stock_to_leave: 0.4,
+            stock_front_z: 1.0,
+            clearance: 2.0,
+            retract: 1.0,
+        },
+    )
+    .expect("rough");
+    assert!(!path_rapid_enters_stock(&path, -80.0, 1.0, 0.0, 25.0), "rapid entered stock: {:?}", path.moves);
+    let mut cursor = path.start;
+    for motion in &path.moves {
+        if let TurnMove::Rapid { z, x } = *motion {
+            assert!(z + 1e-6 >= 1.0 || x + 1e-6 >= 25.0, "rapid inside the blank from {cursor:?} to ({z}, {x})");
+        }
+        cursor = target(cursor, motion);
+    }
+}
+
+fn point_on(segment: Segment, t: f64) -> (f64, f64) {
+    match segment {
+        Segment::Line(line) => {
+            let z = line.start().x() + t * (line.end().x() - line.start().x());
+            let x = line.start().y() + t * (line.end().y() - line.start().y());
+            (z, x)
+        }
+        Segment::Arc(arc) => {
+            let point = arc.point_at(t.clamp(0.0, 1.0));
+            (point.x(), point.y())
+        }
+    }
 }
 
 fn stepped(steps: &[(f64, f64, u8)]) -> TurnProfile {
@@ -506,14 +633,17 @@ proptest! {
     fn finish_and_rough_keep_the_nose_out_of_the_profile(
         steps in proptest::collection::vec((2.5f64..30.0, 2.0f64..10.0, 0u8..2u8), 1..5),
         nose in 0.2f64..1.6,
-        leave_x in 0.0f64..0.3,
-        leave_z in 0.0f64..0.3,
+        stock_to_leave in 0.0f64..0.3,
         doc in 0.4f64..2.5,
     ) {
         let part = stepped(&steps);
         let tool = centre(nose);
         let tol = 1e-4;
-        let finished = match finish(&part, &tool, &FinishParams { side: Side::Outside, leave_x: 0.0, leave_z: 0.0, clearance: 0.4, tol }) {
+        let finished = match finish(
+            &part,
+            &tool,
+            &FinishParams { side: Side::Outside, stock_to_leave: 0.0, stock_front_z: 0.0, stock_outer_radius: 80.0, clearance: 0.4, tol },
+        ) {
             Ok(path) => path,
             Err(TurnError::InvalidInput(_)) => return Ok(()),
             Err(err) => return Err(TestCaseError::fail(err.to_string())),
@@ -537,7 +667,7 @@ proptest! {
             cursor = end;
         }
 
-        let stock = part.max_radius() + nose + leave_x + 4.0;
+        let stock = part.max_radius() + nose + stock_to_leave + 4.0;
         let roughed = match rough(
             &part,
             &tool,
@@ -546,8 +676,8 @@ proptest! {
                 stock_outer_radius: stock,
                 stock_inner_radius: 0.0,
                 depth_of_cut: doc,
-                leave_x,
-                leave_z,
+                stock_to_leave,
+                stock_front_z: 0.0,
                 clearance: 0.4,
                 retract: 0.3,
             },
@@ -556,7 +686,7 @@ proptest! {
             Err(TurnError::InvalidInput(_)) => return Ok(()),
             Err(err) => return Err(TestCaseError::fail(err.to_string())),
         };
-        let limit = nose + leave_x.min(leave_z);
+        let limit = nose + stock_to_leave;
         let mut cursor = roughed.start;
         let mut samples = vec![cursor];
         for motion in &roughed.moves {

@@ -46,7 +46,7 @@
     }
   ],
   "operations": [
-    { "name": "face", "type": "face", "tool_id": 1, "step_z": 0.5, "feed": 150, "speed": { "css": 200 } },
+    { "name": "face", "type": "face", "tool_id": 1, "start_diameter": 50, "end_diameter": 0, "z": 0, "depth_of_cut": 0.5, "feed": 150, "speed": { "css": 200, "max_rpm": 3000} },
     {
       "name": "front_holes",
       "type": "live_drill",

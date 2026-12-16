@@ -1574,9 +1574,9 @@ Direct spindle speed is revolutions per minute.
     { "id": 1, "station": 1, "shape": "c80", "nose_radius": 0.8, "orientation_deg": 45, "hand": "right", "tip": "centre" }
   ],
   "operations": [
-    { "name": "face", "type": "face", "tool_id": 1, "step_z": 0.5, "feed": 150, "speed": { "css": 200 } },
-    { "name": "rough", "type": "rough", "tool_id": 1, "side": "outside", "depth_of_cut": 2.0, "leave_x": 0.3, "leave_z": 0.1, "feed": 250, "speed": { "css": 180 } },
-    { "name": "finish", "type": "finish", "tool_id": 1, "side": "outside", "feed": 120, "speed": { "rpm": 1500 } }
+    { "name": "face", "type": "face", "tool_id": 1, "start_diameter": 50, "end_diameter": 0, "z": 0, "depth_of_cut": 0.5, "feed": 150, "speed": { "css": 200, "max_rpm": 3000 } },
+    { "name": "rough", "type": "rough", "tool_id": 1, "side": "outside", "depth_of_cut": 2.0, "stock_to_leave": 0.2, "clearance": 2.0, "retract": 2.0, "feed": 250, "speed": { "css": 180, "max_rpm": 3000 } },
+    { "name": "finish", "type": "finish", "tool_id": 1, "side": "outside", "stock_to_leave": 0, "feed": 120, "speed": { "rpm": 1500 } }
   ],
   "tolerance": { "linear": 0.001, "chord": 0.01 },
   "clearance": 2.0
@@ -1589,7 +1589,7 @@ Direct spindle speed is revolutions per minute.
 | `source` | yes | Half-profile. `path` is relative to the job file or absolute, the same rules as a mill job (1 to 4096 bytes). |
 | `units` | yes | Only `mm`. |
 | `stock` | yes | Bar or tube, plus `front_allowance`. |
-| `spindle` | yes | `max_rpm`, positive and at most 100000. That value is the constant-surface-speed cap. Optional `c_axis` (boolean, default false). `true` builds spindle `main` with C axis id 0. |
+| `spindle` | yes | `max_rpm`, positive and at most 100000. It is the machine cap. A constant-surface-speed operation sets its own `max_rpm`, which cannot exceed this. Optional `c_axis` (boolean, default false). `true` builds spindle `main` with C axis id 0. |
 | `machine` | no | Haas limit profile. See [Machine](#machine). Without this block none of those limits are checked. |
 | `sub` | no | Second spindle. `max_rpm` (positive, at most 100000), `source` (the same shape as the job `source`), and `back_allowance` (`>= 0`, default 0). Adds IR spindle `sub` with no C axis, work zero 0 and `reversed` false. |
 | `tailstock` | no | Centre or quill at the finished face. `diameter` (positive) and `clearance` (`>= 0`, default 1). Lengths are millimetres. Not allowed together with `sub`. |
@@ -1673,7 +1673,7 @@ X and Z are an extent check only, because the work offset is not known. After ev
 ```
 
 ```json
-{ "name": "sub_face", "type": "face", "tool_id": 2, "spindle": "sub", "step_z": 0.5, "feed": 150, "speed": { "css": 160 } }
+{ "name": "sub_face", "type": "face", "tool_id": 2, "spindle": "sub", "start_diameter": 30, "end_diameter": 0, "z": 0, "depth_of_cut": 0.5, "feed": 150, "speed": { "css": 160, "max_rpm": 2500 } }
 ```
 
 `examples/subspindle.dxf` is an open half-profile from `(0, 0)` to `(0, 10)` to `(-20, 10)`: a Ø20 cylinder, 20 mm long, front face on the axis. The job stock is a Ø30 bar of that length. Main `front_allowance` is 1 and the main face steps 0.5. Sub `back_allowance` is 0.5 and the sub face steps 0.25. Main `max_rpm` is 3000 and sub `max_rpm` is 2500, so a CSS op on each spindle clamps at a different speed.
@@ -1784,7 +1784,7 @@ A live tool replaces the insert. Its keys are `id`, `station`, `live` (`axial` o
 
 `tip: "imaginary"` programs the theoretical sharp corner. The IR insert offset is `(dx, dz)` in `(X, Z)`, from [`Insert::tip_offset`](../crates/ir/src/turning.rs): `(-r·sign(sin o), -r·sign(cos o))`, with `sign(0) = 0`. The turning path stores that pair as `dz`, `dx`. At 45° both components are `−nose_radius`. At 135° `dx` is `−nose_radius` and `dz` is `+nose_radius`. `tip: "centre"` programs the nose centre.
 
-`speed` is either `{ "css": metres_per_minute }` or `{ "rpm": revolutions_per_minute }`, not both. CSS uses that operation's spindle `max_rpm` as its cap: the main spindle, or `sub.max_rpm` when the operation names `sub`. The speed is stored on the toolpath binding (spindle `main` or `sub`, head `turret1` on channel 0 and head `lower` on channel 1), not on the process-on parameters. A live cycle's binding stores no speed. Its `rpm` is the live-tool speed, not a turning-spindle speed. A wait stores no speed.
+`speed` is either `{ "css": metres_per_minute, "max_rpm": cap }` or `{ "rpm": revolutions_per_minute }`, not both. CSS without `max_rpm` is `css needs max_rpm`. That cap is the one the user sets for the operation. It is not taken from the spindle block, and it must be positive and no higher than that operation's spindle `max_rpm` (the main spindle, or `sub.max_rpm` when the operation names `sub`). A higher cap is `css max_rpm N is above spindle max_rpm M`. `max_rpm` on an `rpm` speed is `max_rpm is only used with css`. The speed is stored on the toolpath binding (spindle `main` or `sub`, head `turret1` on channel 0 and head `lower` on channel 1), not on the process-on parameters. A live cycle's binding stores no speed. Its `rpm` is the live-tool speed, not a turning-spindle speed. A wait stores no speed.
 
 Every cutting operation takes optional `spindle`: `main` (the default) or `sub`. `sub` needs the top-level `sub` block, or the error is `operation NAME: spindle sub needs a "sub" block`. Any other value is `operation NAME: unknown spindle \`X\``. `live_drill`, `live_slot`, `live_flat` and `live_mill` on `sub` are `operation NAME: live tooling on the sub-spindle is not supported`. A sub operation is generated from the sub profile and the sub stock (main diameters and length, front allowance `back_allowance`) and bound to spindle `sub`. Sub-spindle operations may use either channel.
 
@@ -1811,9 +1811,9 @@ An operation with `b_deg` emits `Event::HeadIndex` (`type` `head_index`) right a
 
 Operations, in cut order. Names are unique and non-empty.
 
-- `face` — `step_z` and `feed`. Optional `b_deg` when the head has `b_axis`. Passes run from the stock front (`+front_allowance` on `main`, `+back_allowance` on `sub`) to Z = 0. The radial feed starts at the stock outer radius plus `clearance` and ends at `−nose_radius` (one nose past the spindle axis). A centre tip is given a target radius of 0 because facing already shifts that end by `−nose_radius`. An imaginary tip is given `−nose_radius` directly.
-- `rough` — `side` (`outside` or `inside`), `depth_of_cut`, `leave_x`, `leave_z`, `feed`. Optional `b_deg` when the head has `b_axis`. The stock outer and inner radii are the bar or tube radii (a bar's inner radius is 0). Retract equals `clearance`. Longitudinal roughing stops at the first boundary it cannot pass.
-- `finish` — `side` and `feed`. Optional `b_deg` when the head has `b_axis`. `leave_x` and `leave_z` default to 0. The offset tolerance is `tolerance.linear`.
+- `face` — `start_diameter`, `end_diameter`, `z`, `depth_of_cut`, `feed` and `speed`. All are required. Optional `b_deg` when the head has `b_axis`. There is no shipped depth, diameter or Z. `z` is the finished face. Passes run from `z + front_allowance` (`back_allowance` on `sub`) down to `z`, in equal steps no larger than `depth_of_cut`. The radial feed starts at `start_diameter / 2` plus the job `clearance` and is cut to `end_diameter / 2`. `end_diameter` must be below `start_diameter` and at least 0. A centre tip is shifted by `−nose_radius`, so an end diameter of 0 programs the nose centre one nose past the axis and the nose wipes the centre. An imaginary tip uses `end_diameter / 2` as given, except 0, which is programmed at `−nose_radius` for the same wipe. That past-centre move is the only turning feed that crosses X = 0. A rapid that would enter the blank is refused (`operation NAME: rapid enters stock`) or written as a feed on the same line when it is the return.
+- `rough` — `side` (`outside` or `inside`), `depth_of_cut`, `stock_to_leave`, `clearance`, `retract`, `feed` and `speed`. All are required. A blank `stock_to_leave` is `missing \`stock_to_leave\``. Optional `b_deg` when the head has `b_axis`. `stock_to_leave` is **per side, measured normal to the finished profile** (a true offset of that curve). The same thickness is left on faces, tapers, arcs and diameters. It is not a diameter allowance and not an X-only shift. Zero is allowed and must be written; nothing is filled in when the field is absent. The stock outer and inner radii are the bar or tube radii (a bar's inner radius is 0). `clearance` is how far in front of the blank the pass rapids. `retract` is the radial pull-off before the return. Longitudinal roughing stops at the first boundary it cannot pass. Rapids stay outside the blank cylinder; a return that would cross it is a feed along the same line.
+- `finish` — `side`, `stock_to_leave`, `feed` and `speed`. All are required. Optional `b_deg` when the head has `b_axis`. `stock_to_leave` is the same per-side normal offset as rough. **0 finishes on size, and only when the user writes 0.** A blank field is `missing \`stock_to_leave\``, not a hidden zero. The offset tolerance is `tolerance.linear`. The pass follows the final profile. Its last cutting move ends on that profile (the nose on the surface when the allowance is 0, or one allowance off it when the allowance is positive). A tight concave feature whose parallel crosses itself is `stock to leave offset self-intersects` rather than a gouging move. An offset that would cross the spindle axis is `offset crosses the centreline`.
 
 Diameters in a thread, groove or part operation are job diameters. The cycle sees half of that number as a radius. A thread `depth` is already radial and is not halved. A drill `diameter` stays a diameter.
 
@@ -1846,7 +1846,7 @@ Diameters in a thread, groove or part operation are job diameters. The cycle see
 | `stepover_frac` | no | Axial step as a fraction of the insert width, in `(0, 1]`. Default `0.8`. |
 | `clearance` | no | Radial room outside the surface. Default `1.0`. |
 | `dwell_s` | no | Pause at the floor, seconds, `>= 0`. Default `0`. |
-| `feed`, `speed` | yes | `speed` is `{css}` or `{rpm}`, the same object as face, rough and finish. |
+| `feed`, `speed` | yes | `speed` is `{css, max_rpm}` or `{rpm}`, the same object as face, rough and finish. CSS without `max_rpm` is refused. |
 | `b_deg` | no | Head angle in degrees. Requires `head.b_axis`. Same field on `part`. |
 
 `part` plunges at `z` with the same left-corner convention. The bar radius is the stock outer radius. The insert width is the tool's width, not a job field, so the tool must be a groove insert (or any shape that carries `width`).
