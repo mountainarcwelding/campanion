@@ -204,7 +204,7 @@ struct App {
     import_open: bool,
     import_clash: bool,
     /// Job / Setup / Operations / Simulate / Export / Run, the commands under those tabs, and the
-    /// centers they draw under the viewport (including New Job). Off so Tooling / Material / Stage 3
+    /// centers they draw under the viewport (including New Job). Off so Tooling / Material / Parts / Ops / Simulation
     /// is the only tab row. The drawing code stays so this row can come back later.
     show_legacy_stage_tabs: bool,
 }
@@ -3273,7 +3273,13 @@ impl App {
             } else if active.is_some_and(|stage| stage.id == "material") {
                 self.material_menu(ui);
             } else {
-                ui.label(RichText::new("Empty. Filled in later.").color(theme::MUTED).size(12.0));
+                let note = match active.map(|stage| stage.id) {
+                    Some("parts") => "Parts placement and nesting - coming next",
+                    Some("ops") => "Operations timeline - coming next",
+                    Some("simulation") => "Simulation - coming next",
+                    _ => "Empty. Filled in later.",
+                };
+                ui.label(RichText::new(note).color(theme::MUTED).size(12.0));
             }
         });
     }

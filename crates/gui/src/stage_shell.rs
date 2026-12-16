@@ -1,7 +1,7 @@
 //! Placeholder stage shell. The tab row reads a [`StageSet`]; it does not name a process.
 //!
-//! Tooling, Stage 2 and Stage 3 are the default set. A later process definition can replace the
-//! set. Activating a stage only changes the active index.
+//! Tooling, Material, Parts, Ops, and Simulation are the default set. A later process definition
+//! can replace the set. Activating a stage only changes the active index.
 
 /// One stage in a process definition.
 ///
@@ -28,13 +28,15 @@ pub struct StageSet {
     pub stages: &'static [StageDef],
 }
 
-/// Placeholder definition: Tooling, then two generic stages. No process-specific names.
+/// Placeholder definition: Tooling, Material, Parts, Ops, Simulation.
 pub const DEFAULT_STAGE_SET: StageSet = StageSet {
     id: "default",
     stages: &[
         StageDef { id: "tooling", label: "Tooling", tools: &[], toolbar_items: &["Load", "View Saved Presets", "Save as Preset", "Reset"] },
         StageDef { id: "material", label: "Material", tools: &[], toolbar_items: &["View Saved Presets", "Confirm review"] },
-        StageDef { id: "stage-3", label: "Stage 3", tools: &[], toolbar_items: &["Tool E", "Tool F"] },
+        StageDef { id: "parts", label: "Parts", tools: &[], toolbar_items: &["Tool E", "Tool F"] },
+        StageDef { id: "ops", label: "Ops", tools: &[], toolbar_items: &[] },
+        StageDef { id: "simulation", label: "Simulation", tools: &[], toolbar_items: &[] },
     ],
 };
 
@@ -102,19 +104,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_set_is_tooling_then_two_generic_stages() {
+    fn default_set_is_tooling_material_parts_ops_simulation() {
         assert_eq!(DEFAULT_STAGE_SET.id, "default");
-        assert_eq!(DEFAULT_STAGE_SET.stages.len(), 3);
+        assert_eq!(DEFAULT_STAGE_SET.stages.len(), 5);
+        assert_eq!(DEFAULT_STAGE_SET.stages[0].id, "tooling");
         assert_eq!(DEFAULT_STAGE_SET.stages[0].label, "Tooling");
+        assert_eq!(DEFAULT_STAGE_SET.stages[1].id, "material");
         assert_eq!(DEFAULT_STAGE_SET.stages[1].label, "Material");
-        assert_eq!(DEFAULT_STAGE_SET.stages[2].label, "Stage 3");
+        assert_eq!(DEFAULT_STAGE_SET.stages[2].id, "parts");
+        assert_eq!(DEFAULT_STAGE_SET.stages[2].label, "Parts");
+        assert_eq!(DEFAULT_STAGE_SET.stages[3].id, "ops");
+        assert_eq!(DEFAULT_STAGE_SET.stages[3].label, "Ops");
+        assert_eq!(DEFAULT_STAGE_SET.stages[4].id, "simulation");
+        assert_eq!(DEFAULT_STAGE_SET.stages[4].label, "Simulation");
         for stage in DEFAULT_STAGE_SET.stages {
             assert!(stage.tools.is_empty());
-            assert!(!stage.toolbar_items.is_empty());
         }
-        assert_ne!(DEFAULT_STAGE_SET.stages[0].toolbar_items, DEFAULT_STAGE_SET.stages[1].toolbar_items);
-        assert_ne!(DEFAULT_STAGE_SET.stages[1].toolbar_items, DEFAULT_STAGE_SET.stages[2].toolbar_items);
         assert_eq!(DEFAULT_STAGE_SET.stages[0].toolbar_items, &["Load", "View Saved Presets", "Save as Preset", "Reset"]);
+        assert_eq!(DEFAULT_STAGE_SET.stages[2].toolbar_items, &["Tool E", "Tool F"]);
+        assert!(DEFAULT_STAGE_SET.stages[3].toolbar_items.is_empty());
+        assert!(DEFAULT_STAGE_SET.stages[4].toolbar_items.is_empty());
     }
 
     #[test]
@@ -165,9 +174,11 @@ mod tests {
             state.marker = "still".to_string();
         }
         assert!(shell.activate(0));
-        assert!(!shell.activate(3));
+        assert!(shell.activate(4));
+        assert_eq!(shell.active(), 4);
+        assert!(!shell.activate(5));
         assert!(!shell.activate(99));
-        assert_eq!(shell.active(), 0);
+        assert_eq!(shell.active(), 4);
         assert_eq!(shell.state(0).map(|state| state.marker.as_str()), Some("still"));
     }
 }
