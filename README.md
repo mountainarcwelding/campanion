@@ -206,7 +206,9 @@ A `campanion-fff/1` job names an STL (or a STEP part, converted through SolidCra
 `solidcraft-cli`), a machine profile whose extruder head has an `fff` block (nozzle and filament
 diameters, E mode, your start and end G-code), a `campanion-filament/1` file, an extruder post
 (`marlin_fff` or `prusa_fff`) and the process values. Nothing has a default: every missing value
-is listed and the job is refused. It prints perimeters, top and bottom skins (zigzag or monotonic
+is listed and the job is refused. Optional `process.extrusion_types` gives each extrusion type
+its own layer height, flow, speed, line width, fan and retraction; a blank stays blank. See
+[docs/fff.md](docs/fff.md). It prints perimeters, top and bottom skins (zigzag or monotonic
 tops), lines, grid or gyroid sparse infill, skirt and brim, with aligned, rear, nearest, seeded
 random or hinted seams, retraction with optional wipe, optional z-hop, fan by layer and minimum
 layer time, travel routed inside each island and round other islands, optional bridges (with your

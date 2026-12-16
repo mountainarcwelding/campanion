@@ -38,6 +38,9 @@ fn settings(bridges: Option<Bridges>) -> SliceSettings {
         support: None,
         measure_overhangs: false,
         wave: None,
+        infill_wall_overlap_mm: None,
+        infill_height: None,
+        bridge_line_width: None,
     }
 }
 
@@ -63,6 +66,7 @@ fn params(bridge: Option<BridgeParams>) -> PrintParams {
         support: None,
         gap_fill_speed: None,
         wave: None,
+        extrusion: None,
     }
 }
 

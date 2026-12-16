@@ -13,8 +13,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use campanion_fff::{
-    BridgeParams, Bridges, Brim, Cooling, FanPlan, GapFill, InfillPattern, OverhangSpeed, PrintParams, Seam, Skirt, SliceSettings, SliceWarning,
-    SlicedPrint, Speeds, Support, SupportPattern, SupportSpeeds, Temps, TopFill, Wave, WaveParams, Widths, build_program, verify_options,
+    BridgeParams, Bridges, Brim, CardSource, Cooling, ExtrusionType, ExtrusionTypeSet, FanPlan, GapFill, InfillPattern, LegacyBridge, LegacySources,
+    OverhangSpeed, PrintParams, Retraction, Seam, Skirt, SliceSettings, SliceWarning, SlicedPrint, Speeds, Support, SupportPattern, SupportSpeeds,
+    Temps, TopFill, TypeCard, Wave, WaveParams, Widths, apply_cards, build_program, migrate_legacy, refuse_unwired_combining, resolve_copies,
+    usage_for_job, validate_cards, verify_options,
 };
 use campanion_ir::{Document, verify_fff};
 use campanion_post::{EMode, FffPost, FffSetup, builtin_fff, builtin_fff_ids, compare_fff, load_fff_post, post_fff, read_back_fff};
@@ -263,6 +265,33 @@ pub struct Process {
     pub gap_fill_speed: Option<f64>,
     pub overhang_speeds: Vec<OverhangSpeed>,
     pub wave: Option<WaveParams>,
+    /// Per-type cards, when the job has `process.extrusion_types`. Resolved in `run_job` after
+    /// the filament is loaded, so a legacy migration can copy filament values the file contained.
+    pub extrusion_request: Option<ExtrusionRequest>,
+}
+
+/// A `process.extrusion_types` block after preset files have been read. Copy links are resolved
+/// once the legacy migration, if asked for, has filled the base cards.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtrusionRequest {
+    /// Fields written on each card. Blank fields do not erase a copy or a migration.
+    pub explicit: [TypeCard; 9],
+    /// Where each card copies from.
+    pub source: [CardSource; 9],
+    /// Present only when the key was in the file.
+    pub top_thickness_mm: Option<f64>,
+    /// Present only when the key was in the file.
+    pub bottom_thickness_mm: Option<f64>,
+    /// Present only when the key was in the file. Millimetres.
+    pub infill_wall_overlap_mm: Option<f64>,
+    /// Copy legacy process and filament values that the files actually contain, then apply `explicit`.
+    pub migrate: bool,
+    /// The top thickness key was present (the value may be 0).
+    pub saw_top_thickness: bool,
+    /// The bottom thickness key was present (the value may be 0).
+    pub saw_bottom_thickness: bool,
+    /// The card object was present, even if every field is blank.
+    pub present: [bool; 9],
 }
 
 /// A loaded FFF job.
@@ -277,7 +306,7 @@ pub struct FffJob {
     pub name: Option<String>,
 }
 
-fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
+fn parse_process(map: &Map<String, Value>, k: &mut Keys, base: &Path) -> Option<Process> {
     let p = "process.";
     k.allow(
         map,
@@ -306,19 +335,38 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
             "gap_fill",
             "overhang_speeds",
             "wave",
+            "extrusion_types",
         ],
         p,
     );
-    let layer_height = k.num(map, "layer_height", p);
-    let first_layer_height = k.num(map, "first_layer_height", p);
+    let extrusion_request = parse_extrusion_request(map, k, base);
+    let typed_only = extrusion_request.as_ref().is_some_and(|r| !r.migrate);
+    let forbid_legacy = |k: &mut Keys, key: &str| {
+        if typed_only && map.contains_key(key) {
+            k.bad.push(format!(
+                "process.{key} is set together with process.extrusion_types; remove it, or set extrusion_types.migrate_from_legacy to copy the legacy values"
+            ));
+        }
+    };
+    forbid_legacy(k, "layer_height");
+    forbid_legacy(k, "first_layer_height");
+    forbid_legacy(k, "line_width");
+    forbid_legacy(k, "top_layers");
+    forbid_legacy(k, "bottom_layers");
+    let layer_height = if typed_only { Some(0.2) } else { k.num(map, "layer_height", p) };
+    let first_layer_height = if typed_only { Some(0.2) } else { k.num(map, "first_layer_height", p) };
     let w_keys = ["external_perimeter", "perimeter", "infill", "solid", "top", "first_layer"];
-    let widths: Option<Vec<Option<f64>>> = k.obj(map, "line_width", p, true).map(|w| {
-        k.allow(w, &w_keys, "process.line_width.");
-        w_keys.iter().map(|key| k.num(w, key, "process.line_width.")).collect()
-    });
+    let widths: Option<Vec<Option<f64>>> = if typed_only {
+        Some(vec![Some(0.45); 6])
+    } else {
+        k.obj(map, "line_width", p, true).map(|w| {
+            k.allow(w, &w_keys, "process.line_width.");
+            w_keys.iter().map(|key| k.num(w, key, "process.line_width.")).collect()
+        })
+    };
     let perimeters = k.whole(map, "perimeters", p);
-    let top_layers = k.whole(map, "top_layers", p);
-    let bottom_layers = k.whole(map, "bottom_layers", p);
+    let top_layers = if typed_only { Some(0) } else { k.whole(map, "top_layers", p) };
+    let bottom_layers = if typed_only { Some(0) } else { k.whole(map, "bottom_layers", p) };
     let (mut density, mut angle) = (None, None);
     let mut pattern = None;
     let mut infill_anchor = None;
@@ -353,10 +401,19 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
         None => None,
     };
     let s_keys = ["perimeter", "external_perimeter", "infill", "solid", "top", "first_layer", "travel", "z"];
-    let speeds: Option<Vec<Option<f64>>> = k.obj(map, "speeds", p, true).map(|s| {
-        k.allow(s, &s_keys, "process.speeds.");
-        s_keys.iter().map(|key| k.num(s, key, "process.speeds.")).collect()
-    });
+    let speeds: Option<Vec<Option<f64>>> = if typed_only {
+        k.obj(map, "speeds", p, true).map(|s| {
+            k.allow(s, &["travel", "z"], "process.speeds.");
+            let travel = k.num(s, "travel", "process.speeds.");
+            let z = k.num(s, "z", "process.speeds.");
+            vec![Some(1.0), Some(1.0), Some(1.0), Some(1.0), Some(1.0), Some(1.0), travel, z]
+        })
+    } else {
+        k.obj(map, "speeds", p, true).map(|s| {
+            k.allow(s, &s_keys, "process.speeds.");
+            s_keys.iter().map(|key| k.num(s, key, "process.speeds.")).collect()
+        })
+    };
     let retract_min_travel = k.num(map, "retract_min_travel", p);
     let seam_text = k.text(map, "seam", p);
     let has = |key: &str| map.get(key).is_some_and(|v| !v.is_null());
@@ -421,7 +478,11 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
     let mut bridge = None;
     if let Some(bm) = k.obj(map, "bridge", p, false) {
         let bp = "process.bridge.";
-        k.allow(bm, &["internal", "flow_percent", "speed", "fan_percent"], bp);
+        if typed_only {
+            k.allow(bm, &["internal"], bp);
+        } else {
+            k.allow(bm, &["internal", "flow_percent", "speed", "fan_percent"], bp);
+        }
         let internal = match bm.get("internal") {
             Some(Value::Bool(b)) => Some(*b),
             None | Some(Value::Null) => {
@@ -433,27 +494,33 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
                 None
             }
         };
-        let flow = k.num(bm, "flow_percent", bp);
-        let speed = k.num(bm, "speed", bp);
-        let fan = k.num(bm, "fan_percent", bp);
-        if let Some(f) = flow
-            && !(f.is_finite() && f > 0.0)
-        {
-            k.bad.push("process.bridge.flow_percent must be more than 0".into());
-        }
-        if let Some(v) = speed
-            && !(v.is_finite() && v > 0.0)
-        {
-            k.bad.push("process.bridge.speed must be more than 0 mm/s".into());
-        }
-        if let Some(f) = fan
-            && !(f.is_finite() && (0.0..=100.0).contains(&f))
-        {
-            k.bad.push("process.bridge.fan_percent must be between 0 and 100".into());
-        }
-        if let (Some(internal), Some(flow), Some(speed), Some(fan)) = (internal, flow, speed, fan) {
-            bridges = Some(Bridges { internal });
-            bridge = Some(BridgeParams { flow_ratio: flow / 100.0, speed, fan: fan / 100.0 });
+        if typed_only {
+            if let Some(internal) = internal {
+                bridges = Some(Bridges { internal });
+            }
+        } else {
+            let flow = k.num(bm, "flow_percent", bp);
+            let speed = k.num(bm, "speed", bp);
+            let fan = k.num(bm, "fan_percent", bp);
+            if let Some(f) = flow
+                && !(f.is_finite() && f > 0.0)
+            {
+                k.bad.push("process.bridge.flow_percent must be more than 0".into());
+            }
+            if let Some(v) = speed
+                && !(v.is_finite() && v > 0.0)
+            {
+                k.bad.push("process.bridge.speed must be more than 0 mm/s".into());
+            }
+            if let Some(f) = fan
+                && !(f.is_finite() && (0.0..=100.0).contains(&f))
+            {
+                k.bad.push("process.bridge.fan_percent must be between 0 and 100".into());
+            }
+            if let (Some(internal), Some(flow), Some(speed), Some(fan)) = (internal, flow, speed, fan) {
+                bridges = Some(Bridges { internal });
+                bridge = Some(BridgeParams { flow_ratio: flow / 100.0, speed, fan: fan / 100.0 });
+            }
         }
     }
     let positive = |k: &mut Keys, v: Option<f64>, name: &str| {
@@ -481,8 +548,9 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
     let mut support_speeds = None;
     if let Some(sm) = k.obj(map, "support", p, false) {
         let sp = "process.support.";
-        k.allow(
-            sm,
+        let support_keys: &[&str] = if typed_only {
+            &["overhang_angle_deg", "pattern", "spacing", "angle_deg", "z_gap", "xy_gap", "interface_layers", "interface_spacing"]
+        } else {
             &[
                 "overhang_angle_deg",
                 "pattern",
@@ -495,9 +563,9 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
                 "interface_spacing",
                 "speed",
                 "interface_speed",
-            ],
-            sp,
-        );
+            ]
+        };
+        k.allow(sm, support_keys, sp);
         let angle = k.num(sm, "overhang_angle_deg", sp);
         let pattern = match k.text(sm, "pattern", sp) {
             Some("lines") => Some(SupportPattern::Lines),
@@ -510,13 +578,13 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
         };
         let spacing = k.num(sm, "spacing", sp);
         let line_angle = k.num(sm, "angle_deg", sp);
-        let line_width = k.num(sm, "line_width", sp);
+        let line_width = if typed_only { Some(0.45) } else { k.num(sm, "line_width", sp) };
         let z_gap = k.num(sm, "z_gap", sp);
         let xy_gap = k.num(sm, "xy_gap", sp);
         let interface_layers = k.whole(sm, "interface_layers", sp);
         let interface_spacing = k.num(sm, "interface_spacing", sp);
-        let speed = k.num(sm, "speed", sp);
-        let interface_speed = k.num(sm, "interface_speed", sp);
+        let speed = if typed_only { Some(1.0) } else { k.num(sm, "speed", sp) };
+        let interface_speed = if typed_only { Some(1.0) } else { k.num(sm, "interface_speed", sp) };
         for (v, n) in [
             (spacing, "process.support.spacing"),
             (line_width, "process.support.line_width"),
@@ -696,6 +764,9 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
             support,
             measure_overhangs: !overhang_speeds.is_empty(),
             wave,
+            infill_wall_overlap_mm: None,
+            infill_height: None,
+            bridge_line_width: None,
         },
         speeds: Speeds {
             perimeter: speed[0],
@@ -717,6 +788,195 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys) -> Option<Process> {
         gap_fill_speed,
         overhang_speeds,
         wave: wave_params,
+        extrusion_request,
+    })
+}
+
+fn parse_extrusion_request(map: &Map<String, Value>, k: &mut Keys, base: &Path) -> Option<ExtrusionRequest> {
+    let obj = k.obj(map, "extrusion_types", "process.", false)?;
+    k.allow(
+        obj,
+        &[
+            "migrate_from_legacy",
+            "top_thickness_mm",
+            "bottom_thickness_mm",
+            "infill_wall_overlap_mm",
+            "outer_wall",
+            "inner_wall",
+            "infill",
+            "top",
+            "bottom",
+            "bridge",
+            "overhang",
+            "support",
+            "first_layer",
+        ],
+        "process.extrusion_types.",
+    );
+    let migrate = match obj.get("migrate_from_legacy") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(v)) => *v,
+        Some(_) => {
+            k.bad.push("process.extrusion_types.migrate_from_legacy must be true or false".into());
+            false
+        }
+    };
+    let mut explicit = [TypeCard::blank(); 9];
+    let mut source = [CardSource::Own; 9];
+    let mut present = [false; 9];
+    for kind in ExtrusionType::ALL {
+        let path = format!("process.extrusion_types.{}.", kind.key());
+        let Some(card) = k.obj(obj, kind.key(), "process.extrusion_types.", false) else { continue };
+        present[kind.index()] = true;
+        let (fields, src) = parse_type_card(card, k, &path, base);
+        explicit[kind.index()] = fields;
+        source[kind.index()] = src;
+    }
+    let thickness = |key: &str, k: &mut Keys| -> (bool, Option<f64>) {
+        let saw = obj.contains_key(key);
+        if !saw {
+            if !migrate {
+                k.missing.push(format!("process.extrusion_types.{key}"));
+            }
+            return (false, None);
+        }
+        match obj.get(key) {
+            Some(Value::Null) => {
+                k.bad.push(format!("process.extrusion_types.{key} is null; a blank value is not used as 0 or any other number"));
+                (true, None)
+            }
+            _ => (true, k.num(obj, key, "process.extrusion_types.")),
+        }
+    };
+    let (saw_top_thickness, top_thickness_mm) = thickness("top_thickness_mm", k);
+    let (saw_bottom_thickness, bottom_thickness_mm) = thickness("bottom_thickness_mm", k);
+    let infill_wall_overlap_mm = if obj.contains_key("infill_wall_overlap_mm") {
+        match obj.get("infill_wall_overlap_mm") {
+            Some(Value::Null) => {
+                k.bad.push("process.extrusion_types.infill_wall_overlap_mm is null; a blank value is not used as 0 or any other number".into());
+                None
+            }
+            _ => k.num(obj, "infill_wall_overlap_mm", "process.extrusion_types."),
+        }
+    } else {
+        None
+    };
+    Some(ExtrusionRequest {
+        explicit,
+        source,
+        top_thickness_mm,
+        bottom_thickness_mm,
+        infill_wall_overlap_mm,
+        migrate,
+        saw_top_thickness,
+        saw_bottom_thickness,
+        present,
+    })
+}
+
+fn parse_type_card(map: &Map<String, Value>, k: &mut Keys, path: &str, base: &Path) -> (TypeCard, CardSource) {
+    k.allow(
+        map,
+        &["copy_from", "copy_from_preset", "layer_height_mm", "flow_percent", "speed_mm_s", "line_width_mm", "fan_percent", "retraction"],
+        path,
+    );
+    let copy_from = map.get("copy_from").and_then(Value::as_str);
+    let preset_path = map.get("copy_from_preset").and_then(Value::as_str);
+    if copy_from.is_some() && preset_path.is_some() {
+        k.bad.push(format!("{path}copy_from and copy_from_preset cannot both be set"));
+    }
+    if map.contains_key("copy_from") && copy_from.is_none() {
+        k.bad.push(format!("{path}copy_from must be an extrusion type name"));
+    }
+    if map.contains_key("copy_from_preset") && preset_path.is_none() {
+        k.bad.push(format!("{path}copy_from_preset must be a path"));
+    }
+    let mut fields = TypeCard::blank();
+    let num = |k: &mut Keys, key: &str| -> Option<f64> {
+        if !map.contains_key(key) {
+            return None;
+        }
+        k.num(map, key, path)
+    };
+    fields.layer_height_mm = num(k, "layer_height_mm");
+    fields.flow_percent = num(k, "flow_percent");
+    fields.speed_mm_s = num(k, "speed_mm_s");
+    fields.line_width_mm = num(k, "line_width_mm");
+    fields.fan_percent = num(k, "fan_percent");
+    if let Some(r) = k.obj(map, "retraction", path, false) {
+        k.allow(r, &["length_mm", "speed_mm_s"], &format!("{path}retraction."));
+        let mut one = |key: &str| if r.contains_key(key) { k.num(r, key, &format!("{path}retraction.")) } else { None };
+        fields.retraction = Retraction { length_mm: one("length_mm"), speed_mm_s: one("speed_mm_s") };
+    }
+    let source = if let Some(name) = copy_from {
+        match ExtrusionType::from_key(name) {
+            Some(kind) => CardSource::Type(kind),
+            None => {
+                k.bad.push(format!("{path}copy_from `{name}` is not an extrusion type"));
+                CardSource::Own
+            }
+        }
+    } else if let Some(rel) = preset_path {
+        match read_type_preset(&base.join(rel)) {
+            Ok(card) => CardSource::Preset(card),
+            Err(err) => {
+                k.bad.push(format!("{path}copy_from_preset: {err}"));
+                CardSource::Own
+            }
+        }
+    } else {
+        CardSource::Own
+    };
+    (fields, source)
+}
+
+/// A user-saved `campanion-fff-type/1` file. Omitted keys stay blank. No number is filled in.
+fn read_type_preset(path: &Path) -> Result<TypeCard, String> {
+    let text = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
+    let value: Value = serde_json::from_str(&text).map_err(|err| format!("{}: {err}", path.display()))?;
+    let map = value.as_object().ok_or_else(|| format!("{}: preset must be a JSON object", path.display()))?;
+    if map.get("format").and_then(Value::as_str) != Some("campanion-fff-type/1") {
+        return Err(format!("{}: format must be `campanion-fff-type/1`", path.display()));
+    }
+    for key in map.keys() {
+        if !["format", "name", "note", "layer_height_mm", "flow_percent", "speed_mm_s", "line_width_mm", "fan_percent", "retraction"]
+            .contains(&key.as_str())
+        {
+            return Err(format!("{}: unknown field {key}", path.display()));
+        }
+    }
+    let num = |key: &str| -> Result<Option<f64>, String> {
+        match map.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v.as_f64().filter(|n| n.is_finite()).map(Some).ok_or_else(|| format!("{}: {key} must be a number", path.display())),
+        }
+    };
+    let mut retraction = Retraction::blank();
+    if let Some(r) = map.get("retraction") {
+        let r = r.as_object().ok_or_else(|| format!("{}: retraction must be an object", path.display()))?;
+        for key in r.keys() {
+            if key != "length_mm" && key != "speed_mm_s" {
+                return Err(format!("{}: retraction: unknown field {key}", path.display()));
+            }
+        }
+        let one = |key: &str| -> Result<Option<f64>, String> {
+            match r.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(v) => {
+                    v.as_f64().filter(|n| n.is_finite()).map(Some).ok_or_else(|| format!("{}: retraction.{key} must be a number", path.display()))
+                }
+            }
+        };
+        retraction.length_mm = one("length_mm")?;
+        retraction.speed_mm_s = one("speed_mm_s")?;
+    }
+    Ok(TypeCard {
+        layer_height_mm: num("layer_height_mm")?,
+        flow_percent: num("flow_percent")?,
+        speed_mm_s: num("speed_mm_s")?,
+        line_width_mm: num("line_width_mm")?,
+        fan_percent: num("fan_percent")?,
+        retraction,
     })
 }
 
@@ -773,7 +1033,7 @@ pub fn parse_job(text: &str, base: &Path) -> Result<FffJob, CliError> {
         None => None,
     };
     let process = match k.obj(map, "process", "", true) {
-        Some(p) => parse_process(p, &mut k),
+        Some(p) => parse_process(p, &mut k, base),
         None => None,
     };
     k.finish("job")?;
@@ -829,6 +1089,115 @@ fn load_mesh(path: &Path) -> Result<campanion_mesh::Mesh, CliError> {
     campanion_mesh::parse_stl(&bytes).map_err(|err| CliError::run(format!("{}: STL: {err}", path.display())))
 }
 
+fn legacy_sources(job: &FffJob, filament: &Filament) -> LegacySources {
+    let s = &job.process.settings;
+    let speed = job.process.speeds;
+    LegacySources {
+        layer_height: Some(s.layer_height),
+        first_layer_height: Some(s.first_layer_height),
+        external_perimeter_width: Some(s.widths.external_perimeter),
+        perimeter_width: Some(s.widths.perimeter),
+        infill_width: Some(s.widths.infill),
+        solid_width: Some(s.widths.solid),
+        top_width: Some(s.widths.top),
+        first_layer_width: Some(s.widths.first_layer),
+        perimeter_speed: Some(speed.perimeter),
+        external_perimeter_speed: Some(speed.external_perimeter),
+        infill_speed: Some(speed.infill),
+        solid_speed: Some(speed.solid),
+        top_speed: Some(speed.top),
+        first_layer_speed: Some(speed.first_layer),
+        retract_length: Some(filament.retract_length),
+        retract_speed: Some(filament.retract_speed),
+        fan_first_layer_percent: Some(filament.fan.first_layer * 100.0),
+        fan_normal_percent: Some(filament.fan.normal * 100.0),
+        bridge: job.process.bridge.map(|b| LegacyBridge { flow_percent: b.flow_ratio * 100.0, speed: b.speed, fan_percent: b.fan * 100.0 }),
+        support_line_width: s.support.map(|sp| sp.line_width),
+        support_speed: job.process.support.map(|sp| sp.support),
+        support_interface_speed: job.process.support.map(|sp| sp.interface),
+        top_layers: Some(s.top_layers),
+        bottom_layers: Some(s.bottom_layers),
+        has_overhang_table: !job.process.overhang_speeds.is_empty(),
+    }
+}
+
+/// Resolve per-type cards onto a copy of the process. Legacy jobs (no `extrusion_types`) are returned unchanged.
+fn prepare_extrusion(
+    job: &FffJob,
+    filament: &Filament,
+    nozzle_max_layer_height_mm: Option<f64>,
+) -> Result<(SliceSettings, Speeds, Option<BridgeParams>, Option<SupportSpeeds>, Option<campanion_fff::ExtrusionProgram>, Vec<String>), CliError> {
+    let Some(req) = &job.process.extrusion_request else {
+        return Ok((job.process.settings.clone(), job.process.speeds, job.process.bridge, job.process.support, None, Vec::new()));
+    };
+    if req.present[ExtrusionType::Overhang.index()] && !job.process.overhang_speeds.is_empty() {
+        return Err(CliError::invalid(
+            "process.overhang_speeds and process.extrusion_types.overhang are both set; use one. The table is not copied onto the overhang card",
+        ));
+    }
+    let mut base = if req.migrate {
+        migrate_legacy(&legacy_sources(job, filament)).map_err(|err| CliError::invalid(err.to_string()))?
+    } else {
+        ExtrusionTypeSet::blank()
+    };
+    if req.saw_top_thickness {
+        base.top_thickness_mm = req.top_thickness_mm;
+    }
+    if req.saw_bottom_thickness {
+        base.bottom_thickness_mm = req.bottom_thickness_mm;
+    }
+    if req.infill_wall_overlap_mm.is_some() {
+        base.infill_wall_overlap_mm = req.infill_wall_overlap_mm;
+    }
+    let set = resolve_copies(&base, &req.explicit, &req.source).map_err(|err| CliError::invalid(err.to_string()))?;
+    let top_prints = set.top_thickness_mm.is_some_and(|t| t > 0.0);
+    let bottom_prints = set.bottom_thickness_mm.is_some_and(|t| t > 0.0);
+    let usage = usage_for_job(
+        job.process.settings.perimeters,
+        job.process.settings.infill_density > 0.0,
+        top_prints,
+        bottom_prints,
+        job.process.settings.bridges.is_some(),
+        job.process.settings.support.is_some(),
+        req.present[ExtrusionType::Overhang.index()],
+    );
+    validate_cards(&set, &usage, nozzle_max_layer_height_mm).map_err(|err| CliError::invalid(err.to_string()))?;
+    refuse_unwired_combining(&set, &usage).map_err(|err| CliError::invalid(err.to_string()))?;
+    let applied = apply_cards(&set, &usage).map_err(|err| CliError::invalid(err.to_string()))?;
+    let mut settings = job.process.settings.clone();
+    settings.layer_height = applied.layer_height;
+    settings.first_layer_height = applied.first_layer_height;
+    settings.widths = applied.widths;
+    settings.top_layers = applied.top_layers;
+    settings.bottom_layers = applied.bottom_layers;
+    settings.infill_height = applied.infill_height;
+    settings.infill_wall_overlap_mm = applied.infill_wall_overlap_mm;
+    settings.bridge_line_width = applied.bridge_line_width;
+    settings.measure_overhangs = !job.process.overhang_speeds.is_empty() || req.present[ExtrusionType::Overhang.index()];
+    if let Some(width) = applied.support_line_width
+        && let Some(support) = settings.support.as_mut()
+    {
+        support.line_width = width;
+    }
+    let mut speeds = job.process.speeds;
+    speeds.external_perimeter = applied.external_perimeter_speed;
+    speeds.perimeter = applied.perimeter_speed;
+    speeds.infill = applied.infill_speed;
+    speeds.solid = applied.solid_speed;
+    speeds.top = applied.top_speed;
+    speeds.first_layer = applied.first_layer_speed;
+    let bridge = applied.bridge.or(job.process.bridge);
+    let support_speeds = applied.support_speed.map(|speed| SupportSpeeds { support: speed, interface: speed }).or(job.process.support);
+    let mut warnings = vec![
+        "filament fan is not used; each extrusion type sets its own fan_percent".to_string(),
+        "filament retraction is not used for printing moves; each extrusion type sets its own retraction".to_string(),
+    ];
+    if filament.fan.from_layer > 1 {
+        warnings.push(format!("filament fan.from_layer is {}; per-type fans do not keep that layer schedule", filament.fan.from_layer));
+    }
+    Ok((settings, speeds, bridge, support_speeds, Some(applied.program), warnings))
+}
+
 /// Run an FFF job end to end. `base` resolves relative paths.
 pub fn run_job(job: &FffJob, base: &Path, store: &ProfileStore) -> Result<FffOutput, CliError> {
     let machine = profiles::load_job_ref(&job.machine, store)?;
@@ -877,8 +1246,8 @@ pub fn run_job(job: &FffJob, base: &Path, store: &ProfileStore) -> Result<FffOut
         Placement::At(p) => p,
     };
     let shift = [target[0] - (min.x + max.x) / 2.0, target[1] - (min.y + max.y) / 2.0];
-    let settings = &job.process.settings;
-    let mut warnings = Vec::new();
+    let (settings, speeds, bridge, support_speeds, extrusion, mut warnings) = prepare_extrusion(job, &filament, fff.max_layer_height)?;
+    let settings = &settings;
     let w = settings.widths;
     for (name, width) in [
         ("external_perimeter", w.external_perimeter),
@@ -900,19 +1269,25 @@ pub fn run_job(job: &FffJob, base: &Path, store: &ProfileStore) -> Result<FffOut
     let params = PrintParams {
         filament_diameter: filament.diameter,
         flow_multiplier: filament.flow_multiplier,
-        retract_length: filament.retract_length,
-        retract_speed: filament.retract_speed,
+        retract_length: extrusion
+            .map(|program| {
+                program.enabled.iter().zip(program.motion.iter()).filter(|(on, _)| **on).map(|(_, m)| m.retract_length_mm).fold(0.0, f64::max)
+            })
+            .unwrap_or(filament.retract_length),
+        retract_speed: extrusion
+            .and_then(|program| program.enabled.iter().zip(program.motion.iter()).find(|(on, _)| **on).map(|(_, m)| m.retract_speed_mm_s))
+            .unwrap_or(filament.retract_speed),
         retract_min_travel: job.process.retract_min_travel,
         zhop: job.process.zhop,
         approach_height: job.process.approach_height,
         end_lift: job.process.end_lift,
         wipe: job.process.wipe,
-        bridge: job.process.bridge,
+        bridge,
         overhang_speeds: job.process.overhang_speeds.clone(),
-        support: job.process.support,
+        support: support_speeds,
         gap_fill_speed: job.process.gap_fill_speed,
         wave: job.process.wave,
-        speeds: job.process.speeds,
+        speeds,
         temps: Temps {
             nozzle: filament.nozzle_temp,
             nozzle_first_layer: filament.nozzle_temp_first_layer,
@@ -922,6 +1297,7 @@ pub fn run_job(job: &FffJob, base: &Path, store: &ProfileStore) -> Result<FffOut
         fan: filament.fan,
         cooling: filament.cooling,
         max_volumetric: fff.max_volumetric_speed,
+        extrusion,
     };
     let program = build_program(&print, &params, job.name.clone()).map_err(|err| CliError::invalid(format!("program: {err}")))?;
     let options = verify_options(settings, &params, bed, z_max);

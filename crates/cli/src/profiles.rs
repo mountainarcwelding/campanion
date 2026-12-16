@@ -200,6 +200,9 @@ pub struct HeadFff {
     pub max_volumetric_speed: Option<f64>,
     /// Printer model for the Prusa `M862.3` check, when entered.
     pub printer_model: Option<String>,
+    /// Tallest layer height this nozzle may print, millimetres, when entered. Blank refuses
+    /// any per-type layer height above the finest in the job (combining layers).
+    pub max_layer_height: Option<f64>,
 }
 
 /// How a head hands over to another head. Every line and number is user-entered; CAMpanion
@@ -1172,8 +1175,12 @@ fn parse_head(value: &Value, scale: f64, index: usize, version: Version) -> Resu
 /// Every missing key is listed at once.
 fn parse_head_fff(value: &Value, scale: f64, what: &str) -> Result<HeadFff, String> {
     let map = object(value, what).map_err(|err| err.to_string())?;
-    check_keys(map, &["nozzle_diameter", "filament_diameter", "e_mode", "start_gcode", "end_gcode", "max_volumetric_speed", "printer_model"], what)
-        .map_err(|err| err.to_string())?;
+    check_keys(
+        map,
+        &["nozzle_diameter", "filament_diameter", "e_mode", "start_gcode", "end_gcode", "max_volumetric_speed", "printer_model", "max_layer_height"],
+        what,
+    )
+    .map_err(|err| err.to_string())?;
     let missing: Vec<String> = ["nozzle_diameter", "filament_diameter", "e_mode", "start_gcode", "end_gcode"]
         .iter()
         .filter(|key| !map.contains_key(**key))
@@ -1215,7 +1222,12 @@ fn parse_head_fff(value: &Value, scale: f64, what: &str) -> Result<HeadFff, Stri
     if printer_model.as_deref().is_some_and(|m| m.contains('"')) {
         return Err(format!("{what}.printer_model must not contain quotes"));
     }
-    Ok(HeadFff { nozzle_diameter, filament_diameter, e_mode, start_gcode, end_gcode, max_volumetric_speed, printer_model })
+    let max_layer_height = match optional_length(map, "max_layer_height", scale).map_err(|err| format!("{what}.{err}"))? {
+        Some(v) if v > 0.0 => Some(v),
+        Some(_) => return Err(format!("{what}.max_layer_height must be positive")),
+        None => None,
+    };
+    Ok(HeadFff { nozzle_diameter, filament_diameter, e_mode, start_gcode, end_gcode, max_volumetric_speed, printer_model, max_layer_height })
 }
 
 fn fff_to_json(fff: &HeadFff, scale: f64) -> Value {
@@ -1230,6 +1242,9 @@ fn fff_to_json(fff: &HeadFff, scale: f64) -> Value {
     }
     if let Some(model) = &fff.printer_model {
         map.insert("printer_model".to_string(), json!(model));
+    }
+    if let Some(v) = fff.max_layer_height {
+        map.insert("max_layer_height".to_string(), json!(v / scale));
     }
     Value::Object(map)
 }

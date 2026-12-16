@@ -33,6 +33,9 @@ fn settings() -> SliceSettings {
         support: None,
         measure_overhangs: false,
         wave: None,
+        infill_wall_overlap_mm: None,
+        infill_height: None,
+        bridge_line_width: None,
     }
 }
 

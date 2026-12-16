@@ -123,6 +123,14 @@ pub struct SliceSettings {
     pub measure_overhangs: bool,
     /// Wave overhangs. `None` prints overhangs as before (skin, bridges or supports).
     pub wave: Option<Wave>,
+    /// Extra overlap of infill into the inner wall, millimetres. `None` adds none: the infill
+    /// area still ends at the inside edge of the last wall. Set when wall and infill widths differ.
+    pub infill_wall_overlap_mm: Option<f64>,
+    /// Sparse-infill bead height when it is a whole multiple of [`Self::layer_height`]. `None`
+    /// prints infill on every layer at `layer_height`.
+    pub infill_height: Option<f64>,
+    /// Bridge bead width. `None` uses the solid width.
+    pub bridge_line_width: Option<f64>,
 }
 
 /// Wave overhangs: horizontal overhangs filled with fronts grown outward from the supported
@@ -303,6 +311,25 @@ impl SliceSettings {
         }
         if let Some(wv) = self.wave {
             wv.validate()?;
+        }
+        if let Some(overlap) = self.infill_wall_overlap_mm
+            && !(overlap.is_finite() && overlap >= 0.0)
+        {
+            return Err(invalid("infill_wall_overlap_mm must be zero or more"));
+        }
+        if let Some(ih) = self.infill_height {
+            pos(ih, "infill_height")?;
+            let ratio = ih / self.layer_height;
+            let nearest = ratio.round();
+            if nearest < 1.0 || (ih - nearest * self.layer_height).abs() > 1e-4 {
+                return Err(invalid(format!("infill_height ({ih} mm) must be a whole number of layer_height ({} mm)", self.layer_height)));
+            }
+        }
+        if let Some(w) = self.bridge_line_width {
+            pos(w, "bridge_line_width")?;
+            if w < self.layer_height {
+                return Err(invalid("bridge_line_width is below layer_height; the bead model needs width >= height"));
+            }
         }
         if let Seam::Hint { point } = self.seam
             && !(point[0].is_finite() && point[1].is_finite())

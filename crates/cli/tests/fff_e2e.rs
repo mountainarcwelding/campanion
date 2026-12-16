@@ -767,3 +767,163 @@ fn wave_options_refuse_missing_or_bad_values() {
         assert!(text(&out).contains(needle), "{name}: {}", text(&out));
     }
 }
+
+fn type_card(height: f64, flow: f64, speed: f64, width: f64, fan: f64) -> Value {
+    json!({
+        "layer_height_mm": height,
+        "flow_percent": flow,
+        "speed_mm_s": speed,
+        "line_width_mm": width,
+        "fan_percent": fan,
+        "retraction": { "length_mm": 0.4, "speed_mm_s": 30.0 }
+    })
+}
+
+fn drop_legacy_motion(process: &mut serde_json::Map<String, Value>) {
+    process.remove("layer_height");
+    process.remove("first_layer_height");
+    process.remove("line_width");
+    process.remove("top_layers");
+    process.remove("bottom_layers");
+    let speeds = process.get_mut("speeds").and_then(Value::as_object_mut).unwrap();
+    let travel = speeds.get("travel").cloned().unwrap();
+    let z = speeds.get("z").cloned().unwrap();
+    speeds.clear();
+    speeds.insert("travel".into(), travel);
+    speeds.insert("z".into(), z);
+}
+
+/// First long extrusion of `feature` above layer 0: `(F, filament mm per path mm)`.
+fn bead_sample(gcode: &str, feature: &str) -> Option<(f64, f64)> {
+    let mut layer = 0i32;
+    let mut current = String::new();
+    let mut e = 0.0;
+    let mut xy: Option<(f64, f64)> = None;
+    for line in gcode.lines() {
+        if let Some(rest) = line.strip_prefix(";LAYER ") {
+            layer = rest.split_whitespace().next().unwrap_or("0").parse().unwrap_or(0);
+            e = 0.0;
+        } else if let Some(rest) = line.strip_prefix(";FEATURE ") {
+            current = rest.trim().to_string();
+        } else if layer > 0 && current == feature && line.starts_with("G1 ") {
+            let mut x = None;
+            let mut y = None;
+            let mut next_e = None;
+            let mut f = None;
+            for word in line.split_whitespace().skip(1) {
+                let (axis, num) = word.split_at(1);
+                let n: f64 = num.parse().unwrap_or(f64::NAN);
+                match axis {
+                    "X" => x = Some(n),
+                    "Y" => y = Some(n),
+                    "E" => next_e = Some(n),
+                    "F" => f = Some(n),
+                    _ => {}
+                }
+            }
+            let nx = x.or(xy.map(|p| p.0));
+            let ny = y.or(xy.map(|p| p.1));
+            if let (Some(nx), Some(ny), Some(ne), Some(f), Some((px, py))) = (nx, ny, next_e, f, xy) {
+                let d = ((nx - px).powi(2) + (ny - py).powi(2)).sqrt();
+                let de = ne - e;
+                if d > 0.5 && de > 0.0 {
+                    return Some((f, de / d));
+                }
+            }
+            if let Some(ne) = next_e {
+                e = ne;
+            }
+            if x.is_some() || y.is_some() {
+                xy = Some((x.or(xy.map(|p| p.0)).unwrap_or(0.0), y.or(xy.map(|p| p.1)).unwrap_or(0.0)));
+            }
+        } else if line.starts_with("G0 ") || line.starts_with("G1 ") {
+            let mut x = None;
+            let mut y = None;
+            let mut next_e = None;
+            for word in line.split_whitespace().skip(1) {
+                let (axis, num) = word.split_at(1);
+                let n: f64 = num.parse().unwrap_or(f64::NAN);
+                match axis {
+                    "X" => x = Some(n),
+                    "Y" => y = Some(n),
+                    "E" => next_e = Some(n),
+                    _ => {}
+                }
+            }
+            if let Some(ne) = next_e {
+                e = ne;
+            }
+            if let (Some(x), Some(y)) = (x, y) {
+                xy = Some((x, y));
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn per_type_cards_change_gcode_and_blanks_are_refused_by_name() {
+    let dir = tmp("types-blank");
+    let job = cube_job(&dir, "marlin_fff", |job, _, _| {
+        let process = job["process"].as_object_mut().unwrap();
+        drop_legacy_motion(process);
+        process.insert(
+            "extrusion_types".into(),
+            json!({
+                "top_thickness_mm": 0.4,
+                "bottom_thickness_mm": 0.4,
+                "outer_wall": { "layer_height_mm": 0.2, "flow_percent": 100, "line_width_mm": 0.45, "fan_percent": 30,
+                    "retraction": { "length_mm": 0.4, "speed_mm_s": 30 } }
+            }),
+        );
+    });
+    let msg = text(&run(&["fff", job.to_str().unwrap()]));
+    assert!(msg.contains("outer_wall.speed_mm_s is blank"), "{msg}");
+    assert!(msg.contains("not used as 0"), "{msg}");
+    assert!(msg.contains("inner_wall.layer_height_mm is blank"), "{msg}");
+
+    let dir = tmp("types-migrate");
+    let job = cube_job(&dir, "marlin_fff", |job, _, _| {
+        job["process"]["extrusion_types"] = json!({ "migrate_from_legacy": true });
+    });
+    let msg = text(&run(&["fff", job.to_str().unwrap()]));
+    assert!(msg.contains("outer_wall.flow_percent is blank"), "{msg}");
+    assert!(msg.contains("not used as 0"), "{msg}");
+
+    let dir = tmp("types-gcode");
+    box_stl(&dir.join("part.stl"), [20.0, 20.0, 4.0]);
+    let outer = type_card(0.2, 100.0, 25.0, 0.45, 30.0);
+    let job = cube_job(&dir, "marlin_fff", |job, machine, filament| {
+        job["model"] = json!("part.stl");
+        filament.as_object_mut().unwrap().remove("cooling");
+        machine["heads"][0]["fff"]["max_layer_height"] = json!(0.28);
+        let process = job["process"].as_object_mut().unwrap();
+        drop_legacy_motion(process);
+        process.insert(
+            "extrusion_types".into(),
+            json!({
+                "top_thickness_mm": 0.4,
+                "bottom_thickness_mm": 0.4,
+                "outer_wall": outer,
+                "inner_wall": { "copy_from": "outer_wall" },
+                "infill": type_card(0.2, 150.0, 80.0, 0.45, 100.0),
+                "top": type_card(0.2, 100.0, 35.0, 0.45, 80.0),
+                "bottom": type_card(0.2, 100.0, 30.0, 0.45, 40.0),
+                "first_layer": type_card(0.2, 100.0, 15.0, 0.5, 0.0)
+            }),
+        );
+    });
+    let out = run(&["fff", job.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out));
+    let gcode = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(gcode.contains("M107\n"), "{gcode}");
+    assert!(gcode.contains("M106 S77\n"), "outer fan 30% -> S77:\n{gcode}");
+    assert!(gcode.contains("M106 S255\n"), "infill fan 100%:\n{gcode}");
+    let outer_bead = bead_sample(&gcode, "external_perimeter").expect("outer bead");
+    let inner_bead = bead_sample(&gcode, "perimeter").expect("inner bead");
+    let infill_bead = bead_sample(&gcode, "infill").expect("infill bead");
+    assert!((outer_bead.0 - 25.0 * 60.0).abs() < 1e-6, "outer F {}", outer_bead.0);
+    assert!((inner_bead.0 - 25.0 * 60.0).abs() < 1e-6, "copy_from should give the inner wall the outer speed, F {}", inner_bead.0);
+    assert!((infill_bead.0 - 80.0 * 60.0).abs() < 1e-6, "infill F {}", infill_bead.0);
+    assert!((infill_bead.1 / outer_bead.1 - 1.5).abs() < 1e-3, "infill flow 150% vs outer 100%: {} vs {}", infill_bead.1, outer_bead.1);
+}

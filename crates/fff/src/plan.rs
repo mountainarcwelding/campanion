@@ -87,12 +87,14 @@ pub struct PrintPath {
     pub support: Vec<f64>,
     /// For wave fronts: `(region, front index)`. Fronts of one region print in index order.
     pub front: Option<(u32, u32)>,
+    /// Bead height for extrusion volume when it is not this layer's height. `None` uses the layer.
+    pub bead_height: Option<f64>,
 }
 
 impl PrintPath {
     /// A constant-width, fully supported path.
     pub fn new(kind: PathKind, width: f64, points: Vec<P2>, closed: bool) -> Self {
-        Self { kind, width, points, closed, widths: Vec::new(), support: Vec::new(), front: None }
+        Self { kind, width, points, closed, widths: Vec::new(), support: Vec::new(), front: None, bead_height: None }
     }
 }
 
@@ -261,7 +263,13 @@ pub fn slice(mesh: &Mesh, settings: &SliceSettings, shift_xy: [f64; 2]) -> Resul
             match island_paths(island, index, top, h, settings, &raw, plan, i as u32, &mut warnings) {
                 Ok(Some(part)) => parts.push(part),
                 Ok(None) => {}
-                Err(err) => warnings.push(SliceWarning::Skipped { layer: index, message: err.to_string() }),
+                Err(err) => {
+                    // An overlap that swallows the wall is not a skipped island: refuse the slice.
+                    if err.to_string().contains("infill_wall_overlap_mm") {
+                        return Err(err);
+                    }
+                    warnings.push(SliceWarning::Skipped { layer: index, message: err.to_string() });
+                }
             }
         }
         order_parts(parts, index, &mut cursor, &mut last_seam, settings.seam, &mut paths);
@@ -459,7 +467,17 @@ fn island_paths(
         }
     }
     let walls: Vec<PrintPath> = walls_by_ring.into_iter().rev().flatten().collect();
-    let mut fill_area = offset_island(island, distance + last_spacing / 2.0)?;
+    // The infill area ends at the inside edge of the last wall, then steps back toward the wall
+    // by the user's overlap (millimetres). Zero overlap is that inside edge.
+    let overlap = s.infill_wall_overlap_mm.unwrap_or(0.0);
+    let inset = distance + last_spacing / 2.0 - overlap;
+    if inset < 0.0 {
+        return Err(invalid(format!(
+            "infill_wall_overlap_mm ({overlap} mm) is larger than the wall inset ({:.3} mm)",
+            distance + last_spacing / 2.0
+        )));
+    }
+    let mut fill_area = offset_island(island, inset)?;
     if wave.is_some() && !fill_area.is_empty() {
         fill_area = islands_of(&subtract_all(&regions_of(&fill_area)?, &regions_of(handled)?)?);
     }
@@ -573,7 +591,8 @@ fn fill_paths(
         fills.extend(scan_pass(area, layer, h, s, raw, angle, &[PathKind::Bridge], 1.0, &ctx, &mut over_air));
     }
     let sparse_from = fills.len();
-    if s.infill_density > 0.0 {
+    let sparse = sparse_infill(layer, s);
+    if s.infill_density > 0.0 && !matches!(sparse, SparseInfill::Skip) {
         match s.infill_pattern {
             InfillPattern::Lines => fills.extend(scan_pass(area, layer, h, s, raw, layer_angle, &[PathKind::Infill], 1.0, &ctx, &mut over_air)),
             InfillPattern::Grid => {
@@ -583,6 +602,11 @@ fn fill_paths(
                 }
             }
             InfillPattern::Gyroid => fills.extend(gyroid_pass(area, layer, z, h, s, raw, &ctx)?),
+        }
+        if let SparseInfill::Tall(ih) = sparse {
+            for path in fills.iter_mut().skip(sparse_from) {
+                path.bead_height = Some(ih);
+            }
         }
     }
     if let Some(max_len) = s.infill_anchor
@@ -980,6 +1004,31 @@ fn neighbour_sets(
     (above, below)
 }
 
+/// Whether sparse infill is printed on this layer, and at what bead height.
+enum SparseInfill {
+    /// No sparse infill on this fine layer (a taller infill bead covers it).
+    Skip,
+    /// Print at the layer height.
+    Layer,
+    /// Print at this taller bead height.
+    Tall(f64),
+}
+
+/// Infill taller than the fine layer is printed on every Nth layer, at N times the height.
+/// Layer 0 keeps the first-layer height.
+fn sparse_infill(layer: usize, s: &SliceSettings) -> SparseInfill {
+    let Some(ih) = s.infill_height else { return SparseInfill::Layer };
+    if layer == 0 {
+        return SparseInfill::Layer;
+    }
+    let n = (ih / s.layer_height).round();
+    if n < 2.0 {
+        return SparseInfill::Layer;
+    }
+    let step = n as usize;
+    if step == 0 || !layer.is_multiple_of(step) { SparseInfill::Skip } else { SparseInfill::Tall(ih) }
+}
+
 /// Scan-line fill of `kinds` at `angle_deg`, line spacing scaled by `spacing_scale`.
 #[allow(clippy::too_many_arguments)]
 fn scan_pass(
@@ -1017,7 +1066,8 @@ fn scan_pass(
     let mut out = Vec::new();
     for &kind in kinds {
         let width = crate::program::width_of(kind, layer, s);
-        let mut spacing = bead_spacing(width, h) * spacing_scale;
+        let bead_h = if kind == PathKind::Infill { s.infill_height.filter(|_| layer > 0).unwrap_or(h) } else { h };
+        let mut spacing = bead_spacing(width, bead_h) * spacing_scale;
         if kind == PathKind::Infill {
             if s.infill_density <= 0.0 {
                 continue;
@@ -1085,7 +1135,8 @@ fn scan_pass(
 /// region covered by every skin layer above and below (where sparse infill belongs).
 fn gyroid_pass(area: &[Island], layer: usize, z: f64, h: f64, s: &SliceSettings, raw: &[Vec<Island>], ctx: &Ctx) -> Result<Vec<PrintPath>> {
     let width = crate::program::width_of(PathKind::Infill, layer, s);
-    let spacing = bead_spacing(width, h);
+    let bead_h = s.infill_height.filter(|_| layer > 0).unwrap_or(h);
+    let spacing = bead_spacing(width, bead_h);
     let mut inset = Vec::new();
     for island in area {
         inset.extend(offset_island(island, width / 2.0)?);
