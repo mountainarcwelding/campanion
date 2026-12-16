@@ -794,7 +794,7 @@ fn drop_legacy_motion(process: &mut serde_json::Map<String, Value>) {
 }
 
 /// First long extrusion of `feature` above layer 0: `(F, filament mm per path mm)`.
-fn bead_sample(gcode: &str, feature: &str) -> Option<(f64, f64)> {
+fn bead_sample(gcode: &str, feature: &str, min_layer: i32) -> Option<(f64, f64)> {
     let mut layer = 0i32;
     let mut current = String::new();
     let mut e = 0.0;
@@ -805,7 +805,7 @@ fn bead_sample(gcode: &str, feature: &str) -> Option<(f64, f64)> {
             e = 0.0;
         } else if let Some(rest) = line.strip_prefix(";FEATURE ") {
             current = rest.trim().to_string();
-        } else if layer > 0 && current == feature && line.starts_with("G1 ") {
+        } else if layer >= min_layer && current == feature && line.starts_with("G1 ") {
             let mut x = None;
             let mut y = None;
             let mut next_e = None;
@@ -909,6 +909,8 @@ fn per_type_cards_change_gcode_and_blanks_are_refused_by_name() {
                 "infill": type_card(0.2, 150.0, 80.0, 0.45, 100.0),
                 "top": type_card(0.2, 100.0, 35.0, 0.45, 80.0),
                 "bottom": type_card(0.2, 100.0, 30.0, 0.45, 40.0),
+                "internal_solid_infill": type_card(0.2, 115.0, 44.0, 0.5, 65.0),
+                "skirt_brim": type_card(0.2, 108.0, 16.0, 0.52, 10.0),
                 "first_layer": type_card(0.2, 100.0, 15.0, 0.5, 0.0)
             }),
         );
@@ -919,11 +921,16 @@ fn per_type_cards_change_gcode_and_blanks_are_refused_by_name() {
     assert!(gcode.contains("M107\n"), "{gcode}");
     assert!(gcode.contains("M106 S77\n"), "outer fan 30% -> S77:\n{gcode}");
     assert!(gcode.contains("M106 S255\n"), "infill fan 100%:\n{gcode}");
-    let outer_bead = bead_sample(&gcode, "external_perimeter").expect("outer bead");
-    let inner_bead = bead_sample(&gcode, "perimeter").expect("inner bead");
-    let infill_bead = bead_sample(&gcode, "infill").expect("infill bead");
+    let outer_bead = bead_sample(&gcode, "external_perimeter", 1).expect("outer bead");
+    let inner_bead = bead_sample(&gcode, "perimeter", 1).expect("inner bead");
+    let infill_bead = bead_sample(&gcode, "infill", 1).expect("infill bead");
+    let solid_bead = bead_sample(&gcode, "solid", 1).expect("solid bead");
+    let skirt_bead = bead_sample(&gcode, "skirt", 0).expect("skirt bead");
     assert!((outer_bead.0 - 25.0 * 60.0).abs() < 1e-6, "outer F {}", outer_bead.0);
     assert!((inner_bead.0 - 25.0 * 60.0).abs() < 1e-6, "copy_from should give the inner wall the outer speed, F {}", inner_bead.0);
     assert!((infill_bead.0 - 80.0 * 60.0).abs() < 1e-6, "infill F {}", infill_bead.0);
     assert!((infill_bead.1 / outer_bead.1 - 1.5).abs() < 1e-3, "infill flow 150% vs outer 100%: {} vs {}", infill_bead.1, outer_bead.1);
+    assert!((solid_bead.0 - 44.0 * 60.0).abs() < 1e-6, "internal solid F {}", solid_bead.0);
+    assert!((skirt_bead.0 - 16.0 * 60.0).abs() < 1e-6, "skirt F {}", skirt_bead.0);
+    assert!((skirt_bead.0 - 15.0 * 60.0).abs() > 1.0, "skirt must not use the first-layer speed");
 }

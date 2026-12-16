@@ -1343,7 +1343,8 @@ pub(crate) fn zigzag(rows: &[(f64, Vec<(f64, f64)>)], spacing: f64, area: &EdgeS
 
 fn skirt_and_brim(islands: &[Island], s: &SliceSettings, h: f64) -> Result<Vec<PrintPath>> {
     let mut out = Vec::new();
-    let w = s.widths.first_layer;
+    // Skirt and brim share one card. A legacy job leaves that width unset and uses the first-layer width.
+    let w = crate::program::width_of(PathKind::Skirt, 0, s);
     let spacing = bead_spacing(w, h);
     let mut brim_outer: Vec<P2> = Vec::new();
     let mut brims: Vec<PrintPath> = Vec::new();

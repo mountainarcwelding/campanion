@@ -131,6 +131,15 @@ pub struct SliceSettings {
     pub infill_height: Option<f64>,
     /// Bridge bead width. `None` uses the solid width.
     pub bridge_line_width: Option<f64>,
+    /// Internal solid infill width. `None` uses the solid width (legacy jobs, where solid and
+    /// bottom share one width).
+    pub internal_solid_width: Option<f64>,
+    /// Gap fill bead width. `None` uses the solid width (legacy jobs).
+    pub gap_fill_width: Option<f64>,
+    /// Skirt and brim width. `None` uses the first-layer width (legacy jobs).
+    pub skirt_brim_width: Option<f64>,
+    /// Support interface width. `None` uses the support line width (legacy jobs).
+    pub support_interface_width: Option<f64>,
 }
 
 /// Wave overhangs: horizontal overhangs filled with fronts grown outward from the supported

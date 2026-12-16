@@ -15,8 +15,8 @@ use std::process::ExitCode;
 use campanion_fff::{
     BridgeParams, Bridges, Brim, CardSource, Cooling, ExtrusionType, ExtrusionTypeSet, FanPlan, GapFill, InfillPattern, LegacyBridge, LegacySources,
     OverhangSpeed, PrintParams, Retraction, Seam, Skirt, SliceSettings, SliceWarning, SlicedPrint, Speeds, Support, SupportPattern, SupportSpeeds,
-    Temps, TopFill, TypeCard, Wave, WaveParams, Widths, apply_cards, build_program, migrate_legacy, refuse_unwired_combining, resolve_copies,
-    usage_for_job, validate_cards, verify_options,
+    TYPE_COUNT, Temps, TopFill, TypeCard, Wave, WaveParams, Widths, apply_cards, build_program, migrate_legacy, refuse_unwired_combining,
+    resolve_copies, usage_for_job, validate_cards, verify_options,
 };
 use campanion_ir::{Document, verify_fff};
 use campanion_post::{EMode, FffPost, FffSetup, builtin_fff, builtin_fff_ids, compare_fff, load_fff_post, post_fff, read_back_fff};
@@ -275,9 +275,9 @@ pub struct Process {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExtrusionRequest {
     /// Fields written on each card. Blank fields do not erase a copy or a migration.
-    pub explicit: [TypeCard; 9],
+    pub explicit: [TypeCard; TYPE_COUNT],
     /// Where each card copies from.
-    pub source: [CardSource; 9],
+    pub source: [CardSource; TYPE_COUNT],
     /// Present only when the key was in the file.
     pub top_thickness_mm: Option<f64>,
     /// Present only when the key was in the file.
@@ -291,7 +291,7 @@ pub struct ExtrusionRequest {
     /// The bottom thickness key was present (the value may be 0).
     pub saw_bottom_thickness: bool,
     /// The card object was present, even if every field is blank.
-    pub present: [bool; 9],
+    pub present: [bool; TYPE_COUNT],
 }
 
 /// A loaded FFF job.
@@ -534,14 +534,23 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys, base: &Path) -> Option<
     let mut gap_fill_speed = None;
     if let Some(g) = k.obj(map, "gap_fill", p, false) {
         let gp = "process.gap_fill.";
-        k.allow(g, &["min_width", "speed"], gp);
-        let min_width = k.num(g, "min_width", gp);
-        let speed = k.num(g, "speed", gp);
-        positive(k, min_width, "process.gap_fill.min_width");
-        positive(k, speed, "process.gap_fill.speed");
-        if let (Some(min_width), Some(speed)) = (min_width, speed) {
-            gap_fill = Some(GapFill { min_width });
-            gap_fill_speed = Some(speed);
+        if typed_only {
+            k.allow(g, &["min_width"], gp);
+            let min_width = k.num(g, "min_width", gp);
+            positive(k, min_width, "process.gap_fill.min_width");
+            if let Some(min_width) = min_width {
+                gap_fill = Some(GapFill { min_width });
+            }
+        } else {
+            k.allow(g, &["min_width", "speed"], gp);
+            let min_width = k.num(g, "min_width", gp);
+            let speed = k.num(g, "speed", gp);
+            positive(k, min_width, "process.gap_fill.min_width");
+            positive(k, speed, "process.gap_fill.speed");
+            if let (Some(min_width), Some(speed)) = (min_width, speed) {
+                gap_fill = Some(GapFill { min_width });
+                gap_fill_speed = Some(speed);
+            }
         }
     }
     let mut support = None;
@@ -767,6 +776,10 @@ fn parse_process(map: &Map<String, Value>, k: &mut Keys, base: &Path) -> Option<
             infill_wall_overlap_mm: None,
             infill_height: None,
             bridge_line_width: None,
+            internal_solid_width: None,
+            gap_fill_width: None,
+            skirt_brim_width: None,
+            support_interface_width: None,
         },
         speeds: Speeds {
             perimeter: speed[0],
@@ -809,7 +822,11 @@ fn parse_extrusion_request(map: &Map<String, Value>, k: &mut Keys, base: &Path) 
             "bridge",
             "overhang",
             "support",
+            "support_interface",
             "first_layer",
+            "gap_fill",
+            "internal_solid_infill",
+            "skirt_brim",
         ],
         "process.extrusion_types.",
     );
@@ -821,9 +838,9 @@ fn parse_extrusion_request(map: &Map<String, Value>, k: &mut Keys, base: &Path) 
             false
         }
     };
-    let mut explicit = [TypeCard::blank(); 9];
-    let mut source = [CardSource::Own; 9];
-    let mut present = [false; 9];
+    let mut explicit = [TypeCard::blank(); TYPE_COUNT];
+    let mut source = [CardSource::Own; TYPE_COUNT];
+    let mut present = [false; TYPE_COUNT];
     for kind in ExtrusionType::ALL {
         let path = format!("process.extrusion_types.{}.", kind.key());
         let Some(card) = k.obj(obj, kind.key(), "process.extrusion_types.", false) else { continue };
@@ -1118,6 +1135,9 @@ fn legacy_sources(job: &FffJob, filament: &Filament) -> LegacySources {
         top_layers: Some(s.top_layers),
         bottom_layers: Some(s.bottom_layers),
         has_overhang_table: !job.process.overhang_speeds.is_empty(),
+        gap_fill_speed: job.process.gap_fill_speed,
+        has_gap_fill: job.process.settings.gap_fill.is_some(),
+        has_skirt_or_brim: job.process.settings.skirt.is_some() || job.process.settings.brim.is_some(),
     }
 }
 
@@ -1160,6 +1180,10 @@ fn prepare_extrusion(
         job.process.settings.bridges.is_some(),
         job.process.settings.support.is_some(),
         req.present[ExtrusionType::Overhang.index()],
+        job.process.settings.gap_fill.is_some(),
+        top_prints || bottom_prints,
+        job.process.settings.support.is_some_and(|sp| sp.interface_layers > 0),
+        job.process.settings.skirt.is_some() || job.process.settings.brim.is_some(),
     );
     validate_cards(&set, &usage, nozzle_max_layer_height_mm).map_err(|err| CliError::invalid(err.to_string()))?;
     refuse_unwired_combining(&set, &usage).map_err(|err| CliError::invalid(err.to_string()))?;
@@ -1173,6 +1197,10 @@ fn prepare_extrusion(
     settings.infill_height = applied.infill_height;
     settings.infill_wall_overlap_mm = applied.infill_wall_overlap_mm;
     settings.bridge_line_width = applied.bridge_line_width;
+    settings.internal_solid_width = applied.internal_solid_width;
+    settings.gap_fill_width = applied.gap_fill_width;
+    settings.skirt_brim_width = applied.skirt_brim_width;
+    settings.support_interface_width = applied.support_interface_width;
     settings.measure_overhangs = !job.process.overhang_speeds.is_empty() || req.present[ExtrusionType::Overhang.index()];
     if let Some(width) = applied.support_line_width
         && let Some(support) = settings.support.as_mut()
@@ -1187,7 +1215,14 @@ fn prepare_extrusion(
     speeds.top = applied.top_speed;
     speeds.first_layer = applied.first_layer_speed;
     let bridge = applied.bridge.or(job.process.bridge);
-    let support_speeds = applied.support_speed.map(|speed| SupportSpeeds { support: speed, interface: speed }).or(job.process.support);
+    let support_speeds = match (applied.support_speed, applied.support_interface_speed) {
+        (None, None) => job.process.support,
+        // A missing side is a type that does not print. The struct still needs a number there;
+        // extrusion uses the card, and a path of the missing type is refused.
+        (Some(support), Some(interface)) => Some(SupportSpeeds { support, interface }),
+        (Some(support), None) => Some(SupportSpeeds { support, interface: support }),
+        (None, Some(interface)) => Some(SupportSpeeds { support: interface, interface }),
+    };
     let mut warnings = vec![
         "filament fan is not used; each extrusion type sets its own fan_percent".to_string(),
         "filament retraction is not used for printing moves; each extrusion type sets its own retraction".to_string(),

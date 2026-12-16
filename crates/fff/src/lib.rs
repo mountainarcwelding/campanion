@@ -27,8 +27,8 @@ pub mod wave;
 
 pub use error::{FffError, Result};
 pub use extrusion::{
-    AppliedExtrusion, CardSource, ExtrusionProgram, ExtrusionType, ExtrusionTypeSet, LegacyBridge, LegacySources, Retraction, TypeCard, TypeMotion,
-    TypeUsage, apply_cards, layer_count, migrate_legacy, refuse_unwired_combining, resolve_copies, usage_for_job, validate_cards,
+    AppliedExtrusion, CardSource, ExtrusionProgram, ExtrusionType, ExtrusionTypeSet, LegacyBridge, LegacySources, Retraction, TYPE_COUNT, TypeCard,
+    TypeMotion, TypeUsage, apply_cards, layer_count, migrate_legacy, refuse_unwired_combining, resolve_copies, usage_for_job, validate_cards,
 };
 pub use plan::{PathKind, PrintLayer, PrintPath, SliceWarning, SlicedPrint, WaveSummary, plan_layers, slice};
 pub use program::{

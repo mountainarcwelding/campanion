@@ -40,22 +40,46 @@ pub enum ExtrusionType {
     Infill,
     /// Top skin.
     Top,
-    /// Bottom skin, and internal solid infill (there is no separate solid card).
+    /// Bottom skin.
     Bottom,
     /// Bridge and internal bridge.
     Bridge,
     /// A wall segment that is not fully supported by the layer below.
     Overhang,
-    /// Support and support interface.
+    /// Support lines.
     Support,
-    /// Every extrusion on layer 0, including skirt and brim.
+    /// Dense support layers right under the part.
+    SupportInterface,
+    /// The part's own extrusions on layer 0. Skirt and brim are [`Self::SkirtBrim`].
     FirstLayer,
+    /// Gap fill between walls.
+    GapFill,
+    /// Solid infill that is neither top nor bottom skin.
+    InternalSolidInfill,
+    /// Skirt and brim.
+    SkirtBrim,
 }
+
+/// How many extrusion types there are. Matches [`ExtrusionType::ALL`].
+pub const TYPE_COUNT: usize = ExtrusionType::ALL.len();
 
 impl ExtrusionType {
     /// Every type, in job-file order.
-    pub const ALL: [ExtrusionType; 9] =
-        [Self::OuterWall, Self::InnerWall, Self::Infill, Self::Top, Self::Bottom, Self::Bridge, Self::Overhang, Self::Support, Self::FirstLayer];
+    pub const ALL: [ExtrusionType; 13] = [
+        Self::OuterWall,
+        Self::InnerWall,
+        Self::Infill,
+        Self::Top,
+        Self::Bottom,
+        Self::Bridge,
+        Self::Overhang,
+        Self::Support,
+        Self::SupportInterface,
+        Self::FirstLayer,
+        Self::GapFill,
+        Self::InternalSolidInfill,
+        Self::SkirtBrim,
+    ];
 
     /// Job-file key.
     pub fn key(self) -> &'static str {
@@ -68,7 +92,11 @@ impl ExtrusionType {
             Self::Bridge => "bridge",
             Self::Overhang => "overhang",
             Self::Support => "support",
+            Self::SupportInterface => "support_interface",
             Self::FirstLayer => "first_layer",
+            Self::GapFill => "gap_fill",
+            Self::InternalSolidInfill => "internal_solid_infill",
+            Self::SkirtBrim => "skirt_brim",
         }
     }
 
@@ -88,7 +116,11 @@ impl ExtrusionType {
             Self::Bridge => 5,
             Self::Overhang => 6,
             Self::Support => 7,
-            Self::FirstLayer => 8,
+            Self::SupportInterface => 8,
+            Self::FirstLayer => 9,
+            Self::GapFill => 10,
+            Self::InternalSolidInfill => 11,
+            Self::SkirtBrim => 12,
         }
     }
 
@@ -99,10 +131,11 @@ impl ExtrusionType {
 
     /// Taller than the finest layer, and the slicer emits that taller bead.
     ///
-    /// The first layer is already one layer of its own height. Infill is printed every N fine
-    /// layers at N times the height. Other types are not emitted that way.
+    /// The first layer is already one layer of its own height. Skirt and brim are one pass on
+    /// that same layer, at their own bead height. Infill is printed every N fine layers at N
+    /// times the height. Other types are not emitted that way.
     pub fn combining_is_emitted(self) -> bool {
-        matches!(self, Self::Infill | Self::FirstLayer)
+        matches!(self, Self::Infill | Self::FirstLayer | Self::SkirtBrim)
     }
 }
 
@@ -212,13 +245,13 @@ impl TypeCard {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TypeUsage {
     /// One flag per [`ExtrusionType::ALL`] entry.
-    pub prints: [bool; 9],
+    pub prints: [bool; TYPE_COUNT],
 }
 
 impl TypeUsage {
     /// No type prints.
     pub const fn none() -> Self {
-        Self { prints: [false; 9] }
+        Self { prints: [false; TYPE_COUNT] }
     }
 
     /// Whether `kind` prints.
@@ -237,7 +270,19 @@ impl TypeUsage {
 /// A bridge card is required when bridges are enabled, a support card when supports are enabled,
 /// and an overhang card when the job includes that card. The slice may still print none of them
 /// if the geometry does not need them; the values have to be present before any path is emitted.
-pub fn usage_for_job(perimeters: u32, infill: bool, top: bool, bottom: bool, bridge: bool, support: bool, overhang: bool) -> TypeUsage {
+pub fn usage_for_job(
+    perimeters: u32,
+    infill: bool,
+    top: bool,
+    bottom: bool,
+    bridge: bool,
+    support: bool,
+    overhang: bool,
+    gap_fill: bool,
+    internal_solid: bool,
+    support_interface: bool,
+    skirt_brim: bool,
+) -> TypeUsage {
     let mut u = TypeUsage::none();
     u.set(ExtrusionType::OuterWall, perimeters >= 1);
     u.set(ExtrusionType::InnerWall, perimeters >= 2);
@@ -247,14 +292,18 @@ pub fn usage_for_job(perimeters: u32, infill: bool, top: bool, bottom: bool, bri
     u.set(ExtrusionType::Bridge, bridge);
     u.set(ExtrusionType::Overhang, overhang);
     u.set(ExtrusionType::Support, support);
+    u.set(ExtrusionType::SupportInterface, support_interface);
     u.set(ExtrusionType::FirstLayer, true);
+    u.set(ExtrusionType::GapFill, gap_fill);
+    u.set(ExtrusionType::InternalSolidInfill, internal_solid);
+    u.set(ExtrusionType::SkirtBrim, skirt_brim);
     u
 }
 
 /// Every card, plus the thickness and overlap values that are not per type.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExtrusionTypeSet {
-    cards: [TypeCard; 9],
+    cards: [TypeCard; TYPE_COUNT],
     /// Top skin thickness, millimetres. Layer count is this divided by the top card's layer height.
     pub top_thickness_mm: Option<f64>,
     /// Bottom skin thickness, millimetres.
@@ -266,7 +315,7 @@ pub struct ExtrusionTypeSet {
 impl ExtrusionTypeSet {
     /// Every card blank, thicknesses and overlap blank.
     pub fn blank() -> Self {
-        Self { cards: [TypeCard::blank(); 9], top_thickness_mm: None, bottom_thickness_mm: None, infill_wall_overlap_mm: None }
+        Self { cards: [TypeCard::blank(); TYPE_COUNT], top_thickness_mm: None, bottom_thickness_mm: None, infill_wall_overlap_mm: None }
     }
 
     /// The card for `kind`.
@@ -293,10 +342,10 @@ pub enum CardSource {
 
 /// Resolve `copy_from` links. A cycle is refused. A preset replaces that card; it is not merged
 /// with a migration of the same card.
-pub fn resolve_copies(base: &ExtrusionTypeSet, explicit: &[TypeCard; 9], source: &[CardSource; 9]) -> Result<ExtrusionTypeSet> {
+pub fn resolve_copies(base: &ExtrusionTypeSet, explicit: &[TypeCard; TYPE_COUNT], source: &[CardSource; TYPE_COUNT]) -> Result<ExtrusionTypeSet> {
     let mut out = base.clone();
-    let mut done = [false; 9];
-    let mut stack = [false; 9];
+    let mut done = [false; TYPE_COUNT];
+    let mut stack = [false; TYPE_COUNT];
     for kind in ExtrusionType::ALL {
         resolve_one(kind, base, explicit, source, &mut out, &mut done, &mut stack)?;
     }
@@ -306,11 +355,11 @@ pub fn resolve_copies(base: &ExtrusionTypeSet, explicit: &[TypeCard; 9], source:
 fn resolve_one(
     kind: ExtrusionType,
     base: &ExtrusionTypeSet,
-    explicit: &[TypeCard; 9],
-    source: &[CardSource; 9],
+    explicit: &[TypeCard; TYPE_COUNT],
+    source: &[CardSource; TYPE_COUNT],
     out: &mut ExtrusionTypeSet,
-    done: &mut [bool; 9],
-    stack: &mut [bool; 9],
+    done: &mut [bool; TYPE_COUNT],
+    stack: &mut [bool; TYPE_COUNT],
 ) -> Result<()> {
     let i = kind.index();
     if done[i] {
@@ -357,20 +406,34 @@ pub struct TypeMotion {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ExtrusionProgram {
     /// One motion per [`ExtrusionType::ALL`] entry. Entries that are not enabled are not extruded.
-    pub motion: [TypeMotion; 9],
+    pub motion: [TypeMotion; TYPE_COUNT],
     /// Which cards the job filled in. A path whose card is off is refused.
-    pub enabled: [bool; 9],
+    pub enabled: [bool; TYPE_COUNT],
 }
 
 impl ExtrusionProgram {
-    /// Motion for a path. Layer 0 is the first-layer card for every kind, including skirt and brim.
+    /// Motion for a path.
     ///
-    /// Wave fronts are not a card path: they keep the wave block. Asking for one here is refused.
+    /// Skirt and brim use the skirt/brim card on layer 0. Every other extrusion on layer 0 uses
+    /// the first-layer card: that is the part's own first layer, not a copy onto the feature
+    /// cards. Above layer 0 each path uses its own card.
+    ///
+    /// Wave fronts are not a card. The wave block carries a volume per millimetre of front
+    /// (independent of layer height), a nozzle temperature, a park retraction and a travel speed
+    /// between fronts. Those are not fields of this card. Asking for a wave path here is refused.
     pub fn for_path(self, kind: PathKind, layer: usize) -> Result<TypeMotion> {
         if kind == PathKind::WaveOverhang {
-            return Err(invalid("wave overhang fronts use the wave block, not the overhang card"));
+            return Err(invalid(
+                "wave overhang fronts use the wave block (volume per millimetre, nozzle temperature, park retraction and travel between fronts), not an extrusion-type card",
+            ));
         }
-        let ty = if layer == 0 { ExtrusionType::FirstLayer } else { type_of_kind(kind) };
+        let ty = if matches!(kind, PathKind::Skirt | PathKind::Brim) {
+            ExtrusionType::SkirtBrim
+        } else if layer == 0 {
+            ExtrusionType::FirstLayer
+        } else {
+            type_of_kind(kind)
+        };
         if !self.enabled[ty.index()] {
             return Err(invalid(format!("{} printed but its card was not set; a missing card is not filled from another type", ty.key())));
         }
@@ -436,6 +499,12 @@ pub struct LegacySources {
     pub bottom_layers: Option<u32>,
     /// The file had an overhang speed table. The table is not collapsed into one speed.
     pub has_overhang_table: bool,
+    /// Gap fill speed, when the gap fill block had one.
+    pub gap_fill_speed: Option<f64>,
+    /// The job had a gap fill block.
+    pub has_gap_fill: bool,
+    /// The job had a skirt or a brim.
+    pub has_skirt_or_brim: bool,
 }
 
 /// Bridge values present in a legacy job.
@@ -455,13 +524,6 @@ pub struct LegacyBridge {
 /// written into a card. The overhang speed table is not collapsed into one speed. Fields with
 /// no source stay blank.
 pub fn migrate_legacy(src: &LegacySources) -> Result<ExtrusionTypeSet> {
-    if let (Some(a), Some(b)) = (src.support_speed, src.support_interface_speed)
-        && (a - b).abs() > 1e-9
-    {
-        return Err(invalid(
-            "process.support.interface_speed differs from process.support.speed; the support card has one speed. Set them equal, or set extrusion_types.support.speed_mm_s and remove the legacy support speeds",
-        ));
-    }
     let mut set = ExtrusionTypeSet::blank();
     let retract = Retraction { length_mm: src.retract_length, speed_mm_s: src.retract_speed };
     let put = |card: &mut TypeCard, height: Option<f64>, width: Option<f64>, speed: Option<f64>, fan: Option<f64>| {
@@ -486,9 +548,37 @@ pub fn migrate_legacy(src: &LegacySources) -> Result<ExtrusionTypeSet> {
     put(set.card_mut(ExtrusionType::Infill), src.layer_height, src.infill_width, src.infill_speed, src.fan_normal_percent);
     put(set.card_mut(ExtrusionType::Top), src.layer_height, src.top_width, src.top_speed, src.fan_normal_percent);
     put(set.card_mut(ExtrusionType::Bottom), src.layer_height, src.solid_width, src.solid_speed, src.fan_normal_percent);
+    // Legacy `line_width.solid` and `speeds.solid` are the internal solid infill values as well as
+    // the bottom skin values: the file had one width and one speed for both.
+    put(set.card_mut(ExtrusionType::InternalSolidInfill), src.layer_height, src.solid_width, src.solid_speed, src.fan_normal_percent);
     put(set.card_mut(ExtrusionType::FirstLayer), src.first_layer_height, src.first_layer_width, src.first_layer_speed, src.fan_first_layer_percent);
+    if src.has_skirt_or_brim {
+        // Skirt and brim were printed with the first-layer width, speed, height and fan.
+        put(
+            set.card_mut(ExtrusionType::SkirtBrim),
+            src.first_layer_height,
+            src.first_layer_width,
+            src.first_layer_speed,
+            src.fan_first_layer_percent,
+        );
+    }
+    if src.has_gap_fill {
+        // Gap fill has its own speed. Its bead width follows the gap and was capped at the solid
+        // width, which belongs to another feature, so the width stays blank.
+        put(set.card_mut(ExtrusionType::GapFill), src.layer_height, None, src.gap_fill_speed, src.fan_normal_percent);
+    }
     if src.support_line_width.is_some() || src.support_speed.is_some() {
         put(set.card_mut(ExtrusionType::Support), src.layer_height, src.support_line_width, src.support_speed, src.fan_normal_percent);
+    }
+    if src.support_interface_speed.is_some() {
+        // The support block's line width is the interface width as well. The interface speed is its own.
+        put(
+            set.card_mut(ExtrusionType::SupportInterface),
+            src.layer_height,
+            src.support_line_width,
+            src.support_interface_speed,
+            src.fan_normal_percent,
+        );
     }
     if let Some(b) = src.bridge {
         let card = set.card_mut(ExtrusionType::Bridge);
@@ -535,8 +625,18 @@ pub struct AppliedExtrusion {
     pub bridge: Option<BridgeParams>,
     /// Support width, when supports are enabled.
     pub support_line_width: Option<f64>,
-    /// Support and interface speed, when supports are enabled. Interface uses this one speed.
+    /// Support speed, when support prints.
     pub support_speed: Option<f64>,
+    /// Support interface speed, when interface prints.
+    pub support_interface_speed: Option<f64>,
+    /// Internal solid width, when that type prints.
+    pub internal_solid_width: Option<f64>,
+    /// Gap fill width, when gap fill prints.
+    pub gap_fill_width: Option<f64>,
+    /// Skirt and brim width, when they print.
+    pub skirt_brim_width: Option<f64>,
+    /// Support interface width, when interface prints.
+    pub support_interface_width: Option<f64>,
     /// Feature speeds. Travel and Z are not on the cards.
     pub external_perimeter_speed: f64,
     /// Inner wall speed.
@@ -597,7 +697,7 @@ pub fn refuse_unwired_combining(set: &ExtrusionTypeSet, usage: &TypeUsage) -> Re
 pub fn apply_cards(set: &ExtrusionTypeSet, usage: &TypeUsage) -> Result<AppliedExtrusion> {
     validate_cards(set, usage, Some(f64::MAX))?;
     refuse_unwired_combining(set, usage)?;
-    let mut motions = [None; 9];
+    let mut motions = [None; TYPE_COUNT];
     let mut bad = Vec::new();
     for kind in ExtrusionType::ALL {
         if usage.prints(kind)
@@ -636,8 +736,8 @@ pub fn apply_cards(set: &ExtrusionTypeSet, usage: &TypeUsage) -> Result<AppliedE
         let m = motion_or(ExtrusionType::Bridge);
         BridgeParams { flow_ratio: m.flow_ratio, speed: m.speed_mm_s, fan: m.fan }
     });
-    let mut motion = [probe; 9];
-    let mut enabled = [false; 9];
+    let mut motion = [probe; TYPE_COUNT];
+    let mut enabled = [false; TYPE_COUNT];
     for kind in ExtrusionType::ALL {
         if let Some(m) = motions[kind.index()] {
             motion[kind.index()] = m;
@@ -664,6 +764,11 @@ pub fn apply_cards(set: &ExtrusionTypeSet, usage: &TypeUsage) -> Result<AppliedE
         bridge,
         support_line_width: usage.prints(ExtrusionType::Support).then(|| width(ExtrusionType::Support)),
         support_speed: usage.prints(ExtrusionType::Support).then(|| motion_or(ExtrusionType::Support).speed_mm_s),
+        support_interface_speed: usage.prints(ExtrusionType::SupportInterface).then(|| motion_or(ExtrusionType::SupportInterface).speed_mm_s),
+        internal_solid_width: usage.prints(ExtrusionType::InternalSolidInfill).then(|| width(ExtrusionType::InternalSolidInfill)),
+        gap_fill_width: usage.prints(ExtrusionType::GapFill).then(|| width(ExtrusionType::GapFill)),
+        skirt_brim_width: usage.prints(ExtrusionType::SkirtBrim).then(|| width(ExtrusionType::SkirtBrim)),
+        support_interface_width: usage.prints(ExtrusionType::SupportInterface).then(|| width(ExtrusionType::SupportInterface)),
         external_perimeter_speed: motion_or(ExtrusionType::OuterWall).speed_mm_s,
         perimeter_speed: motion_or(ExtrusionType::InnerWall).speed_mm_s,
         infill_speed: motion_or(ExtrusionType::Infill).speed_mm_s,
@@ -673,8 +778,8 @@ pub fn apply_cards(set: &ExtrusionTypeSet, usage: &TypeUsage) -> Result<AppliedE
     })
 }
 
-fn require_printing(set: &ExtrusionTypeSet, usage: &TypeUsage, bad: &mut Vec<String>) -> [Option<TypeMotion>; 9] {
-    let mut out = [None; 9];
+fn require_printing(set: &ExtrusionTypeSet, usage: &TypeUsage, bad: &mut Vec<String>) -> [Option<TypeMotion>; TYPE_COUNT] {
+    let mut out = [None; TYPE_COUNT];
     for kind in ExtrusionType::ALL {
         if usage.prints(kind) {
             out[kind.index()] = set.card(kind).require(kind.key(), bad);
@@ -911,10 +1016,13 @@ pub fn type_of_kind(kind: PathKind) -> ExtrusionType {
         PathKind::Perimeter => ExtrusionType::InnerWall,
         PathKind::Infill => ExtrusionType::Infill,
         PathKind::Top => ExtrusionType::Top,
-        PathKind::Bottom | PathKind::Solid | PathKind::GapFill => ExtrusionType::Bottom,
+        PathKind::Bottom => ExtrusionType::Bottom,
+        PathKind::Solid => ExtrusionType::InternalSolidInfill,
+        PathKind::GapFill => ExtrusionType::GapFill,
         PathKind::Bridge | PathKind::InternalBridge => ExtrusionType::Bridge,
-        PathKind::Support | PathKind::SupportInterface => ExtrusionType::Support,
-        PathKind::Skirt | PathKind::Brim => ExtrusionType::FirstLayer,
+        PathKind::Support => ExtrusionType::Support,
+        PathKind::SupportInterface => ExtrusionType::SupportInterface,
+        PathKind::Skirt | PathKind::Brim => ExtrusionType::SkirtBrim,
         PathKind::WaveOverhang => ExtrusionType::Overhang,
     }
 }
@@ -943,7 +1051,7 @@ mod tests {
         *set.card_mut(ExtrusionType::Infill) = filled(0.2, 100.0, 60.0, 0.45, 80.0);
         set.top_thickness_mm = Some(0.6);
         set.bottom_thickness_mm = Some(0.4);
-        let usage = usage_for_job(2, true, true, true, false, false, false);
+        let usage = usage_for_job(2, true, true, true, false, false, false, false, false, false, false);
         (set, usage)
     }
 
@@ -960,7 +1068,7 @@ mod tests {
 
     #[test]
     fn every_printing_type_names_its_own_blank() {
-        let usage = usage_for_job(2, true, true, true, true, true, true);
+        let usage = usage_for_job(2, true, true, true, true, true, true, true, true, true, true);
         let mut set = ExtrusionTypeSet::blank();
         set.top_thickness_mm = Some(0.2);
         set.bottom_thickness_mm = Some(0.2);
@@ -1056,8 +1164,8 @@ mod tests {
     #[test]
     fn copy_from_another_type_copies_every_field() {
         let mut base = ExtrusionTypeSet::blank();
-        let explicit = [TypeCard::blank(); 9];
-        let mut source = [CardSource::Own; 9];
+        let explicit = [TypeCard::blank(); TYPE_COUNT];
+        let mut source = [CardSource::Own; TYPE_COUNT];
         *base.card_mut(ExtrusionType::OuterWall) = filled(0.2, 110.0, 25.0, 0.42, 40.0);
         source[ExtrusionType::InnerWall.index()] = CardSource::Type(ExtrusionType::OuterWall);
         let resolved = resolve_copies(&base, &explicit, &source).unwrap();
@@ -1067,9 +1175,9 @@ mod tests {
     #[test]
     fn copy_from_a_preset_then_overrides_one_field() {
         let preset = filled(0.28, 100.0, 50.0, 0.48, 70.0);
-        let mut explicit = [TypeCard::blank(); 9];
+        let mut explicit = [TypeCard::blank(); TYPE_COUNT];
         explicit[ExtrusionType::Infill.index()].speed_mm_s = Some(90.0);
-        let mut source = [CardSource::Own; 9];
+        let mut source = [CardSource::Own; TYPE_COUNT];
         source[ExtrusionType::Infill.index()] = CardSource::Preset(preset);
         let resolved = resolve_copies(&ExtrusionTypeSet::blank(), &explicit, &source).unwrap();
         let card = resolved.card(ExtrusionType::Infill);
@@ -1081,8 +1189,8 @@ mod tests {
 
     #[test]
     fn a_copy_cycle_is_refused() {
-        let explicit = [TypeCard::blank(); 9];
-        let mut source = [CardSource::Own; 9];
+        let explicit = [TypeCard::blank(); TYPE_COUNT];
+        let mut source = [CardSource::Own; TYPE_COUNT];
         source[ExtrusionType::OuterWall.index()] = CardSource::Type(ExtrusionType::InnerWall);
         source[ExtrusionType::InnerWall.index()] = CardSource::Type(ExtrusionType::OuterWall);
         let err = resolve_copies(&ExtrusionTypeSet::blank(), &explicit, &source).unwrap_err().to_string();
@@ -1126,7 +1234,12 @@ mod tests {
         let bottom = set.bottom_thickness_mm.expect("bottom thickness");
         assert!((bottom - 0.6).abs() < 1e-9, "{bottom}");
         assert_eq!(set.infill_wall_overlap_mm, None);
-        let usage = usage_for_job(1, false, true, false, false, false, false);
+        assert_eq!(set.card(ExtrusionType::GapFill).speed_mm_s, None);
+        assert_eq!(set.card(ExtrusionType::SkirtBrim).layer_height_mm, None);
+        assert_eq!(set.card(ExtrusionType::InternalSolidInfill).line_width_mm, Some(0.42));
+        assert_eq!(set.card(ExtrusionType::InternalSolidInfill).flow_percent, None);
+        assert_eq!(set.card(ExtrusionType::SupportInterface).speed_mm_s, None);
+        let usage = usage_for_job(1, false, true, false, false, false, false, false, false, false, false);
         let err = validate_cards(&set, &usage, Some(0.32)).unwrap_err().to_string();
         assert!(err.contains("outer_wall.flow_percent is blank"), "{err}");
     }

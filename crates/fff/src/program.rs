@@ -225,18 +225,21 @@ pub const ALL_KINDS: [PathKind; 14] = [
 
 /// Extrusion width of a kind on a layer.
 pub fn width_of(kind: PathKind, layer: usize, s: &SliceSettings) -> f64 {
-    if layer == 0 {
-        return s.widths.first_layer;
-    }
     match kind {
+        // Skirt and brim keep their own width even on layer 0. A legacy job leaves the field
+        // unset and they use the first-layer width, which is what those jobs asked for.
+        PathKind::Skirt | PathKind::Brim => s.skirt_brim_width.unwrap_or(s.widths.first_layer),
+        _ if layer == 0 => s.widths.first_layer,
         PathKind::ExternalPerimeter => s.widths.external_perimeter,
         PathKind::Perimeter => s.widths.perimeter,
         PathKind::Infill => s.widths.infill,
         PathKind::Bridge | PathKind::InternalBridge => s.bridge_line_width.unwrap_or(s.widths.solid),
-        PathKind::Solid | PathKind::Bottom | PathKind::GapFill => s.widths.solid,
+        PathKind::Solid => s.internal_solid_width.unwrap_or(s.widths.solid),
+        PathKind::Bottom => s.widths.solid,
+        PathKind::GapFill => s.gap_fill_width.unwrap_or(s.widths.solid),
         PathKind::Top => s.widths.top,
-        PathKind::Support | PathKind::SupportInterface => s.support.map_or(s.widths.solid, |sp| sp.line_width),
-        PathKind::Skirt | PathKind::Brim => s.widths.first_layer,
+        PathKind::Support => s.support.map_or(s.widths.solid, |sp| sp.line_width),
+        PathKind::SupportInterface => s.support_interface_width.unwrap_or_else(|| s.support.map_or(s.widths.solid, |sp| sp.line_width)),
         PathKind::WaveOverhang => s.wave.map_or(s.widths.solid, |w| w.line_width),
     }
 }
@@ -252,15 +255,15 @@ pub fn filament_per_mm(width: f64, height: f64, p: &PrintParams) -> f64 {
 }
 
 fn speed_of(kind: PathKind, layer: usize, p: &PrintParams) -> Result<f64> {
-    if kind == PathKind::GapFill
-        && let Some(speed) = p.gap_fill_speed
-    {
-        return Ok(speed);
-    }
     if kind != PathKind::WaveOverhang
         && let Some(e) = p.extrusion
     {
         return Ok(e.for_path(kind, layer)?.speed_mm_s);
+    }
+    if kind == PathKind::GapFill
+        && let Some(speed) = p.gap_fill_speed
+    {
+        return Ok(speed);
     }
     if layer == 0 {
         return Ok(p.speeds.first_layer);
@@ -308,8 +311,8 @@ fn kind_per_mm(kind: PathKind, width: f64, height: f64, layer: usize, p: &PrintP
         return Ok(w.flow_mm3_per_mm * p.flow_multiplier / filament_area(p.filament_diameter));
     }
     if let Some(e) = p.extrusion {
-        let ratio = e.for_path(kind, layer)?.flow_ratio;
-        return Ok(bead_area(width, height) * ratio * p.flow_multiplier / filament_area(p.filament_diameter));
+        let motion = e.for_path(kind, layer)?;
+        return Ok(bead_area(width, motion.layer_height_mm) * motion.flow_ratio * p.flow_multiplier / filament_area(p.filament_diameter));
     }
     let base = filament_per_mm(width, height, p);
     Ok(match (is_bridge(kind), p.bridge) {
@@ -676,7 +679,8 @@ impl Builder<'_> {
                 // Centre line stays the wall centre line. Volume uses the overhang card's width,
                 // height and flow. Fan and speed switch for this segment only.
                 self.set_fan(oh.fan);
-                let per = bead_area(oh.line_width_mm, bead_h) * oh.flow_ratio * self.p.flow_multiplier / filament_area(self.p.filament_diameter);
+                let per = bead_area(oh.line_width_mm, oh.layer_height_mm) * oh.flow_ratio * self.p.flow_multiplier
+                    / filament_area(self.p.filament_diameter);
                 let mut feed = oh.speed_mm_s;
                 if let Some(limit) = self.p.max_volumetric
                     && per > 0.0
@@ -713,6 +717,8 @@ impl Builder<'_> {
         if path.kind != PathKind::WaveOverhang
             && let Some(program) = self.p.extrusion
         {
+            // Retraction happens when the path ends. A wall that contains overhang segments is
+            // still one wall path, so it retracts with the wall card, not the overhang card.
             let motion = program.for_path(path.kind, layer)?;
             self.retract_length = motion.retract_length_mm;
             self.retract_speed = motion.retract_speed_mm_s;
@@ -788,7 +794,7 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
     if (has(PathKind::Support) || has(PathKind::SupportInterface)) && p.support.is_none() {
         return Err(invalid("the slice has supports: support and interface speeds are required"));
     }
-    if has(PathKind::GapFill) && p.gap_fill_speed.is_none() {
+    if has(PathKind::GapFill) && p.extrusion.is_none() && p.gap_fill_speed.is_none() {
         return Err(invalid("the slice has gap fill: gap fill speed is required"));
     }
     if has(PathKind::WaveOverhang) && p.wave.is_none() {

@@ -38,6 +38,10 @@ fn settings() -> SliceSettings {
         infill_wall_overlap_mm: None,
         infill_height: None,
         bridge_line_width: None,
+        internal_solid_width: None,
+        gap_fill_width: None,
+        skirt_brim_width: None,
+        support_interface_width: None,
     }
 }
 
