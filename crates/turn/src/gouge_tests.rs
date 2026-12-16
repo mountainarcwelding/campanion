@@ -91,7 +91,11 @@ fn od_profile(steps: &[(f64, f64, u8)]) -> Result<TurnProfile, TurnError> {
 
 fn finish_od(part: &TurnProfile, nose: f64) -> Result<TurnPath, TurnError> {
     let tool = TurnTool { nose_radius: nose, tip: TipPoint::Centre };
-    finish(part, &tool, &FinishParams { side: Side::Outside, leave_x: 0.0, leave_z: 0.0, clearance: 1.0, tol: 1e-4 })
+    finish(
+        part,
+        &tool,
+        &FinishParams { side: Side::Outside, stock_to_leave: 0.0, stock_front_z: 0.0, stock_outer_radius: 40.0, clearance: 1.0, tol: 1e-4 },
+    )
 }
 
 #[test]
@@ -162,15 +166,19 @@ fn example_shaft_face_rough_and_finish_are_clean_at_45() {
             stock_outer_radius: 25.0,
             stock_inner_radius: 0.0,
             depth_of_cut: 2.0,
-            leave_x: 0.3,
-            leave_z: 0.1,
+            stock_to_leave: 0.2,
+            stock_front_z: 1.0,
             clearance: 2.0,
             retract: 2.0,
         },
     )
     .expect("rough");
-    let finished =
-        finish(&part, &tool, &FinishParams { side: Side::Outside, leave_x: 0.0, leave_z: 0.0, clearance: 2.0, tol: 0.001 }).expect("finish");
+    let finished = finish(
+        &part,
+        &tool,
+        &FinishParams { side: Side::Outside, stock_to_leave: 0.0, stock_front_z: 1.0, stock_outer_radius: 25.0, clearance: 2.0, tol: 0.001 },
+    )
+    .expect("finish");
     for (name, path) in [("face", &faced), ("rough", &roughed), ("finish", &finished)] {
         let gouges = check_turn_gouges(&section, Side::Outside, path, TipPoint::Centre, &geom, None, 0.1, 0.01).expect(name);
         assert!(gouges.is_empty(), "{name} gouged: {gouges:?}");

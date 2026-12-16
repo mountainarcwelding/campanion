@@ -30,12 +30,12 @@
     }
   ],
   "operations": [
-    { "name": "face", "type": "face", "tool_id": 1, "step_z": 0.5, "feed": 150, "speed": { "css": 180 } },
-    { "name": "finish", "type": "finish", "tool_id": 1, "side": "outside", "feed": 120, "speed": { "css": 200 } },
+    { "name": "face", "type": "face", "tool_id": 1, "start_diameter": 30, "end_diameter": 0, "z": 0, "depth_of_cut": 0.5, "feed": 150, "speed": { "css": 180, "max_rpm": 3000} },
+    { "name": "finish", "type": "finish", "tool_id": 1, "side": "outside", "stock_to_leave": 0, "feed": 120, "speed": { "css": 200, "max_rpm": 3000} },
     { "name": "orient_sub", "type": "orient", "spindle": "sub", "angle_deg": 90 },
     { "name": "handoff", "type": "transfer", "approach_z": 4, "grip_z": -1, "park_z": -50, "feed": 250 },
-    { "name": "sub_face", "type": "face", "tool_id": 2, "spindle": "sub", "step_z": 0.25, "feed": 150, "speed": { "css": 160 } },
-    { "name": "sub_finish", "type": "finish", "tool_id": 2, "spindle": "sub", "side": "outside", "feed": 100, "speed": { "css": 180 } }
+    { "name": "sub_face", "type": "face", "tool_id": 2, "spindle": "sub", "start_diameter": 30, "end_diameter": 0, "z": 0, "depth_of_cut": 0.25, "feed": 150, "speed": { "css": 160, "max_rpm": 2500} },
+    { "name": "sub_finish", "type": "finish", "tool_id": 2, "spindle": "sub", "side": "outside", "stock_to_leave": 0, "feed": 100, "speed": { "css": 180, "max_rpm": 2500} }
   ],
   "clearance": 2.0
 }

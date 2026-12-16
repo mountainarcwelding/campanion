@@ -203,7 +203,8 @@ mod tests {
         )
         .expect("profile");
         let tool = TurnTool { nose_radius: nose, tip: TipPoint::Centre };
-        let params = FinishParams { side: Side::Outside, leave_x: 0.0, leave_z: 0.0, clearance: 0.5, tol: 1e-6 };
+        let params =
+            FinishParams { side: Side::Outside, stock_to_leave: 0.0, stock_front_z: 0.0, stock_outer_radius: 40.0, clearance: 0.5, tol: 1e-6 };
         let turned = finish(&profile, &tool, &params).expect("finish");
         let cl = to_cl_path(&turned, Some("finish".into()), 1, 120.0, Some(0.5)).expect("convert");
         let mut matched = false;
@@ -241,15 +242,19 @@ mod tests {
                 stock_outer_radius: 25.0,
                 stock_inner_radius: 0.0,
                 depth_of_cut: 2.0,
-                leave_x: 0.3,
-                leave_z: 0.1,
+                stock_to_leave: 0.2,
+                stock_front_z: 1.0,
                 clearance: 2.0,
                 retract: 2.0,
             },
         )
         .expect("rough");
-        let finished =
-            finish(&profile, &tool, &FinishParams { side: Side::Outside, leave_x: 0.0, leave_z: 0.0, clearance: 2.0, tol: 0.001 }).expect("finish");
+        let finished = finish(
+            &profile,
+            &tool,
+            &FinishParams { side: Side::Outside, stock_to_leave: 0.0, stock_front_z: 1.0, stock_outer_radius: 25.0, clearance: 2.0, tol: 0.001 },
+        )
+        .expect("finish");
         for (name, turned) in [("face", &faced), ("rough", &roughed), ("finish", &finished)] {
             let cl = to_cl_path(turned, Some(name.into()), 1, 100.0, Some(2.0)).unwrap_or_else(|err| panic!("{name}: {err}"));
             assert!(matches!(cl.blocks().first(), Some(ClBlock::Motion(ClMotion::Rapid { feed: None, .. }))), "{name}");

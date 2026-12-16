@@ -4,7 +4,7 @@
 //! drawing plane (drawing X is Z, drawing Y is the radius). `.stl` is an outside-diameter
 //! envelope. `.step` and `.stp` are sectioned through the spindle axis by `solidcraft-cli`.
 //! Units are millimetres. Feeds are millimetres per minute. Constant surface speed is
-//! metres per minute and is capped at the spindle `max_rpm`.
+//! metres per minute and carries its own `max_rpm`, which must not exceed the spindle cap.
 //!
 //! Z = 0 is the finished front face. `stock.front_allowance` is how far the blank sticks out in
 //! +Z; facing cuts that down to 0. The stock record itself still occupies Z in `[-length, 0]`.
@@ -68,8 +68,8 @@ use campanion_ir::{
 use campanion_turn::{
     DrillParams, FaceParams, FinishParams, FlatPath, FlatStep, GrooveParams, HolderGeom, Infeed, InsertGeom, LiveDrillParams, LiveFace,
     LiveFlatParams, LivePath, LiveSlotParams, LiveStation, LiveStep, MAX_LIVE_POSITIONS, MeshAxis, PartParams, RoughParams, Side, ThreadParams,
-    TipPoint, TurnGouge, TurnPath, TurnProfile, TurnTool, centre_drill, check_turn_gouges, face, finish, groove, live_drill, live_flat, live_slot,
-    part_off, rough, thread, to_cl_path,
+    TipPoint, TurnGouge, TurnPath, TurnProfile, TurnTool, centre_drill, check_turn_gouges, face, feed_stock_rapids, finish, groove, live_drill,
+    live_flat, live_slot, part_off, path_rapid_enters_stock, rough, thread, to_cl_path,
 };
 use serde_json::{Map, Value};
 
@@ -264,7 +264,10 @@ enum Operation {
         name: String,
         spindle: WorkSpindle,
         tool_id: u32,
-        step_z: f64,
+        start_diameter: f64,
+        end_diameter: f64,
+        z: f64,
+        depth_of_cut: f64,
         feed: f64,
         speed: SpindleSpeed,
         channel: u8,
@@ -276,8 +279,10 @@ enum Operation {
         tool_id: u32,
         side: Side,
         depth_of_cut: f64,
-        leave_x: f64,
-        leave_z: f64,
+        /// Per side, normal to the finished profile. No default: the job must set it.
+        stock_to_leave: f64,
+        clearance: f64,
+        retract: f64,
         feed: f64,
         speed: SpindleSpeed,
         channel: u8,
@@ -288,8 +293,8 @@ enum Operation {
         spindle: WorkSpindle,
         tool_id: u32,
         side: Side,
-        leave_x: f64,
-        leave_z: f64,
+        /// Per side, normal to the finished profile. Zero is on size and must be written.
+        stock_to_leave: f64,
         feed: f64,
         speed: SpindleSpeed,
         channel: u8,
@@ -1700,9 +1705,23 @@ fn parse_operation(value: &Value, main_rpm: f64, sub_rpm: Option<f64>, clearance
         return parse_sub_brake(map, names, has_sub);
     }
     let allowed: &[&str] = match op_type {
-        "face" => &["name", "type", "tool_id", "spindle", "channel", "step_z", "feed", "speed", "b_deg"],
-        "rough" => &["name", "type", "tool_id", "spindle", "channel", "side", "depth_of_cut", "leave_x", "leave_z", "feed", "speed", "b_deg"],
-        "finish" => &["name", "type", "tool_id", "spindle", "channel", "side", "feed", "speed", "leave_x", "leave_z", "b_deg"],
+        "face" => &["name", "type", "tool_id", "spindle", "channel", "start_diameter", "end_diameter", "z", "depth_of_cut", "feed", "speed", "b_deg"],
+        "rough" => &[
+            "name",
+            "type",
+            "tool_id",
+            "spindle",
+            "channel",
+            "side",
+            "depth_of_cut",
+            "stock_to_leave",
+            "clearance",
+            "retract",
+            "feed",
+            "speed",
+            "b_deg",
+        ],
+        "finish" => &["name", "type", "tool_id", "spindle", "channel", "side", "feed", "speed", "stock_to_leave", "b_deg"],
         "thread" => &[
             "name",
             "type",
@@ -1778,17 +1797,16 @@ fn parse_operation(value: &Value, main_rpm: f64, sub_rpm: Option<f64>, clearance
             let speed = parse_speed(require(map, "speed")?, cap)?;
             let b_deg = optional_f64(map, "b_deg")?;
             match op_type {
-                "face" => {
-                    Ok(Operation::Face { name, spindle, tool_id, step_z: positive(require(map, "step_z")?, "step_z")?, feed, speed, channel, b_deg })
-                }
+                "face" => parse_face(map, name, spindle, tool_id, feed, speed, channel, b_deg),
                 "rough" => Ok(Operation::Rough {
                     name,
                     spindle,
                     tool_id,
                     side: parse_side(as_str(require(map, "side")?, "side")?)?,
                     depth_of_cut: positive(require(map, "depth_of_cut")?, "depth_of_cut")?,
-                    leave_x: non_negative(require(map, "leave_x")?, "leave_x")?,
-                    leave_z: non_negative(require(map, "leave_z")?, "leave_z")?,
+                    stock_to_leave: non_negative(require(map, "stock_to_leave")?, "stock_to_leave")?,
+                    clearance: non_negative(require(map, "clearance")?, "clearance")?,
+                    retract: non_negative(require(map, "retract")?, "retract")?,
                     feed,
                     speed,
                     channel,
@@ -1799,8 +1817,7 @@ fn parse_operation(value: &Value, main_rpm: f64, sub_rpm: Option<f64>, clearance
                     spindle,
                     tool_id,
                     side: parse_side(as_str(require(map, "side")?, "side")?)?,
-                    leave_x: optional_non_negative(map, "leave_x")?.unwrap_or(0.0),
-                    leave_z: optional_non_negative(map, "leave_z")?.unwrap_or(0.0),
+                    stock_to_leave: non_negative(require(map, "stock_to_leave")?, "stock_to_leave")?,
                     feed,
                     speed,
                     channel,
@@ -2550,14 +2567,58 @@ fn parse_side(text: &str) -> Result<Side, CliError> {
     }
 }
 
-fn parse_speed(value: &Value, max_rpm: f64) -> Result<SpindleSpeed, CliError> {
+fn parse_speed(value: &Value, spindle_cap: f64) -> Result<SpindleSpeed, CliError> {
     let map = object(value, "speed")?;
-    check_keys(map, &["css", "rpm"], "speed")?;
+    check_keys(map, &["css", "rpm", "max_rpm"], "speed")?;
     match (optional(map, "css"), optional(map, "rpm")) {
-        (Some(css), None) => Ok(SpindleSpeed::css(positive(css, "css")?, max_rpm)?),
-        (None, Some(rpm)) => Ok(SpindleSpeed::rpm(positive(rpm, "rpm")?)?),
+        (Some(css), None) => {
+            let cap = match optional(map, "max_rpm") {
+                Some(value) => positive(value, "max_rpm")?,
+                None => return Err(CliError::invalid("css needs max_rpm")),
+            };
+            if cap > spindle_cap {
+                return Err(CliError::invalid(format!("css max_rpm {cap} is above spindle max_rpm {spindle_cap}")));
+            }
+            Ok(SpindleSpeed::css(positive(css, "css")?, cap)?)
+        }
+        (None, Some(rpm)) => {
+            if map.contains_key("max_rpm") {
+                return Err(CliError::invalid("max_rpm is only used with css"));
+            }
+            Ok(SpindleSpeed::rpm(positive(rpm, "rpm")?)?)
+        }
         _ => Err(CliError::invalid("speed needs exactly one of `css` or `rpm`")),
     }
+}
+
+fn parse_face(
+    map: &Map<String, Value>,
+    name: String,
+    spindle: WorkSpindle,
+    tool_id: u32,
+    feed: f64,
+    speed: SpindleSpeed,
+    channel: u8,
+    b_deg: Option<f64>,
+) -> Result<Operation, CliError> {
+    let start_diameter = positive(require(map, "start_diameter")?, "start_diameter")?;
+    let end_diameter = non_negative(require(map, "end_diameter")?, "end_diameter")?;
+    if end_diameter >= start_diameter {
+        return Err(CliError::invalid(format!("operation {name}: end_diameter must be below start_diameter")));
+    }
+    Ok(Operation::Face {
+        name,
+        spindle,
+        tool_id,
+        start_diameter,
+        end_diameter,
+        z: as_f64(require(map, "z")?, "z")?,
+        depth_of_cut: positive(require(map, "depth_of_cut")?, "depth_of_cut")?,
+        feed,
+        speed,
+        channel,
+        b_deg,
+    })
 }
 
 fn parse_tolerance(value: Option<&Value>) -> Result<(f64, f64), CliError> {
@@ -3073,33 +3134,46 @@ fn turn_operation(job: &LatheJob, profile: &TurnProfile, operation: &Operation) 
     let turn_tool = TurnTool { nose_radius, tip };
     let stock = turn_stock(&job.stock)?;
     match operation {
-        Operation::Face { name, spindle, step_z, .. } => {
+        Operation::Face { name, spindle, start_diameter, end_diameter, z, depth_of_cut, .. } => {
+            let front = front_allowance(job, *spindle)?;
             let params = FaceParams {
-                stock_front_z: front_allowance(job, *spindle)?,
-                final_z: 0.0,
-                step_z: *step_z,
-                from_radius: stock.outer_radius(),
-                to_radius: face_to_radius(&turn_tool),
+                stock_front_z: z + front,
+                final_z: *z,
+                step_z: *depth_of_cut,
+                from_radius: start_diameter * 0.5,
+                to_radius: face_end_radius(&turn_tool, *end_diameter),
                 clearance: job.clearance,
             };
-            face(&turn_tool, &params).map_err(|err| op_fail(name, err))
+            let path = face(&turn_tool, &params).map_err(|err| op_fail(name, err))?;
+            clear_of_stock(name, path, &stock, front)
         }
-        Operation::Rough { name, side, depth_of_cut, leave_x, leave_z, .. } => {
+        Operation::Rough { name, spindle, side, depth_of_cut, stock_to_leave, clearance, retract, .. } => {
+            let front = front_allowance(job, *spindle)?;
             let params = RoughParams {
                 side: *side,
                 stock_outer_radius: stock.outer_radius(),
                 stock_inner_radius: stock.inner_radius(),
                 depth_of_cut: *depth_of_cut,
-                leave_x: *leave_x,
-                leave_z: *leave_z,
-                clearance: job.clearance,
-                retract: job.clearance,
+                stock_to_leave: *stock_to_leave,
+                stock_front_z: front,
+                clearance: *clearance,
+                retract: *retract,
             };
-            rough(profile, &turn_tool, &params).map_err(|err| op_fail(name, err))
+            let path = rough(profile, &turn_tool, &params).map_err(|err| op_fail(name, err))?;
+            clear_of_stock(name, path, &stock, front)
         }
-        Operation::Finish { name, side, leave_x, leave_z, .. } => {
-            let params = FinishParams { side: *side, leave_x: *leave_x, leave_z: *leave_z, clearance: job.clearance, tol: job.linear };
-            finish(profile, &turn_tool, &params).map_err(|err| op_fail(name, err))
+        Operation::Finish { name, spindle, side, stock_to_leave, .. } => {
+            let front = front_allowance(job, *spindle)?;
+            let params = FinishParams {
+                side: *side,
+                stock_to_leave: *stock_to_leave,
+                stock_front_z: front,
+                stock_outer_radius: stock.outer_radius(),
+                clearance: job.clearance,
+                tol: job.linear,
+            };
+            let path = finish(profile, &turn_tool, &params).map_err(|err| op_fail(name, err))?;
+            clear_of_stock(name, path, &stock, front)
         }
         Operation::Thread {
             name,
@@ -3595,18 +3669,32 @@ fn housing(spindle: &str, z: f64, machine: bool, feed: Option<f64>) -> ClBlock {
     ClBlock::Event(Event::SpindleMove { spindle: spindle.to_string(), z, machine, feed })
 }
 
-/// End radius passed to [`face`].
+/// Radius passed to [`face`] for a user-set end diameter.
 ///
-/// A centre tip is shifted by `−nose_radius` inside [`face`], so `to_radius` 0 programs the nose
-/// centre at `−nose_radius`. An imaginary tip is used as given, so `to_radius` is already
-/// `−nose_radius`. Either way the cutting feed ends one nose radius past the spindle axis.
-/// [`face`] also adds [`FaceParams::clearance`] to [`FaceParams::from_radius`], so the pass
-/// starts at the stock outer radius plus the job clearance.
-fn face_to_radius(tool: &TurnTool) -> f64 {
+/// A centre tip is shifted by `−nose_radius` inside [`face`], so an end diameter of 0 puts the
+/// nose centre one nose past the axis. An imaginary tip is used as given, except an end diameter
+/// of 0, which is programmed at `−nose_radius` so the nose still wipes past the axis. That is the
+/// only turning move that crosses X = 0.
+fn face_end_radius(tool: &TurnTool, end_diameter: f64) -> f64 {
+    let end_radius = end_diameter * 0.5;
     match tool.tip {
-        TipPoint::Centre => 0.0,
-        TipPoint::ImaginaryTip { .. } => -tool.nose_radius,
+        TipPoint::Centre => end_radius,
+        TipPoint::ImaginaryTip { .. } if end_radius <= 1e-9 => -tool.nose_radius,
+        TipPoint::ImaginaryTip { .. } => end_radius,
     }
+}
+
+/// Keep rapids out of the blank. A rapid that would cross the cylinder becomes a feed on the
+/// same line. If the approach point itself is inside the blank, the job is refused.
+fn clear_of_stock(name: &str, path: TurnPath, stock: &TurnStock, front_z: f64) -> Result<TurnPath, CliError> {
+    let z_back = -stock.length();
+    let inner = stock.inner_radius();
+    let outer = stock.outer_radius();
+    let path = feed_stock_rapids(path, z_back, front_z, inner, outer);
+    if path_rapid_enters_stock(&path, z_back, front_z, inner, outer) {
+        return Err(CliError::invalid(format!("operation {name}: rapid enters stock")));
+    }
+    Ok(path)
 }
 
 fn live_motion(operation: &Operation) -> Result<ClPath, CliError> {
@@ -3926,7 +4014,7 @@ mod tests {
     use campanion_ir::{ClBlock, ClMotion, ClPath, CompensationMode, Event, Feeds, Hand, Insert, InsertShape, Pose, Vec3};
     use campanion_turn::{FaceParams, FinishParams, Side, TipPoint, TurnMove, TurnProfile, TurnTool, face, finish};
 
-    use super::{SourceKind, face_to_radius, parse_source, programmed_tip, source_kind};
+    use super::{SourceKind, face_end_radius, parse_source, programmed_tip, source_kind};
 
     fn ok_source(value: serde_json::Value) -> super::Source {
         parse_source(&value).unwrap_or_else(|err| panic!("{err}"))
@@ -3999,9 +4087,12 @@ mod tests {
         assert_eq!(tip, TipPoint::ImaginaryTip { dz, dx });
 
         let tool = TurnTool { nose_radius: nose, tip };
-        let finished =
-            finish(&cylinder(20.0, 30.0), &tool, &FinishParams { side: Side::Outside, leave_x: 0.0, leave_z: 0.0, clearance: 0.5, tol: 1e-6 })
-                .expect("finish");
+        let finished = finish(
+            &cylinder(20.0, 30.0),
+            &tool,
+            &FinishParams { side: Side::Outside, stock_to_leave: 0.0, stock_front_z: 0.0, stock_outer_radius: 30.0, clearance: 0.5, tol: 1e-6 },
+        )
+        .expect("finish");
         let mut cursor = finished.start;
         let mut straight = None;
         for motion in &finished.moves {
@@ -4033,7 +4124,14 @@ mod tests {
         for tool in tools {
             let path = face(
                 &tool,
-                &FaceParams { stock_front_z: 1.0, final_z: 0.0, step_z: 0.5, from_radius: 25.0, to_radius: face_to_radius(&tool), clearance: 2.0 },
+                &FaceParams {
+                    stock_front_z: 1.0,
+                    final_z: 0.0,
+                    step_z: 0.5,
+                    from_radius: 25.0,
+                    to_radius: face_end_radius(&tool, 0.0),
+                    clearance: 2.0,
+                },
             )
             .expect("face");
             assert!((path.start.1 - 27.0).abs() < 1e-9, "start radius {}", path.start.1);
@@ -4262,7 +4360,7 @@ mod tests {
         let finish = tailstock_job(
             block,
             r#"{ "name": "in", "type": "tailstock", "action": "advance" },
-              { "name": "finish", "type": "finish", "tool_id": 1, "side": "outside", "feed": 120, "speed": { "rpm": 800 } }"#,
+              { "name": "finish", "type": "finish", "tool_id": 1, "side": "outside", "stock_to_leave": 0, "feed": 120, "speed": { "rpm": 800 } }"#,
         );
         let job = unwrap_ok(super::parse_job(&finish), "finish job");
         // Profile radius 10 equals D/2 + clearance. The finish stays on that radius.
@@ -4595,7 +4693,7 @@ mod tests {
 
     const TURN_TOOL: &str =
         r#"{ "id": 1, "station": 1, "shape": "c80", "nose_radius": 0.4, "orientation_deg": 45, "hand": "right", "tip": "centre" }"#;
-    const FACE_OP: &str = r#"{ "name": "face", "type": "face", "tool_id": 1, "step_z": 0.5, "feed": 100, "speed": { "rpm": 800 } }"#;
+    const FACE_OP: &str = r#"{ "name": "face", "type": "face", "tool_id": 1, "start_diameter": 40, "end_diameter": 0, "z": 0, "depth_of_cut": 0.5, "feed": 100, "speed": { "rpm": 800 } }"#;
 
     #[test]
     fn machine_block_is_optional_and_unknown_models_are_rejected() {
@@ -4700,7 +4798,7 @@ mod tests {
         let job = unwrap_ok(super::parse_job(&fitted), "sub option");
         assert!(super::counts_toward_travel(&job.operations[0]), "a transfer is main-frame");
 
-        let early = r#"{ "name": "back", "type": "face", "tool_id": 1, "spindle": "sub", "step_z": 0.5, "feed": 100, "speed": { "rpm": 800 } }"#;
+        let early = r#"{ "name": "back", "type": "face", "tool_id": 1, "spindle": "sub", "start_diameter": 40, "end_diameter": 0, "z": 0, "depth_of_cut": 0.5, "feed": 100, "speed": { "rpm": 800 } }"#;
         let before = parse_err(&machine_shell(3_000.0, r#""machine": { "model": "haas_st15y" },"#, sub, TURN_TOOL, early));
         assert!(before.contains("operation back: haas_st15y has no sub-spindle (machine.sub_spindle is false)"), "{before}");
 
@@ -4737,7 +4835,8 @@ mod tests {
     #[test]
     fn program_extents_use_main_frame_tip_radii() {
         let wide = machine_shell(3_000.0, r#""machine": { "model": "haas_st15y" },"#, "", TURN_TOOL, FACE_OP)
-            .replace(r#""diameter": 40"#, r#""diameter": 500"#);
+            .replace(r#""diameter": 40"#, r#""diameter": 500"#)
+            .replace(r#""start_diameter": 40"#, r#""start_diameter": 500"#);
         let job = unwrap_ok(super::parse_job(&wide), "wide face");
         let err = match super::build_document(Path::new("job.lathe.json"), &job, &cylinder(15.0, 20.0), None) {
             Err(err) => err.to_string(),
@@ -4754,7 +4853,7 @@ mod tests {
             "spindle": { "max_rpm": 3000 },
             "machine": { "model": "haas_st15y" },
             "tools": [{ "id": 1, "station": 1, "shape": "c80", "nose_radius": 0.4, "orientation_deg": 45, "hand": "right", "tip": "centre" }],
-            "operations": [{ "name": "finish", "type": "finish", "tool_id": 1, "side": "outside", "feed": 100, "speed": { "rpm": 800 } }],
+            "operations": [{ "name": "finish", "type": "finish", "tool_id": 1, "side": "outside", "stock_to_leave": 0, "feed": 100, "speed": { "rpm": 800 } }],
             "clearance": 2
         }"#;
         let job = unwrap_ok(super::parse_job(long), "long finish");
@@ -4770,7 +4869,7 @@ mod tests {
         assert_eq!(doc.program().toolpaths().len(), 1);
     }
 
-    const FACE_ONLY: &str = r#"{ "name": "face", "type": "face", "tool_id": 1, "step_z": 0.5, "feed": 100, "speed": { "rpm": 1000 } }"#;
+    const FACE_ONLY: &str = r#"{ "name": "face", "type": "face", "tool_id": 1, "start_diameter": 40, "end_diameter": 0, "z": 0, "depth_of_cut": 0.5, "feed": 100, "speed": { "rpm": 1000 } }"#;
     const INSERT_TOOL: &str =
         r#"{ "id": 1, "station": 1, "shape": "c80", "nose_radius": 0.4, "orientation_deg": 45, "hand": "right", "tip": "centre" }"#;
 

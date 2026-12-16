@@ -30,7 +30,7 @@
       "name": "finish",
       "type": "finish",
       "tool_id": 1,
-      "side": "outside",
+      "side": "outside", "stock_to_leave": 0,
       "feed": 120,
       "speed": { "rpm": 1500 },
       "b_deg": 0
@@ -39,7 +39,7 @@
       "name": "chamfer",
       "type": "finish",
       "tool_id": 2,
-      "side": "outside",
+      "side": "outside", "stock_to_leave": 0,
       "feed": 100,
       "speed": { "rpm": 1200 },
       "b_deg": 30
