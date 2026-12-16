@@ -1,7 +1,7 @@
 //! Placeholder stage shell. The tab row reads a [`StageSet`]; it does not name a process.
 //!
-//! Tooling, Material, Parts, Ops, and Simulation are the default set. A later process definition
-//! can replace the set. Activating a stage only changes the active index.
+//! Tooling, Material, Parts, Ops, Simulation, Export, and Run are the default set. A later process
+//! definition can replace the set. Activating a stage only changes the active index.
 
 /// One stage in a process definition.
 ///
@@ -28,7 +28,9 @@ pub struct StageSet {
     pub stages: &'static [StageDef],
 }
 
-/// Placeholder definition: Tooling, Material, Parts, Ops, Simulation.
+/// Placeholder definition plus the restored Export and Run tabs.
+///
+/// Export and Run have empty shell toolbars. Their buttons are the existing command groups.
 pub const DEFAULT_STAGE_SET: StageSet = StageSet {
     id: "default",
     stages: &[
@@ -37,8 +39,21 @@ pub const DEFAULT_STAGE_SET: StageSet = StageSet {
         StageDef { id: "parts", label: "Parts", tools: &[], toolbar_items: &["Tool E", "Tool F"] },
         StageDef { id: "ops", label: "Ops", tools: &[], toolbar_items: &[] },
         StageDef { id: "simulation", label: "Simulation", tools: &[], toolbar_items: &[] },
+        StageDef { id: "export", label: "Export", tools: &[], toolbar_items: &[] },
+        StageDef { id: "run", label: "Run", tools: &[], toolbar_items: &[] },
     ],
 };
+
+/// Legacy tab id reused by a stage, when that stage shows the old command groups and panels.
+///
+/// `simulation` is the new placeholder and does not select the hidden Simulate tab.
+pub fn legacy_tab_id(stage_id: &str) -> Option<&'static str> {
+    match stage_id {
+        "export" => Some("export"),
+        "run" => Some("run"),
+        _ => None,
+    }
+}
 
 /// UI scratch a stage keeps while another stage is showing.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -104,26 +119,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_set_is_tooling_material_parts_ops_simulation() {
+    fn default_set_is_seven_stages_and_export_run_reuse_legacy_tabs() {
         assert_eq!(DEFAULT_STAGE_SET.id, "default");
-        assert_eq!(DEFAULT_STAGE_SET.stages.len(), 5);
-        assert_eq!(DEFAULT_STAGE_SET.stages[0].id, "tooling");
-        assert_eq!(DEFAULT_STAGE_SET.stages[0].label, "Tooling");
-        assert_eq!(DEFAULT_STAGE_SET.stages[1].id, "material");
-        assert_eq!(DEFAULT_STAGE_SET.stages[1].label, "Material");
-        assert_eq!(DEFAULT_STAGE_SET.stages[2].id, "parts");
-        assert_eq!(DEFAULT_STAGE_SET.stages[2].label, "Parts");
-        assert_eq!(DEFAULT_STAGE_SET.stages[3].id, "ops");
-        assert_eq!(DEFAULT_STAGE_SET.stages[3].label, "Ops");
-        assert_eq!(DEFAULT_STAGE_SET.stages[4].id, "simulation");
-        assert_eq!(DEFAULT_STAGE_SET.stages[4].label, "Simulation");
+        assert_eq!(DEFAULT_STAGE_SET.stages.len(), 7);
+        let labels: Vec<_> = DEFAULT_STAGE_SET.stages.iter().map(|stage| stage.label).collect();
+        assert_eq!(labels, vec!["Tooling", "Material", "Parts", "Ops", "Simulation", "Export", "Run"]);
+        let ids: Vec<_> = DEFAULT_STAGE_SET.stages.iter().map(|stage| stage.id).collect();
+        assert_eq!(ids, vec!["tooling", "material", "parts", "ops", "simulation", "export", "run"]);
         for stage in DEFAULT_STAGE_SET.stages {
             assert!(stage.tools.is_empty());
         }
         assert_eq!(DEFAULT_STAGE_SET.stages[0].toolbar_items, &["Load", "View Saved Presets", "Save as Preset", "Reset"]);
         assert_eq!(DEFAULT_STAGE_SET.stages[2].toolbar_items, &["Tool E", "Tool F"]);
-        assert!(DEFAULT_STAGE_SET.stages[3].toolbar_items.is_empty());
-        assert!(DEFAULT_STAGE_SET.stages[4].toolbar_items.is_empty());
+        assert_eq!(legacy_tab_id("export"), Some("export"));
+        assert_eq!(legacy_tab_id("run"), Some("run"));
+        assert_eq!(legacy_tab_id("simulation"), None);
+        assert_eq!(legacy_tab_id("tooling"), None);
+        assert_eq!(legacy_tab_id("parts"), None);
     }
 
     #[test]
@@ -174,11 +186,11 @@ mod tests {
             state.marker = "still".to_string();
         }
         assert!(shell.activate(0));
-        assert!(shell.activate(4));
-        assert_eq!(shell.active(), 4);
-        assert!(!shell.activate(5));
+        assert!(shell.activate(6));
+        assert_eq!(shell.active(), 6);
+        assert!(!shell.activate(7));
         assert!(!shell.activate(99));
-        assert_eq!(shell.active(), 4);
+        assert_eq!(shell.active(), 6);
         assert_eq!(shell.state(0).map(|state| state.marker.as_str()), Some("still"));
     }
 }

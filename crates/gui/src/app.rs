@@ -203,9 +203,9 @@ struct App {
     import_text: String,
     import_open: bool,
     import_clash: bool,
-    /// Job / Setup / Operations / Simulate / Export / Run, the commands under those tabs, and the
-    /// centers they draw under the viewport (including New Job). Off so Tooling / Material / Parts / Ops / Simulation
-    /// is the only tab row. The drawing code stays so this row can come back later.
+    /// Job, Setup, Operations, and Simulate, plus the old tab row. Off by default. Export and Run
+    /// on the stage row still call those tabs' command groups and panels. The drawing code stays
+    /// so the hidden row can come back later.
     show_legacy_stage_tabs: bool,
 }
 
@@ -344,7 +344,7 @@ impl App {
                 self.state.remember_open(path.clone());
                 self.state.status = format!("Opened G-code {}", path.display());
                 if self.state.workspace.has_tab(ModeTab::Export) {
-                    let _ = self.state.set_tab(ModeTab::Export);
+                    self.focus_export_stage();
                 }
             }
             Err(err) => {
@@ -593,7 +593,7 @@ impl App {
     }
 
     fn request_export(&mut self) {
-        let _ = self.state.set_tab(ModeTab::Export);
+        self.focus_export_stage();
         if self.state.workspace == Workspace::Resin {
             self.request_resin_export();
             return;
@@ -2106,10 +2106,10 @@ impl App {
             }
         }
         if next {
-            self.state.next_tab();
+            self.step_visible_tab(1);
         }
         if prev {
-            self.state.prev_tab();
+            self.step_visible_tab(-1);
         }
         if arrange {
             if self.state.tab == ModeTab::Setup {
@@ -2350,7 +2350,7 @@ impl App {
                     ui.add_space(2.0);
                     ui.horizontal(|ui| {
                         ui.set_height(RIBBON_GROUP_ROW);
-                        if self.show_legacy_stage_tabs {
+                        if self.show_legacy_stage_tabs || self.stage_reuses_legacy_panels() {
                             self.command_groups(ui);
                         } else {
                             self.stage_shell_toolbar(ui);
@@ -3081,7 +3081,7 @@ impl App {
     }
 
     fn body(&mut self, ui: &mut egui::Ui) {
-        if !self.show_legacy_stage_tabs {
+        if !self.show_legacy_stage_tabs && !self.stage_reuses_legacy_panels() {
             self.stage_shell_body(ui);
             return;
         }
@@ -3124,8 +3124,21 @@ impl App {
             });
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::WINDOW).inner_margin(8.0)).show(ui, |ui| {
-            self.split_workspace(ui);
+            if self.stage_reuses_legacy_panels() && !self.show_legacy_stage_tabs {
+                self.legacy_stage_center(ui);
+            } else {
+                self.split_workspace(ui);
+            }
         });
+    }
+
+    /// Export and Run fill the center with the panels those tabs already had.
+    fn legacy_stage_center(&mut self, ui: &mut egui::Ui) {
+        match self.state.tab {
+            ModeTab::Export => self.legacy_workspace_body(ui),
+            ModeTab::Run => self.viewport_panel(ui, "Simulation / Run View"),
+            _ => self.viewport_panel(ui, "Viewport"),
+        }
     }
 
     /// Central area while the old stage tabs are hidden: tree, properties, and the 50/50 split.
@@ -3240,8 +3253,69 @@ impl App {
             let button = if selected { egui::Button::new(text).fill(theme::ACCENT) } else { egui::Button::new(text).fill(Color32::TRANSPARENT) };
             if ui.add(button).clicked() {
                 let _ = self.stages.activate(index);
+                self.mirror_stage_tab();
             }
         }
+    }
+
+    /// True when the visible stage should draw the old Export or Run command groups and panels.
+    fn stage_reuses_legacy_panels(&self) -> bool {
+        self.stages.active_def(&DEFAULT_STAGE_SET).is_some_and(|stage| crate::stage_shell::legacy_tab_id(stage.id).is_some())
+    }
+
+    /// Keep `state.tab` aligned with Export and Run so their existing panels and refusals run.
+    /// Other stages leave Job, Setup, Operations, and Simulate untouched unless we just left Export or Run.
+    fn mirror_stage_tab(&mut self) {
+        if self.show_legacy_stage_tabs {
+            return;
+        }
+        let stage_id = self.stages.active_def(&DEFAULT_STAGE_SET).map(|stage| stage.id).unwrap_or("");
+        match crate::stage_shell::legacy_tab_id(stage_id) {
+            Some("export") => {
+                let _ = self.state.set_tab(ModeTab::Export);
+            }
+            Some("run") => {
+                let _ = self.state.set_tab(ModeTab::Run);
+            }
+            _ => {
+                if matches!(self.state.tab, ModeTab::Export | ModeTab::Run)
+                    && let Some(landing) = self.state.workspace.tabs().first()
+                {
+                    let _ = self.state.set_tab(*landing);
+                }
+            }
+        }
+    }
+
+    /// Select the Export stage and the legacy Export tab together.
+    fn focus_export_stage(&mut self) {
+        let _ = self.state.set_tab(ModeTab::Export);
+        if self.show_legacy_stage_tabs {
+            return;
+        }
+        if let Some(index) = DEFAULT_STAGE_SET.stages.iter().position(|stage| stage.id == "export") {
+            let _ = self.stages.activate(index);
+        }
+    }
+
+    /// Move the tab the user can see. Hidden legacy tabs stay put unless that row is switched on.
+    fn step_visible_tab(&mut self, delta: i32) {
+        if self.show_legacy_stage_tabs {
+            if delta < 0 {
+                self.state.prev_tab();
+            } else {
+                self.state.next_tab();
+            }
+            return;
+        }
+        let len = DEFAULT_STAGE_SET.stages.len();
+        if len == 0 {
+            return;
+        }
+        let current = self.stages.active();
+        let next = if delta < 0 { (current + len - 1) % len } else { (current + 1) % len };
+        let _ = self.stages.activate(next);
+        self.mirror_stage_tab();
     }
 
     fn stage_shell_toolbar(&mut self, ui: &mut egui::Ui) {
@@ -4954,7 +5028,7 @@ impl App {
         self.prusalink.editing = name.contains("prusalink");
         if name.contains("export") {
             self.state.set_workspace(Workspace::Fdm);
-            let _ = self.state.set_tab(ModeTab::Export);
+            self.focus_export_stage();
         }
     }
 
@@ -6916,5 +6990,25 @@ mod tests {
         let app = App::new(false);
         assert!(!app.show_legacy_stage_tabs);
         assert_eq!(app.session.units, "mm");
+    }
+
+    #[test]
+    fn export_and_run_stages_select_the_same_legacy_tabs() {
+        use crate::ModeTab;
+        use crate::stage_shell::DEFAULT_STAGE_SET;
+
+        let mut app = App::new(false);
+        let export = DEFAULT_STAGE_SET.stages.iter().position(|stage| stage.id == "export").unwrap_or(usize::MAX);
+        let run = DEFAULT_STAGE_SET.stages.iter().position(|stage| stage.id == "run").unwrap_or(usize::MAX);
+        assert!(app.stages.activate(export));
+        app.mirror_stage_tab();
+        assert_eq!(app.state.tab, ModeTab::Export);
+        assert!(app.stages.activate(run));
+        app.mirror_stage_tab();
+        assert_eq!(app.state.tab, ModeTab::Run);
+        assert!(app.stages.activate(0));
+        app.mirror_stage_tab();
+        assert_ne!(app.state.tab, ModeTab::Export);
+        assert_ne!(app.state.tab, ModeTab::Run);
     }
 }
