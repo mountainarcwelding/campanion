@@ -261,6 +261,7 @@ yours; none is shipped. See [fff.md](fff.md). Not yet printed.
 | `start_gcode`, `end_gcode` | required arrays, one G-code line per entry, written verbatim with `{placeholders}` filled; the start lines must home the printer and should leave the nozzle raised |
 | `max_volumetric_speed` | optional, mm³/s (profile units cubed); checked, never used to pick speeds |
 | `printer_model` | optional; `prusa_fff` writes `M862.3 P"model"` when it is set |
+| `max_layer_height` | optional, profile units. Tallest layer height for per-type extrusion cards. Blank refuses any card whose layer height is above the finest in the job |
 
 An FFF job also needs `work_area` `x_min`, `x_max`, `y_min`, `y_max` and `z_max`.
 

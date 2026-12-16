@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- Optional `process.extrusion_types` on an FFF job: one card per extrusion type (outer wall,
+  inner wall, infill, top, bottom, bridge, overhang, support, support interface, first layer,
+  gap fill, internal solid infill, skirt and brim) with its own layer
+  height, flow percent, speed, line width, fan and retraction. Nothing is filled in for you. A
+  blank required field is refused by name. `copy_from` and a user-saved `campanion-fff-type/1`
+  preset copy a card; no preset is shipped. Legacy jobs that omit the block are unchanged.
+  `migrate_from_legacy` copies only values the job and filament files already contain. Infill may
+  be a whole multiple of the finest layer height and is then printed every N fine layers. Other
+  types may not combine layers in G-code yet. The head's optional `max_layer_height` caps layer
+  height; when it is blank, combining layers is refused. Not yet printed.
+
 ## 0.38.1 — 2026-12-01
 
 ### Added

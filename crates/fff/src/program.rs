@@ -35,6 +35,7 @@ use campanion_ir::{
 
 use crate::comb::Comb;
 use crate::error::{FffError, Result, invalid};
+use crate::extrusion::ExtrusionProgram;
 use crate::plan::{PathKind, PrintPath, SlicedPrint};
 use crate::poly::{self, P2};
 use crate::settings::{SliceSettings, bead_area};
@@ -178,6 +179,10 @@ pub struct PrintParams {
     pub cooling: Option<Cooling>,
     /// Melt-rate limit, cubic millimetres per second.
     pub max_volumetric: Option<f64>,
+    /// Per-type flow, speed, fan and retraction. `None` keeps the shared speeds, the filament
+    /// fan schedule, the filament retraction and one flow multiplier (bridges still scale by
+    /// [`BridgeParams::flow_ratio`]).
+    pub extrusion: Option<ExtrusionProgram>,
 }
 
 /// IR feature for a path kind.
@@ -220,17 +225,21 @@ pub const ALL_KINDS: [PathKind; 14] = [
 
 /// Extrusion width of a kind on a layer.
 pub fn width_of(kind: PathKind, layer: usize, s: &SliceSettings) -> f64 {
-    if layer == 0 {
-        return s.widths.first_layer;
-    }
     match kind {
+        // Skirt and brim keep their own width even on layer 0. A legacy job leaves the field
+        // unset and they use the first-layer width, which is what those jobs asked for.
+        PathKind::Skirt | PathKind::Brim => s.skirt_brim_width.unwrap_or(s.widths.first_layer),
+        _ if layer == 0 => s.widths.first_layer,
         PathKind::ExternalPerimeter => s.widths.external_perimeter,
         PathKind::Perimeter => s.widths.perimeter,
         PathKind::Infill => s.widths.infill,
-        PathKind::Solid | PathKind::Bottom | PathKind::Bridge | PathKind::InternalBridge | PathKind::GapFill => s.widths.solid,
+        PathKind::Bridge | PathKind::InternalBridge => s.bridge_line_width.unwrap_or(s.widths.solid),
+        PathKind::Solid => s.internal_solid_width.unwrap_or(s.widths.solid),
+        PathKind::Bottom => s.widths.solid,
+        PathKind::GapFill => s.gap_fill_width.unwrap_or(s.widths.solid),
         PathKind::Top => s.widths.top,
-        PathKind::Support | PathKind::SupportInterface => s.support.map_or(s.widths.solid, |sp| sp.line_width),
-        PathKind::Skirt | PathKind::Brim => s.widths.first_layer,
+        PathKind::Support => s.support.map_or(s.widths.solid, |sp| sp.line_width),
+        PathKind::SupportInterface => s.support_interface_width.unwrap_or_else(|| s.support.map_or(s.widths.solid, |sp| sp.line_width)),
         PathKind::WaveOverhang => s.wave.map_or(s.widths.solid, |w| w.line_width),
     }
 }
@@ -245,11 +254,21 @@ pub fn filament_per_mm(width: f64, height: f64, p: &PrintParams) -> f64 {
     bead_area(width, height) * p.flow_multiplier / filament_area(p.filament_diameter)
 }
 
-fn speed_of(kind: PathKind, layer: usize, p: &PrintParams) -> f64 {
-    if layer == 0 {
-        return p.speeds.first_layer;
+fn speed_of(kind: PathKind, layer: usize, p: &PrintParams) -> Result<f64> {
+    if kind != PathKind::WaveOverhang
+        && let Some(e) = p.extrusion
+    {
+        return Ok(e.for_path(kind, layer)?.speed_mm_s);
     }
-    match kind {
+    if kind == PathKind::GapFill
+        && let Some(speed) = p.gap_fill_speed
+    {
+        return Ok(speed);
+    }
+    if layer == 0 {
+        return Ok(p.speeds.first_layer);
+    }
+    Ok(match kind {
         PathKind::ExternalPerimeter => p.speeds.external_perimeter,
         PathKind::Perimeter => p.speeds.perimeter,
         PathKind::Infill => p.speeds.infill,
@@ -264,7 +283,7 @@ fn speed_of(kind: PathKind, layer: usize, p: &PrintParams) -> f64 {
         PathKind::GapFill => p.gap_fill_speed.unwrap_or(p.speeds.solid),
         // Wave fronts need wave values; build_program refuses them otherwise.
         PathKind::WaveOverhang => p.wave.map_or(p.speeds.solid, |w| w.speed),
-    }
+    })
 }
 
 /// Whether a kind is printed with the bridge values.
@@ -285,17 +304,21 @@ fn keeps_speed(kind: PathKind) -> bool {
 
 /// Filament per millimetre of a path of `kind`: bridges scale the bead by the bridge flow ratio;
 /// wave fronts use the user's volume per millimetre.
-fn kind_per_mm(kind: PathKind, width: f64, height: f64, p: &PrintParams) -> f64 {
+fn kind_per_mm(kind: PathKind, width: f64, height: f64, layer: usize, p: &PrintParams) -> Result<f64> {
     if kind == PathKind::WaveOverhang
         && let Some(w) = p.wave
     {
-        return w.flow_mm3_per_mm * p.flow_multiplier / filament_area(p.filament_diameter);
+        return Ok(w.flow_mm3_per_mm * p.flow_multiplier / filament_area(p.filament_diameter));
+    }
+    if let Some(e) = p.extrusion {
+        let motion = e.for_path(kind, layer)?;
+        return Ok(bead_area(width, motion.layer_height_mm) * motion.flow_ratio * p.flow_multiplier / filament_area(p.filament_diameter));
     }
     let base = filament_per_mm(width, height, p);
-    match (is_bridge(kind), p.bridge) {
+    Ok(match (is_bridge(kind), p.bridge) {
         (true, Some(b)) => base * b.flow_ratio,
         _ => base,
-    }
+    })
 }
 
 impl PrintParams {
@@ -447,6 +470,12 @@ struct Builder<'a> {
     /// Filament millimetres still retracted for a wave temperature park. Recovered after
     /// lowering, just before printing resumes.
     parked_retract: Option<f64>,
+    /// Retraction length of the path just printed, millimetres of filament.
+    retract_length: f64,
+    /// Retraction speed of the path just printed, millimetres of filament per second.
+    retract_speed: f64,
+    /// Last fan fraction written.
+    fan: Option<f64>,
 }
 
 fn pose(x: f64, y: f64, z: f64) -> Result<Pose> {
@@ -491,11 +520,18 @@ impl Builder<'_> {
         Ok(())
     }
 
+    fn set_fan(&mut self, fraction: f64) {
+        if self.fan != Some(fraction) {
+            self.event(Event::Fan { fraction });
+            self.fan = Some(fraction);
+        }
+    }
+
     fn filament(&mut self, length: f64, role: MoveRole) -> Result<()> {
         let at = self.tip()?;
         self.blocks.push(ClBlock::Motion(ClMotion::Linear {
             to: pose(at[0], at[1], at[2])?,
-            feed: self.p.retract_speed * 60.0,
+            feed: self.retract_speed * 60.0,
             role,
             power: None,
             extrude_mm: Some(length),
@@ -538,12 +574,12 @@ impl Builder<'_> {
             route.push(to);
             poly::path_length(&route, false)
         };
-        let retract = planned > p.retract_min_travel && p.retract_length > 0.0;
+        let retract = planned > p.retract_min_travel && self.retract_length > 0.0;
         let trail = self.last_path.take();
         if retract {
             match (p.wipe, trail) {
                 (Some(distance), Some((points, closed))) => self.wipe(&points, closed, distance, start[2])?,
-                _ => self.filament(-p.retract_length, MoveRole::Retract)?,
+                _ => self.filament(-self.retract_length, MoveRole::Retract)?,
             }
         }
         let cur = self.tip()?;
@@ -557,7 +593,7 @@ impl Builder<'_> {
         }
         self.rapid([to[0], to[1], z], p.speeds.z, false, true)?;
         if retract {
-            self.filament(p.retract_length, MoveRole::Plunge)?;
+            self.filament(self.retract_length, MoveRole::Plunge)?;
         }
         Ok(())
     }
@@ -573,7 +609,7 @@ impl Builder<'_> {
         let mut cur = match (closed, points.first(), points.last()) {
             (true, Some(f), _) => *f,
             (false, _, Some(l)) => *l,
-            _ => return self.filament(-p.retract_length, MoveRole::Retract),
+            _ => return self.filament(-self.retract_length, MoveRole::Retract),
         };
         let mut moves: Vec<(P2, f64)> = Vec::new();
         let mut left = distance;
@@ -594,16 +630,16 @@ impl Builder<'_> {
         }
         let total: f64 = moves.iter().map(|m| m.1).sum();
         if total <= 1e-3 {
-            return self.filament(-p.retract_length, MoveRole::Retract);
+            return self.filament(-self.retract_length, MoveRole::Retract);
         }
-        let feed = p.speeds.travel.min(total * p.retract_speed / p.retract_length);
+        let feed = p.speeds.travel.min(total * self.retract_speed / self.retract_length);
         for (q, d) in moves {
             self.blocks.push(ClBlock::Motion(ClMotion::Linear {
                 to: pose(q[0], q[1], z)?,
                 feed: feed * 60.0,
                 role: MoveRole::Retract,
                 power: None,
-                extrude_mm: Some(-p.retract_length * d / total),
+                extrude_mm: Some(-self.retract_length * d / total),
             }));
             self.pos = [Some(q[0]), Some(q[1]), Some(z)];
         }
@@ -615,18 +651,19 @@ impl Builder<'_> {
         if let Some(first) = path.points.first().copied() {
             self.travel(first, z, comb)?;
         }
-        self.event(Event::Fan { fraction });
+        self.set_fan(fraction);
         Ok(())
     }
 
-    fn path(&mut self, path: &PrintPath, z: f64, h: f64, feed_mm_s: f64, comb: &Comb) -> Result<()> {
+    fn path(&mut self, path: &PrintPath, layer: usize, z: f64, h: f64, feed_mm_s: f64, comb: &Comb) -> Result<()> {
         let Some(first) = path.points.first().copied() else { return Ok(()) };
         self.travel(first, z, comb)?;
         if self.feature != Some(path.kind) {
             self.event(Event::Feature { feature: feature_of(path.kind) });
             self.feature = Some(path.kind);
         }
-        let per_mm = kind_per_mm(path.kind, path.width, h, self.p);
+        let bead_h = path.bead_height.unwrap_or(h);
+        let base_per_mm = kind_per_mm(path.kind, path.width, bead_h, layer, self.p)?;
         let closing = if path.closed { Some(first) } else { None };
         let mut cur = first;
         for (i, q) in path.points.iter().skip(1).copied().chain(closing).enumerate() {
@@ -634,13 +671,38 @@ impl Builder<'_> {
             if length <= 0.0 {
                 continue;
             }
-            let per_mm = match path.widths.get(i) {
-                Some(w) => kind_per_mm(path.kind, *w, h, self.p),
-                None => per_mm,
-            };
-            let feed_mm_s = match path.support.get(i).and_then(|f| overhang_cap(*f, &self.p.overhang_speeds)) {
-                Some(cap) => feed_mm_s.min(cap),
-                None => feed_mm_s,
+            let overhanging = layer > 0 && path.support.get(i).is_some_and(|f| *f < 1.0 - 1e-6);
+            let (per_mm, feed_mm_s) = if overhanging
+                && let Some(program) = self.p.extrusion
+                && let Some(oh) = program.overhang()
+            {
+                // Centre line stays the wall centre line. Volume uses the overhang card's width,
+                // height and flow. Fan and speed switch for this segment only.
+                self.set_fan(oh.fan);
+                let per = bead_area(oh.line_width_mm, oh.layer_height_mm) * oh.flow_ratio * self.p.flow_multiplier
+                    / filament_area(self.p.filament_diameter);
+                let mut feed = oh.speed_mm_s;
+                if let Some(limit) = self.p.max_volumetric
+                    && per > 0.0
+                {
+                    feed = feed.min(limit / (per * filament_area(self.p.filament_diameter)));
+                }
+                (per, feed)
+            } else {
+                if let Some(program) = self.p.extrusion
+                    && path.kind != PathKind::WaveOverhang
+                {
+                    self.set_fan(program.for_path(path.kind, layer)?.fan);
+                }
+                let per_mm = match path.widths.get(i) {
+                    Some(w) => kind_per_mm(path.kind, *w, bead_h, layer, self.p)?,
+                    None => base_per_mm,
+                };
+                let feed_mm_s = match path.support.get(i).and_then(|f| overhang_cap(*f, &self.p.overhang_speeds)) {
+                    Some(cap) => feed_mm_s.min(cap),
+                    None => feed_mm_s,
+                };
+                (per_mm, feed_mm_s)
             };
             self.blocks.push(ClBlock::Motion(ClMotion::Linear {
                 to: pose(q[0], q[1], z)?,
@@ -651,6 +713,15 @@ impl Builder<'_> {
             }));
             cur = q;
             self.pos = [Some(q[0]), Some(q[1]), Some(z)];
+        }
+        if path.kind != PathKind::WaveOverhang
+            && let Some(program) = self.p.extrusion
+        {
+            // Retraction happens when the path ends. A wall that contains overhang segments is
+            // still one wall path, so it retracts with the wall card, not the overhang card.
+            let motion = program.for_path(path.kind, layer)?;
+            self.retract_length = motion.retract_length_mm;
+            self.retract_speed = motion.retract_speed_mm_s;
         }
         self.last_path = Some((path.points.clone(), path.closed));
         Ok(())
@@ -694,7 +765,7 @@ fn end_wave(b: &mut Builder<'_>, nozzle: f64) -> Result<()> {
     Ok(())
 }
 
-fn layer_time(paths: &[PrintPath], p: &PrintParams, speed: &dyn Fn(PathKind, f64) -> f64) -> f64 {
+fn layer_time(paths: &[PrintPath], p: &PrintParams, speed: &dyn Fn(PathKind, f64) -> Result<f64>) -> Result<f64> {
     let mut t = 0.0;
     let mut cur: Option<P2> = None;
     for path in paths {
@@ -706,10 +777,10 @@ fn layer_time(paths: &[PrintPath], p: &PrintParams, speed: &dyn Fn(PathKind, f64
         if len <= 0.0 {
             len = 0.0;
         }
-        t += len / speed(path.kind, path.width);
+        t += len / speed(path.kind, path.width)?;
         cur = if path.closed { Some(first) } else { path.points.last().copied() };
     }
-    t
+    Ok(t)
 }
 
 /// Build the extruder program.
@@ -723,14 +794,24 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
     if (has(PathKind::Support) || has(PathKind::SupportInterface)) && p.support.is_none() {
         return Err(invalid("the slice has supports: support and interface speeds are required"));
     }
-    if has(PathKind::GapFill) && p.gap_fill_speed.is_none() {
+    if has(PathKind::GapFill) && p.extrusion.is_none() && p.gap_fill_speed.is_none() {
         return Err(invalid("the slice has gap fill: gap fill speed is required"));
     }
     if has(PathKind::WaveOverhang) && p.wave.is_none() {
         return Err(invalid("the slice has wave overhangs: wave flow, speed, travel speed, fan, nozzle temperature and park_retract are required"));
     }
-    let mut b =
-        Builder { p, blocks: Vec::new(), pos: [None; 3], feature: None, last_path: None, travel_speed: p.speeds.travel, parked_retract: None };
+    let mut b = Builder {
+        p,
+        blocks: Vec::new(),
+        pos: [None; 3],
+        feature: None,
+        last_path: None,
+        travel_speed: p.speeds.travel,
+        parked_retract: None,
+        retract_length: p.retract_length,
+        retract_speed: p.retract_speed,
+        fan: None,
+    };
     let mut in_wave = false;
     let t = p.temps;
     b.event(Event::Heater { heater: Heater::Bed, celsius: t.bed_first_layer, wait: false, reach: false });
@@ -750,22 +831,24 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
             }
         }
         let level = if index < p.fan.from_layer { p.fan.first_layer } else { p.fan.normal };
-        if fan_level != Some(level) {
-            b.event(Event::Fan { fraction: level });
+        // Per-type fans replace the filament schedule. The schedule still runs when no cards are set.
+        if p.extrusion.is_none() && fan_level != Some(level) {
+            b.set_fan(level);
             fan_level = Some(level);
         }
         let h = layer.height;
-        let capped = |kind: PathKind, width: f64| -> f64 {
-            let base = speed_of(kind, layer.index, p);
+        let capped = |kind: PathKind, width: f64, bead: f64| -> Result<f64> {
+            let base = speed_of(kind, layer.index, p)?;
             let fil_area = filament_area(p.filament_diameter);
-            match p.max_volumetric {
-                Some(limit) => base.min(limit / (kind_per_mm(kind, width, h, p) * fil_area)),
-                None => base,
-            }
+            let per = kind_per_mm(kind, width, bead, layer.index, p)?;
+            Ok(match p.max_volumetric {
+                Some(limit) if per > 0.0 => base.min(limit / (per * fil_area)),
+                _ => base,
+            })
         };
         let mut slow = 1.0;
         if let Some(c) = p.cooling {
-            let time = layer_time(&layer.paths, p, &capped);
+            let time = layer_time(&layer.paths, p, &|kind, width| capped(kind, width, h))?;
             if time > 0.0 && time < c.min_layer_time {
                 slow = time / c.min_layer_time;
             }
@@ -787,7 +870,8 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
                     in_wave = true;
                 }
             }
-            let base = capped(path.kind, path.width);
+            let bead = path.bead_height.unwrap_or(h);
+            let base = capped(path.kind, path.width, bead)?;
             // Bridges and wave fronts keep their own speed: slowing them for cooling would let them sag.
             let mut feed = if keeps_speed(path.kind) { base } else { base * slow };
             if let Some(c) = p.cooling
@@ -795,12 +879,18 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
             {
                 feed = feed.max(c.min_speed.min(base));
             }
-            let want_fan = match (is_bridge(path.kind), p.bridge, is_wave, p.wave) {
-                (true, Some(bp), _, _) => bp.fan,
-                (_, _, true, Some(wp)) => wp.fan,
-                _ => level,
+            let want_fan = if let Some(program) = p.extrusion {
+                if is_wave { p.wave.map(|wp| wp.fan) } else { Some(program.for_path(path.kind, layer.index)?.fan) }
+            } else {
+                match (is_bridge(path.kind), p.bridge, is_wave, p.wave) {
+                    (true, Some(bp), _, _) => Some(bp.fan),
+                    (_, _, true, Some(wp)) => Some(wp.fan),
+                    _ => Some(level),
+                }
             };
-            if fan_level != Some(want_fan) {
+            if let Some(want_fan) = want_fan
+                && b.fan != Some(want_fan)
+            {
                 // Switch the fan where the nozzle is about to print the path, after the travel.
                 b.fan_before(path, layer.z, &layer.comb, want_fan)?;
                 fan_level = Some(want_fan);
@@ -812,7 +902,7 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
                 }
                 b.event(Event::Comment { text: format!("{WAVE_FRONT} region={region} index={index}") });
             }
-            b.path(path, layer.z, h, feed, &layer.comb)?;
+            b.path(path, layer.index, layer.z, h, feed, &layer.comb)?;
             b.travel_speed = p.speeds.travel;
         }
         if in_wave {
@@ -821,13 +911,13 @@ pub fn build_program(print: &SlicedPrint, p: &PrintParams, name: Option<String>)
         }
     }
     let last = b.tip().map_err(|_| invalid("nothing to print: the slice has no paths"))?;
-    if p.retract_length > 0.0 && b.parked_retract.is_none() {
-        b.filament(-p.retract_length, MoveRole::Retract)?;
+    if b.retract_length > 0.0 && b.parked_retract.is_none() {
+        b.filament(-b.retract_length, MoveRole::Retract)?;
     }
     let first_z = print.layers.first().map_or(last[2], |layer| layer.z);
     let lift_to = end_z(last[2], first_z, p)?;
     b.rapid([last[0], last[1], lift_to], p.speeds.z, false, true)?;
-    b.event(Event::Fan { fraction: 0.0 });
+    b.set_fan(0.0);
     b.event(Event::Heater { heater: Heater::Nozzle, celsius: 0.0, wait: false, reach: false });
     b.event(Event::Heater { heater: Heater::Bed, celsius: 0.0, wait: false, reach: false });
     let feeds = Feeds::try_new(p.speeds.perimeter * 60.0, None, None, None, None).map_err(ir)?;
@@ -851,23 +941,43 @@ const PATH_BLOCKS: usize = 60_000;
 pub fn verify_options(settings: &SliceSettings, p: &PrintParams, bed: [f64; 4], z_max: f64) -> FffVerifyOptions {
     let mut flow_first_layer = BTreeMap::new();
     let mut flow = BTreeMap::new();
+    let put = |table: &mut BTreeMap<_, _>, kind: PathKind, width: f64, height: f64, layer: usize| {
+        if let Ok(per) = kind_per_mm(kind, width, height, layer, p) {
+            table.insert(feature_of(kind), per);
+        }
+    };
     for kind in ALL_KINDS {
-        flow_first_layer.insert(feature_of(kind), kind_per_mm(kind, width_of(kind, 0, settings), settings.first_layer_height, p));
-        flow.insert(feature_of(kind), kind_per_mm(kind, width_of(kind, 1, settings), settings.layer_height, p));
+        put(&mut flow_first_layer, kind, width_of(kind, 0, settings), settings.first_layer_height, 0);
+        let later_h = if kind == PathKind::Infill { settings.infill_height.unwrap_or(settings.layer_height) } else { settings.layer_height };
+        put(&mut flow, kind, width_of(kind, 1, settings), later_h, 1);
     }
     let mut flow_range = BTreeMap::new();
     if let Some(g) = settings.gap_fill {
         // Gap fill beads run from the narrowest gap's bead to the solid width.
         let narrow = |h: f64| crate::settings::gap_bead_width(g.min_width, h);
+        let end = |w: f64, h: f64, layer: usize| kind_per_mm(PathKind::GapFill, w, h, layer, p).unwrap_or_else(|_| filament_per_mm(w, h, p));
         let layer0 = (
-            filament_per_mm(narrow(settings.first_layer_height), settings.first_layer_height, p),
-            filament_per_mm(settings.widths.first_layer, settings.first_layer_height, p),
+            end(narrow(settings.first_layer_height), settings.first_layer_height, 0),
+            end(settings.widths.first_layer, settings.first_layer_height, 0),
         );
-        let later = (
-            filament_per_mm(narrow(settings.layer_height), settings.layer_height, p),
-            filament_per_mm(settings.widths.solid, settings.layer_height, p),
-        );
+        let later = (end(narrow(settings.layer_height), settings.layer_height, 1), end(settings.widths.solid, settings.layer_height, 1));
         flow_range.insert(PrintFeature::GapFill, (layer0, later));
+    }
+    if let Some(program) = p.extrusion
+        && let Some(oh) = program.overhang()
+    {
+        // A wall segment uses either the wall rate or the overhang rate. The check accepts that span.
+        for kind in [PathKind::ExternalPerimeter, PathKind::Perimeter] {
+            let feature = feature_of(kind);
+            let later_h = settings.layer_height;
+            let Ok(wall) = kind_per_mm(kind, width_of(kind, 1, settings), later_h, 1, p) else { continue };
+            let wall0 = flow_first_layer.get(&feature).copied().unwrap_or(wall);
+            let over = bead_area(oh.line_width_mm, later_h) * oh.flow_ratio * p.flow_multiplier / filament_area(p.filament_diameter);
+            let (lo, hi) = (wall.min(over), wall.max(over));
+            if hi - lo > 1e-12 {
+                flow_range.insert(feature, ((wall0, wall0), (lo, hi)));
+            }
+        }
     }
     FffVerifyOptions {
         flow_range,

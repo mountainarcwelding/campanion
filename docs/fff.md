@@ -34,6 +34,9 @@ refused. When the checks fail, no G-code is written.
 
 `process` keys (millimetres and mm/s):
 
+- `extrusion_types`: optional. When it is absent the keys below keep their existing meaning and
+  nothing is copied onto a per-type card. When it is present, each extrusion type has the same
+  card and no card inherits from another. See [Per-type extrusion settings](#per-type-extrusion-settings).
 - `layer_height`, `first_layer_height`
 - `line_width`: `external_perimeter`, `perimeter`, `infill`, `solid`, `top`, `first_layer` (the
   first layer, skirt and brim use `first_layer`)
@@ -172,6 +175,90 @@ refused. When the checks fail, no G-code is written.
   laid against them). Each run of fronts is wrapped in `; WAVE_OVERHANG_START` /
   `; WAVE_OVERHANG_END` comments, and each piece follows a `; WAVE_FRONT region=R index=K`
   comment. The report gives the wave regions, fronts and covered area.
+
+## Per-type extrusion settings
+
+`process.extrusion_types` is optional. A job that omits it is a legacy job: the shared
+`layer_height`, `line_width`, `speeds`, the filament fan schedule, the filament retraction and
+the filament `flow_multiplier` are used exactly as written. No per-type value is invented.
+
+The types are `outer_wall`, `inner_wall`, `infill`, `top`, `bottom`, `bridge`, `overhang`,
+`support`, `support_interface`, `first_layer`, `gap_fill`, `internal_solid_infill` and
+`skirt_brim`. Each card has the same fields, all optional in the file and all blank until set:
+
+| Field | Meaning |
+| --- | --- |
+| `layer_height_mm` | bead height, millimetres |
+| `flow_percent` | extrusion multiplier, percent of the nominal bead (100 is nominal). The filament `flow_multiplier` still scales it |
+| `speed_mm_s` | print speed |
+| `line_width_mm` | bead width |
+| `fan_percent` | part fan, 0 to 100 |
+| `retraction.length_mm`, `retraction.speed_mm_s` | retraction used when a path of this type ends and the next travel is long enough |
+
+A blank field is refused when that type prints. The message names the type and the field. A blank
+is never stored as 0 or any other number.
+
+`top_thickness_mm` and `bottom_thickness_mm` are required when the block is present (0 is allowed
+and prints no skin of that kind). The layer count is `thickness / that type's layer_height_mm`
+and must be a whole number within 0.0001 mm. `infill_wall_overlap_mm` is **millimetres** of extra
+overlap of the infill area into the inner wall. It is required when a printing wall line width
+differs from the infill line width, and optional when they match.
+
+Layer heights must be an integer multiple of the finest layer height in the job, within 0.0001 mm,
+and at most the head's `max_layer_height` when that is set. A height above the finest combines
+layers. If `max_layer_height` is blank, combining is refused. Infill may be N times the finest
+height: it is then printed every N fine layers at N times the height, and the E value uses that
+taller bead. Skirt and brim are one pass on layer 0, so a taller skirt bead is emitted at the
+skirt card's height. Combining any other type except the first layer (which is already one layer
+of its own height) is refused before G-code (`not supported yet`), so a taller wall, skin or
+support is not written as a fine bead.
+
+Bridge and overhang expose `layer_height_mm` because every card has the same fields. The value
+must equal the host layer height, the finest height of the other types. A different height is
+refused. They are printed on that host layer. Their flow, speed, fan and line width are independent.
+
+`first_layer` is the part's own extrusions on layer 0 (walls, skins, infill, support). Skirt and
+brim use `skirt_brim`, including their E, F and fan. From layer 1 up, each path uses its own
+card: `internal_solid_infill` for solid infill that is not a top or bottom skin, `gap_fill` for
+gap fill, `support` for support lines and `support_interface` for the dense interface. A type
+that prints and has no card is refused by name. Nothing is filled from another card or from a
+legacy speed. `copy_from` is how one card reuses another.
+
+Wave fronts are not one of these cards. The `wave` block is a separate feature: each front has a
+volume of plastic per millimetre of path (independent of layer height), its own nozzle
+temperature with a park-and-wait, and a travel speed between fronts. Those values are not fields
+of the shared card, so wave G-code keeps coming from the `wave` block.
+
+An overhang card, when the object is present, applies to wall segments that are not fully
+supported: that segment's E uses the overhang width, height and flow, and its F and fan use the
+overhang card. The centre line stays the wall centre line. Retraction is taken when the path
+ends. A wall that contains overhang segments is still one wall path, so that retraction uses the
+wall card, not the overhang card. The overhang speed table and the overhang card cannot both be set.
+
+`copy_from` names another type in the same block and copies every field; keys on the same card
+replace the copied value. `copy_from_preset` is a path, relative to the job file, of a
+`campanion-fff-type/1` file you saved. Omitted keys in that file stay blank. CAMpanion ships no
+preset file and no process number. A copy cycle is refused.
+
+`migrate_from_legacy: true` copies each legacy value the job and filament files actually contain
+onto the card that used it. `line_width.solid` and `speeds.solid` go to both `bottom` and
+`internal_solid_infill`, because the legacy file had one width and one speed for both.
+`support.interface_speed` goes to `support_interface`, and the support line width goes there too
+because the file applied that width to the interface. Skirt and brim receive the first-layer
+width, speed, height and fan, which is what those jobs printed them with, and only when the job
+has a skirt or a brim. Gap fill receives its own `speed` and the shared layer height; its width
+stays blank, because the legacy bead width follows the gap and the solid width belongs to
+another feature. Bridge flow, speed and fan are copied when the bridge block is present. No card
+receives a `flow_percent` invented from the filament multiplier, and an overhang speed table is
+not collapsed into one speed. Fields with no source stay blank, and a printing type with a blank
+is refused. The filament `from_layer` schedule is not a per-type value and is not copied.
+
+With the block set, G-code uses, per type: E from that type's width, height and `flow_percent`
+(times the filament `flow_multiplier`); F from `speed_mm_s`; M106/M107 when `fan_percent`
+changes; retraction length and speed from the type just printed. The filament fan schedule and
+the filament retraction are not used for those moves.
+
+This has not been printed. Read the G-code before the first print.
 
 ## Filament file (`campanion-filament/1`)
 

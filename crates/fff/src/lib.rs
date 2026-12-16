@@ -13,6 +13,7 @@
 
 pub mod comb;
 mod error;
+pub mod extrusion;
 mod gyroid;
 mod plan;
 pub mod poly;
@@ -25,6 +26,10 @@ mod support;
 pub mod wave;
 
 pub use error::{FffError, Result};
+pub use extrusion::{
+    AppliedExtrusion, CardSource, ExtrusionProgram, ExtrusionType, ExtrusionTypeSet, LegacyBridge, LegacySources, Retraction, TYPE_COUNT, TypeCard,
+    TypeMotion, TypeUsage, apply_cards, layer_count, migrate_legacy, refuse_unwired_combining, resolve_copies, usage_for_job, validate_cards,
+};
 pub use plan::{PathKind, PrintLayer, PrintPath, SliceWarning, SlicedPrint, WaveSummary, plan_layers, slice};
 pub use program::{
     ALL_KINDS, BridgeParams, Cooling, FanPlan, OverhangSpeed, PrintParams, Speeds, SupportSpeeds, Temps, WAVE_END, WAVE_FRONT, WAVE_START,
