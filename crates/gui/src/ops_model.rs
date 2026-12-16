@@ -1,13 +1,11 @@
 //! Ops tab model. It lists work for the equipped heads and refuses blank required fields.
 //!
-//! Nothing here plans or posts. The only preset number is the FDM roughing flow the owner set.
+//! Nothing here plans or posts. Required numbers, including FDM roughing flow, start blank.
 
 use crate::machine_model::HeadSet;
 
-/// Flow percent on internal FDM geometry. The owner set this; it is not a machine measurement.
-pub const FDM_ROUGHING_FLOW_PERCENT: &str = "150";
-/// Shown next to [`FDM_ROUGHING_FLOW_PERCENT`].
-pub const FDM_ROUGHING_FLOW_NOTE: &str = "default, needs calibration on the machine";
+/// Hint beside the FDM roughing flow field. The value itself is never filled in.
+pub const FDM_ROUGHING_FLOW_HINT: &str = "Set by you; dial in with test prints on your machine.";
 
 /// A process the Tooling head checkboxes can equip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,17 +107,14 @@ pub struct OpsOp {
     pub stock_floor: String,
     /// FDM base layer height. Blank until typed.
     pub layer_height: String,
-    /// Feature flow percent. FDM starts at the owner default.
+    /// FDM roughing flow percent. Blank until typed.
     pub flow_percent: String,
-    /// True when flow is still the uncalibrated owner default.
-    pub flow_needs_calibration: bool,
 }
 
 impl OpsOp {
-    /// A new op. FDM flow is the labeled default; every other number stays blank.
+    /// A new op. Every number, including FDM roughing flow, stays blank.
     #[must_use]
     pub fn new(process: HeadProcess, kind: &str, part_label: &str) -> Self {
-        let fdm = process == HeadProcess::Fdm;
         Self {
             name: format!("{} {}", process.label(), kind),
             process,
@@ -130,8 +125,7 @@ impl OpsOp {
             stock_wall: String::new(),
             stock_floor: String::new(),
             layer_height: String::new(),
-            flow_percent: if fdm { FDM_ROUGHING_FLOW_PERCENT.to_string() } else { String::new() },
-            flow_needs_calibration: fdm,
+            flow_percent: String::new(),
         }
     }
 }
@@ -241,6 +235,9 @@ impl OpsJob {
                 if op.layer_height.trim().is_empty() {
                     reasons.push(format!("{label}: layer height is blank"));
                 }
+                if op.flow_percent.trim().is_empty() {
+                    reasons.push(format!("{label}: Roughing flow % is not set"));
+                }
             } else if op.cut_feed.trim().is_empty() {
                 reasons.push(format!("{label}: feed is blank"));
             }
@@ -302,15 +299,22 @@ mod tests {
     }
 
     #[test]
-    fn fdm_flow_is_the_labeled_default_and_other_fields_stay_blank() {
+    fn fdm_roughing_flow_starts_blank_and_a_typed_value_is_accepted() {
         let op = OpsOp::new(HeadProcess::Fdm, "print", "plate");
-        assert_eq!(op.flow_percent, FDM_ROUGHING_FLOW_PERCENT);
-        assert!(op.flow_needs_calibration);
+        assert!(op.flow_percent.is_empty());
         assert!(op.layer_height.is_empty());
-        let mill = OpsOp::new(HeadProcess::Mill, "profile", "plate");
-        assert!(mill.cut_feed.is_empty());
-        assert!(mill.flow_percent.is_empty());
-        assert!(!mill.flow_needs_calibration);
+        let mut job = OpsJob::default();
+        job.add_op(op);
+        job.blocks[0].count = "4".to_string();
+        job.ops[0].layer_height = "0.2".to_string();
+        let reasons = job.plan().expect_err("blank flow");
+        assert!(reasons.iter().any(|line| line.contains("Roughing flow % is not set")), "{reasons:?}");
+        assert!(job.ops[0].flow_percent.is_empty());
+        assert_ne!(job.ops[0].flow_percent, "0");
+        assert_ne!(job.ops[0].flow_percent, "100");
+        job.ops[0].flow_percent = "120".to_string();
+        assert!(job.plan().is_ok());
+        assert_eq!(job.ops[0].flow_percent, "120");
     }
 
     #[test]

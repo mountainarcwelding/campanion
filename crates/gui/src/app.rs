@@ -3602,11 +3602,11 @@ impl App {
             let layer = ui
                 .add(egui::TextEdit::singleline(&mut self.ops_job.ops[index].layer_height).desired_width(100.0).hint_text("layer height, blank"))
                 .changed();
-            ui.label(format!("Roughing flow % {}", self.ops_job.ops[index].flow_percent));
-            if self.ops_job.ops[index].flow_needs_calibration {
-                ui.label(RichText::new(crate::ops_model::FDM_ROUGHING_FLOW_NOTE).color(theme::OVERRIDE).size(11.0));
-            }
-            if layer {
+            ui.label("Roughing flow %");
+            let flow =
+                ui.add(egui::TextEdit::singleline(&mut self.ops_job.ops[index].flow_percent).desired_width(100.0).hint_text("blank")).changed();
+            ui.label(RichText::new(crate::ops_model::FDM_ROUGHING_FLOW_HINT).color(theme::MUTED).size(11.0));
+            if layer || flow {
                 self.ops_job.note_edit();
             }
         }
